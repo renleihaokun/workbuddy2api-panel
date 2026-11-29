@@ -1483,24 +1483,27 @@ git tag v1.28.0 && git push origin v1.28.0
 **部署到服务器（单文件二进制）**：
 
 ```bash
-# 以下以 vX.Y.Z 为例；实际版本请从 Releases 选。
-# 1) 本机下载并校验 arm64 包
-gh release download vX.Y.Z -p '*linux-arm64.tar.gz' -p checksums.txt
-sha256sum -c checksums.txt --ignore-missing && tar xzf wb2api-panel-vX.Y.Z-linux-arm64.tar.gz
+# 以下以 vX.Y.Z 为例；实际版本请从 Releases 选；<server> 换成你的 SSH 别名或 user@host。
+# 0) 先确认目标机架构（uname -m）：x86_64 用 linux-amd64，aarch64 用 linux-arm64
+# 1) 本机下载并校验包（示例为 amd64）
+gh release download vX.Y.Z -p '*linux-amd64.tar.gz' -p checksums.txt
+sha256sum -c checksums.txt --ignore-missing && tar xzf wb2api-panel-vX.Y.Z-linux-amd64.tar.gz
 
 # 2) 传到服务器，并把新包命名为 wb2api.new，确认 sha256
-scp wb2api haokun:~/workbuddy2api-panel/wb2api.new
-scp deploy-wb2api.sh haokun:~/workbuddy2api-panel/
-ssh haokun 'cd ~/workbuddy2api-panel && sha256sum wb2api.new && ls -l deploy-wb2api.sh'
+scp wb2api <server>:~/workbuddy2api-panel/wb2api.new
+scp deploy-wb2api.sh <server>:~/workbuddy2api-panel/
+ssh <server> 'cd ~/workbuddy2api-panel && sha256sum wb2api.new && ls -l deploy-wb2api.sh'
 #    记下 sha256，下一步 EXPECT 用它；VER 用 appVersion（带 -panel）。
 
 # 3) 先做只校验、不替换的预演（新包与线上包必须是两个路径）
-ssh haokun 'cd ~/workbuddy2api-panel && EXPECT=<sha256> VER=<x.y.z>-panel NEW=./wb2api.new BIN=./wb2api DRY_RUN=1 bash ./deploy-wb2api.sh'
+ssh <server> 'cd ~/workbuddy2api-panel && EXPECT=<sha256> VER=<x.y.z>-panel NEW=./wb2api.new BIN=./wb2api DRY_RUN=1 bash ./deploy-wb2api.sh'
 
 # 4) 正式执行（脚本自己备份、替换、重启、健康检查，失败自动回滚）
-ssh haokun 'cd ~/workbuddy2api-panel && sudo systemd-run --unit=wb2api-deploy --collect \
+ssh <server> 'cd ~/workbuddy2api-panel && sudo systemd-run --unit=wb2api-deploy --collect \
   env EXPECT=<sha256> VER=<x.y.z>-panel bash ./deploy-wb2api.sh'
 ```
+
+> **架构不对的包会直接 `exec format error` 起不来**：x86_64（`linux-amd64`）与 ARM64（`linux-arm64`）的二进制不通用，换机器先 `uname -m`。
 
 `deploy-wb2api.sh` 的输入：`EXPECT`（新二进制 sha256，必填）、`VER`（版本串，必填）、`NEW`（默认 `./wb2api.new`）、`SERVICE`（默认 `workbuddy-panel`）、`BIN`（默认 `./wb2api`）。加上 `DRY_RUN=1` 时只校验 sha256 / 版本串，不动线上文件。脚本从 `wb2api.new` 替换 `wb2api`，会在同目录留下 `wb2api.bak-<时间戳>`；最终结果看 `deploy-last-status` 与 `deploy-<时间戳>.log`。若你的服务器使用别的二进制路径，务必显式传 `NEW` / `BIN`，不要假设目录布局。
 

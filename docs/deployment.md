@@ -48,6 +48,8 @@ docker compose ps
 
 Release 包里的二进制文件名为 `wb2api`；升级时请复制 / 重命名为 `wb2api.new`，不要直接覆盖正在运行的 `wb2api`。
 
+先确认目标机架构（`uname -m`）：Release 提供 `linux-amd64` / `linux-arm64` 两种包，二进制不通用，装错架构服务会以 `exec format error` 起不来。
+
 约定示例（可按实际服务调整）：
 
 - 代码 / 二进制目录：`~/workbuddy2api-panel`
@@ -137,6 +139,7 @@ python3 scripts/migrate_tz.py <data-dir> --apply  # 先停服后再执行
 - [ ] 目标 tag 与 `cmd/server/main.go` 的 `appVersion` 一致（去掉 `-panel`）。
 - [ ] Release 包含 `checksums.txt`，本地已校验。
 - [ ] 已确认服务器使用的服务名 / 二进制路径。
+- [ ] 多机部署时，备用 / 灾备机也装同一版本（只是不接流量），避免切换时版本不一致。
 - [ ] 已备份 `auths/`、`data/state.json`、`config.json`（或确认现有备份可用）。
 - [ ] 干跑通过；正式执行后 `deploy-last-status` 为 `SUCCESS`。
 - [ ] 回滚路径已验证（至少知道上一版本 tag / 备份二进制位置）。
