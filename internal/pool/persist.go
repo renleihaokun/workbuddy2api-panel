@@ -128,7 +128,10 @@ func (p *Pool) load() {
 		if errors.Is(err, fs.ErrNotExist) {
 			return // 首次启动：没有历史状态是正常态。
 		}
-		log.Printf("pool: state.json 读取失败（%v），保留原文件待人工处理", err)
+		// 读不出来 ≠ 文件不存在：可能只是权限/共享占用。此时目录往往仍可写，
+		// 一旦放行 flusher 就会用空状态覆盖原文件——停写，等人工处理后重启。
+		p.persistBlocked = true
+		log.Printf("pool: state.json 读取失败（%v），本进程已停写，修好后重启；原文件保留", err)
 		return
 	}
 	var sf stateFile
@@ -142,11 +145,13 @@ func (p *Pool) load() {
 
 // quarantineCorruptState 把无法解析的 state.json 改名隔离，避免随后被 flusher
 // 用「从 auths 重建的空状态」原地覆盖——那会静默丢掉 credits / 冷却 / 签到日 /
-// 熔断计数。改名失败时只打日志，不阻断启动（同目录通常也写不进去，覆盖风险自解）。
+// 熔断计数。rename 失败时置 persistBlocked 停写：Windows 共享占用/杀软扫描这类
+// 失败并不代表目录不可写，不能假设"覆盖风险自解"。
 func (p *Pool) quarantineCorruptState(raw []byte, parseErr error) {
 	dst := fmt.Sprintf("%s.corrupt-%s", p.stateFp, time.Now().UTC().Format("20060102T150405.000000000Z"))
 	if err := os.Rename(p.stateFp, dst); err != nil {
-		log.Printf("pool: state.json 解析失败（%d 字节，%v），隔离失败（%v）；原文件保留",
+		p.persistBlocked = true
+		log.Printf("pool: state.json 解析失败（%d 字节，%v），隔离失败（%v），本进程已停写，修好后重启；原文件保留",
 			len(raw), parseErr, err)
 		return
 	}
@@ -275,6 +280,10 @@ func (p *Pool) applySnapshotLocked(s snapshot) {
 }
 func (p *Pool) saveLocked() {
 	if p.stateFp == "" {
+		return
+	}
+	// 加载失败后禁止落盘：宁可这次丢失运行期变更，也不能覆盖可能仍可人工恢复的原文件。
+	if p.persistBlocked {
 		return
 	}
 	sf := p.stateOverviewLocked()
