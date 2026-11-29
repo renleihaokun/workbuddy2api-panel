@@ -194,7 +194,7 @@ func TestLoadDirBackfillWriteFailureDoesNotBlock(t *testing.T) {
 		t.Skip("Windows 的目录只读语义不阻止创建文件，无法用同一手法制造写失败")
 	}
 	if os.Geteuid() == 0 {
-		t.Skip("root 不受目录权限限制")
+		t.Skip("root 不受目录权限限制，无法用只读目录制造写失败；CI 以非 root 运行，本用例在那里覆盖")
 	}
 	dir := t.TempDir()
 	// good 已带 realm，不触发 backfill 写盘；bad 缺 realm，要写但会失败。

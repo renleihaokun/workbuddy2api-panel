@@ -151,16 +151,24 @@ func TestJitteredFireAtDisabled(t *testing.T) {
 
 // TestJitteredFireAtDiffersByHour 同一账号同一天的 09:00 与 21:00 必须落在不同分钟：
 // 只哈希 date 会让两个窗口精确相隔 12 小时，形成可观测的周期特征。
+// 用多个 uid 统计，避免单个 uid 恰好撞车（1/45）时把回归测试变成偶发红。
 func TestJitteredFireAtDiffersByHour(t *testing.T) {
 	morning := time.Date(2026, 11, 25, 9, 0, 0, 0, time.Local)
 	evening := time.Date(2026, 11, 25, 21, 0, 0, 0, time.Local)
-	a := jitteredFireAt(morning, "checkin", "uid-abc", 45)
-	b := jitteredFireAt(evening, "checkin", "uid-abc", 45)
-	if a.Minute() == b.Minute() {
-		t.Fatalf("09:00 与 21:00 落在同一分钟 %d（12h 周期特征）", a.Minute())
+	differ := 0
+	for i := 0; i < 24; i++ {
+		uid := fmt.Sprintf("uid-%02d", i)
+		a := jitteredFireAt(morning, "checkin", uid, 45)
+		b := jitteredFireAt(evening, "checkin", uid, 45)
+		if a.Minute() != b.Minute() {
+			differ++
+		}
+		if a.Hour() != 9 || b.Hour() != 21 {
+			t.Fatalf("%s 偏移跨小时: %v / %v", uid, a, b)
+		}
 	}
-	if a.Hour() != 9 || b.Hour() != 21 {
-		t.Fatalf("偏移不应跨小时: %v / %v", a, b)
+	if differ < 20 {
+		t.Fatalf("只有 %d/24 个账号两个窗口不同，散列几乎没区分小时", differ)
 	}
 }
 
