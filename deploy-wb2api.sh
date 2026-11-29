@@ -8,6 +8,9 @@
 # DRY_RUN=1 只校验 sha256 / 版本串，不动文件、不重启服务。
 set -Eeuo pipefail
 
+# 部署日志/状态/临时文件可能含账号、路径等信息：默认只给属主读写。
+umask 077
+
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOG"; }
 finish() { printf '%s\n' "$1" >"$STATUS_FILE"; }
 on_error() {
