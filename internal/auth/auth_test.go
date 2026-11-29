@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -185,24 +186,28 @@ func TestLoadDirBackfillsRealm(t *testing.T) {
 	}
 }
 
-// TestLoadDirBackfillWriteFailureDoesNotBlock 单个文件 backfill 落盘失败（tmp 预置目录
-// 使 WriteFile 失败）不阻断启动：其他文件照常迁移，LoadDir 不向上抛错。
+// TestLoadDirBackfillWriteFailureDoesNotBlock 单个文件 backfill 落盘失败（目录只读
+// 使原子写建临时文件失败）不阻断启动：其他文件照常加载，LoadDir 不向上抛错。
 // （历史纯 CN auth 目录一次性迁移时，个别文件不可写不应让整个服务起不来。）
 func TestLoadDirBackfillWriteFailureDoesNotBlock(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	good := `{"auth":{"accessToken":"at","refreshToken":"r","expiresAt":1,"domain":"www.workbuddy.ai"},"account":{"uid":"g1"}}`
-	if err := os.WriteFile(filepath.Join(dir, "workbuddy-g1.json"), []byte(good), 0o600); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 的目录只读语义不阻止创建文件，无法用同一手法制造写失败")
 	}
-	// 预置同名 .tmp 目录 → SaveAtomic 的 os.WriteFile(".tmp") 报 is a directory。
-	if err := os.Mkdir(filepath.Join(dir, "workbuddy-c1.json.tmp"), 0o700); err != nil {
+	dir := t.TempDir()
+	// good 已带 realm，不触发 backfill 写盘；bad 缺 realm，要写但会失败。
+	good := `{"auth":{"accessToken":"at","refreshToken":"r","expiresAt":1,"domain":"www.workbuddy.ai","realm":"global"},"account":{"uid":"g1"}}`
+	if err := os.WriteFile(filepath.Join(dir, "workbuddy-g1.json"), []byte(good), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bad := `{"auth":{"accessToken":"at","refreshToken":"r","expiresAt":1},"account":{"uid":"c1"}}`
 	if err := os.WriteFile(filepath.Join(dir, "workbuddy-c1.json"), []byte(bad), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// 目录去掉写权限 → atomicfile.CreateTemp 失败；读权限保留，LoadDir 仍能读到文件。
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
 	list, err := LoadDir(dir)
 	if err != nil {
@@ -211,11 +216,17 @@ func TestLoadDirBackfillWriteFailureDoesNotBlock(t *testing.T) {
 	if len(list) != 2 {
 		t.Fatalf("want 2 accounts loaded, got %d", len(list))
 	}
-	// 好文件迁移成功
+	// good 已带 realm，读回仍是 global。
 	raw, _ := os.ReadFile(filepath.Join(dir, "workbuddy-g1.json"))
 	b, _ := Parse(raw)
 	if b.RealmStored() != "global" {
-		t.Errorf("good file realm=%q want global (migration should succeed)", b.RealmStored())
+		t.Errorf("good file realm=%q want global", b.RealmStored())
+	}
+	// bad 的 backfill 写失败：文件保持原样（仍无 realm），但账号照常进列表。
+	raw, _ = os.ReadFile(filepath.Join(dir, "workbuddy-c1.json"))
+	b, _ = Parse(raw)
+	if b.RealmStored() != "" {
+		t.Errorf("write failure should leave bad file without realm, got %q", b.RealmStored())
 	}
 }
 

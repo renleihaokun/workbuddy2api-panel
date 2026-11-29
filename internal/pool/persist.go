@@ -4,12 +4,16 @@ package pool
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/atomicfile"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
 
@@ -121,14 +125,32 @@ func (p *Pool) Flush() {
 func (p *Pool) load() {
 	raw, err := os.ReadFile(p.stateFp)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return // 首次启动：没有历史状态是正常态。
+		}
+		log.Printf("pool: state.json 读取失败（%v），保留原文件待人工处理", err)
 		return
 	}
 	var sf stateFile
-	if json.Unmarshal(raw, &sf) != nil {
+	if err := json.Unmarshal(raw, &sf); err != nil {
+		p.quarantineCorruptState(raw, err)
 		return
 	}
 	p.applyAccountsLocked(sf.Accounts)
 	p.restoreSchedulingLocked(sf.Scheduling)
+}
+
+// quarantineCorruptState 把无法解析的 state.json 改名隔离，避免随后被 flusher
+// 用「从 auths 重建的空状态」原地覆盖——那会静默丢掉 credits / 冷却 / 签到日 /
+// 熔断计数。改名失败时只打日志，不阻断启动（同目录通常也写不进去，覆盖风险自解）。
+func (p *Pool) quarantineCorruptState(raw []byte, parseErr error) {
+	dst := fmt.Sprintf("%s.corrupt-%s", p.stateFp, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	if err := os.Rename(p.stateFp, dst); err != nil {
+		log.Printf("pool: state.json 解析失败（%d 字节，%v），隔离失败（%v）；原文件保留",
+			len(raw), parseErr, err)
+		return
+	}
+	log.Printf("pool: state.json 解析失败（%d 字节，%v），已隔离为 %s", len(raw), parseErr, dst)
 }
 
 // applyAccountsLocked 用持久化账号状态覆盖/插入 byUID（placeholder 凭证，Add 时换全）。
@@ -264,12 +286,7 @@ func (p *Pool) saveLocked() {
 	if dir := filepath.Dir(p.stateFp); dir != "" {
 		_ = os.MkdirAll(dir, 0o755)
 	}
-	tmp := p.stateFp + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		p.notePersistFail(err)
-		return
-	}
-	if err := os.Rename(tmp, p.stateFp); err != nil {
+	if err := atomicfile.Write(p.stateFp, raw, 0o600); err != nil {
 		p.notePersistFail(err)
 		return
 	}

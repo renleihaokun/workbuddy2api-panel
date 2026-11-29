@@ -44,3 +44,20 @@ func TestCNChatBaseRequiresRestart(t *testing.T) {
 		t.Fatal("cn.chat_base missing from restart-required fields")
 	}
 }
+
+// 装配期读取的字段必须全部出现在 restart_required：少一个，面板就会在改完
+// 配置后谎称“立即生效”。新增装配期字段时同步补这里。
+func TestRestartRequiredAssemblyFields(t *testing.T) {
+	got := restartRequiredFields(Default())
+	for _, key := range []string{
+		"prompt.mode", "prompt.file",
+		"session_sticky.enabled", "session_sticky.ttl", "session_sticky.gc_interval",
+		"dns_servers",
+		"global.enabled", "global.chat_base", "global.billing_base",
+		"server.read_timeout",
+	} {
+		if !slices.Contains(got, key) {
+			t.Errorf("%s missing from restart-required fields", key)
+		}
+	}
+}

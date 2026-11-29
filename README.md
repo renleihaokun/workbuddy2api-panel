@@ -593,7 +593,7 @@ curl -s http://localhost:7863/v1/search/messages \
 | `pool.degrade_threshold` | `5` | 连败降权阈值：未知错误（ErrClient/传输层）连败 N 次临时出池 |
 | `pool.degrade_cooldown` / `pool.degrade_cooldown_max` | `10m` / `2h` | 连败降权时长与上限钳制 |
 | `pool.cost_explore_interval` | `30m` | costTier 条件探索窗口：免费层垄断且存在未知号时，每窗口把一个真实请求搭车改道给未知号（零新增上游请求；成功即毕业，失败走既有错误策略）。`0` = 关停 |
-| `pool.credit_floor` | `100` | **积分保底**：账号余额低于该值时，对**实测收费**模型（tier 2，账本 6h 内有效观测）不再参与选号——防止收费模型把余额打穿、连免费模型都 402 冷却到次日签到（最坏约 11.5 小时不可用）。tier 0（实测免费）/ tier 1（无观测）**不受限**：保底保的是「留余额给免费模型用」，且 tier 1 若拦会让账本过期 / 重启清零的触底号死锁在「学不回来」。含会话粘性路径（粘性号触底则解绑换号）。全池触底且全 tier 2 时选号返回空（网关回 503），**不放行**。签到回血越过 floor 即刻自动恢复。`0` = 关闭 |
+| `pool.credit_floor` | `0` | **积分保底**：账号余额低于该值时，对**实测收费**模型（tier 2，账本 6h 内有效观测）不再参与选号——防止收费模型把余额打穿、连免费模型都 402 冷却到次日签到（最坏约 11.5 小时不可用）。tier 0（实测免费）/ tier 1（无观测）**不受限**：保底保的是「留余额给免费模型用」，且 tier 1 若拦会让账本过期 / 重启清零的触底号死锁在「学不回来」。含会话粘性路径（粘性号触底则解绑换号）。全池触底且全 tier 2 时选号返回空（网关回 503），**不放行**。签到回血越过 floor 即刻自动恢复。`0` = 关闭（默认）；`config.example.json` 里的 100 是生产推荐值，不是默认值 |
 | `pool.cross_domain_fallback` | `false` | **裸模型名跨域回退**（issue #135）：开启后，请求 `model` 不带 `cn:` / `global:` 前缀时不再等价于 `cn:<模型>`——首选域（cn）选不到可用号（账号级冷却/熔断/在途占满，或该域账号对这个模型 11102 后被模型级负缓存避开）会自动改用另一域再选一次，客户端只写一个模型名即可跟随账号池切换。显式 `cn:` / `global:` 前缀**不受本开关影响**（写哪个域就用哪个域；要连显式前缀一起回退请用下面的 `cross_domain_model_fallback`）。跨域会消耗另一个域的额度，故默认关闭 |
 | `pool.cross_domain_model_fallback` | `false` | **同名模型跨域回退**：对**显式 `cn:` / `global:` 前缀同样生效**，但要求「另一域目录里确有同名模型」——目录未探测到/已过期（1h TTL）时视为未知，**不猜、不回退**。触发条件二选一：①本域目录明确没有该模型（第一次上游调用之前就改道，不浪费 11102 轮转）；②本域对该模型整池不可服务（账号级冷却/熔断/在途占满/模型级负缓存/积分保底）而另一域有可服务号。cn↔global 双向，每请求最多切一次。两开关同开时裸名沿用旧开关的宽松语义（不校验目录），显式前缀仍要求目录同名。面板保存后热生效 |
 | `pool.breaker_threshold` | `3` | 连续失败触发熔断阈值 |
@@ -1263,7 +1263,7 @@ v1.21.0 的第一版看板数的是「请求最终失败没有」，在真实部
 **配置热生效**：保存配置后，`api_key`、`cooldown.soft_rate`、`features.sanitize_blacklist_fingerprints`、
 `features.system_as_user_fallback`、`models.hidden`、`models.id_style`、`models.realm_name_prefix`、`logging.request_client_info`、`pool.*`（熔断/在途/批量并发/权重/跨域回退）、
 `schedule.*`（时点/开关/余额刷新间隔/补领清扫）**立即生效，无需重启**；
-涉及进程装配期依赖的字段（`listen`、`auth_dir`、`state_file`、`dns_servers`、`server.read_timeout`、`upstream.*`、`global.*`、`cn.chat_base`、`upstash.*`、`session_sticky.ttl`）
+涉及进程装配期依赖的字段（`listen`、`auth_dir`、`state_file`、`dns_servers`、`server.read_timeout`、`upstream.*`、`global.*`、`cn.chat_base`、`prompt.*`、`session_sticky.*`、`upstash.*`）
 保存后会提示"需重启进程生效"。配置写入采用「深合并且原子替换」：只更新面板表单覆盖的键，
 用户手写的未知键与其余字段原样保留。
 

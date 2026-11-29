@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/atomicfile"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pricing"
 )
@@ -152,13 +153,13 @@ type Delta struct {
 	HasCredit        bool
 	ModelRate        string
 	// CacheHitTokens / CacheMissTokens 前缀缓存命中/未命中观测（issue #92）。
-	HasCacheTokens   bool
-	CacheHitTokens   int64
-	CacheMissTokens  int64
-	LatencyMs        int64
-	HasLatency       bool
-	TokensPerSecond  float64
-	HasTPS           bool
+	HasCacheTokens  bool
+	CacheHitTokens  int64
+	CacheMissTokens int64
+	LatencyMs       int64
+	HasLatency      bool
+	TokensPerSecond float64
+	HasTPS          bool
 }
 
 // Add 记录一次请求尝试。
@@ -334,13 +335,8 @@ func (r *Recorder) flush(force bool) {
 		log.Printf("[usage] 建目录失败: %v", err)
 		return
 	}
-	tmp := r.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		log.Printf("[usage] 写临时文件失败: %v", err)
-		return
-	}
-	if err := os.Rename(tmp, r.path); err != nil {
-		log.Printf("[usage] 原子替换失败: %v", err)
+	if err := atomicfile.Write(r.path, raw, 0o600); err != nil {
+		log.Printf("[usage] 落盘失败: %v", err)
 	}
 }
 
@@ -852,7 +848,7 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 // 模型维度聚合。
 //
 // 历史数据/旧客户端可能带 realm 前缀，且 models.id_style 允许展示侧用斜杠
-//（cn/xxx）；两者都必须归并到同一个裸名，否则同一模型会在「用量 → 按模型」
+// （cn/xxx）；两者都必须归并到同一个裸名，否则同一模型会在「用量 → 按模型」
 // 里裂成多行。前缀解析统一走 modelid.Split（与请求侧同源，不维护第二套规则）；
 // 空模型名（含只有前缀的情况）统一记 "(unknown)"，与历史口径一致。
 func canonicalUsageModel(model string) string {

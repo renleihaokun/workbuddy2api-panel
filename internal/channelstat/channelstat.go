@@ -25,6 +25,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/atomicfile"
 )
 
 const (
@@ -446,13 +448,8 @@ func (l *Ledger) flushLocked() {
 		log.Printf("[channelstat] 建目录失败: %v", err)
 		return
 	}
-	tmp := l.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		log.Printf("[channelstat] 写临时文件失败: %v", err)
-		return
-	}
-	if err := os.Rename(tmp, l.path); err != nil {
-		log.Printf("[channelstat] 原子替换失败: %v", err)
+	if err := atomicfile.Write(l.path, raw, 0o600); err != nil {
+		log.Printf("[channelstat] 落盘失败: %v", err)
 		return
 	}
 	l.dirty = false

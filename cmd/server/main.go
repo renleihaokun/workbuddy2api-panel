@@ -438,12 +438,12 @@ func main() {
 		// 这里同时填静态值，供 Live 为 nil 的裸用/测试路径。
 		VerifySessionOn401:    cfg.Pool.VerifySessionOn401,
 		SessionVerifyInterval: cfg.SessionVerifyIntervalDur,
-		Panel:        pn,
-		Live:         live,
-		Usage:        rec,
-		RequestLog:   requestLog,
-		PromptMode:   cfg.Prompt.Mode,
-		PromptText:   cfg.PromptText,
+		Panel:                 pn,
+		Live:                  live,
+		Usage:                 rec,
+		RequestLog:            requestLog,
+		PromptMode:            cfg.Prompt.Mode,
+		PromptText:            cfg.PromptText,
 		// system→user 伪装重试开关；运行期以 livecfg 为准，这里供 Live 为 nil 的
 		// 裸用/测试路径拿到同一缺省值。
 		SystemAsUserFallback: cfg.Features.SystemAsUserFallback,
@@ -617,13 +617,34 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		return nil, err
 	}
 
-	// 3) 落盘（原子替换）。
+	// 3) 落盘（原子替换：随机 tmp + fsync + rename；bind-mount 单文件 EBUSY 时退回原地写）。
 	out, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("marshal config: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return nil, fmt.Errorf("write config: %w", err)
+	}
+	tmp := tmpFile.Name()
+	cleanupTmp := func() { _ = os.Remove(tmp) }
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		cleanupTmp()
+		return nil, fmt.Errorf("write config: %w", err)
+	}
+	if _, err := tmpFile.Write(out); err != nil {
+		_ = tmpFile.Close()
+		cleanupTmp()
+		return nil, fmt.Errorf("write config: %w", err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		cleanupTmp()
+		return nil, fmt.Errorf("write config: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		cleanupTmp()
 		return nil, fmt.Errorf("write config: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
@@ -632,6 +653,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		// atomic path for regular files, but update the mounted file in place
 		// for this specific deployment shape.
 		if !errors.Is(err, syscall.EBUSY) {
+			cleanupTmp()
 			return nil, fmt.Errorf("replace config: %w", err)
 		}
 		f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -744,10 +766,17 @@ func restartRequiredFields(c *Config) []string {
 	out = append(out, "upstream.user_agent")
 	// cn.chat_base 同样只在装配期写进 up.ChatBaseCN（请求路径并发读取，不做热改）。
 	out = append(out, "cn.chat_base")
+	// prompt.* 只在装配期写进 Handler（main.go 的 PromptMode/PromptText），
+	// 运行期不再读配置：面板改完必须重启，否则会谎称"立即生效"。
+	out = append(out, "prompt.mode", "prompt.file")
+	// global.* 与 dns_servers 在装配期写进 upstream/auth（域开关、base、自定义
+	// resolver）；运行期不读配置，改完需重启。
+	out = append(out, "global.enabled", "global.chat_base", "global.billing_base", "dns_servers")
 	if c.Upstash.URL != "" || c.Upstash.Token != "" {
 		out = append(out, "upstash")
 	}
-	out = append(out, "session_sticky.ttl", "session_sticky.gc_interval")
+	// session_sticky.enabled 决定启动时是否建 store（main.go）；TTL/GC 只在装配期读取。
+	out = append(out, "session_sticky.enabled", "session_sticky.ttl", "session_sticky.gc_interval")
 	out = append(out, "logging.request_archive_enabled", "logging.request_retention_days", "logging.request_archive_max_mb")
 	out = append(out, "server.read_timeout")
 	return out

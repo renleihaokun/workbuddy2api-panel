@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/atomicfile"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 )
 
@@ -255,12 +256,7 @@ func (l *Ledger) write(raw []byte) {
 			return
 		}
 	}
-	tmp := l.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		log.Printf("[creditline] 写临时文件失败: %v", err)
-		return
-	}
-	if err := os.Rename(tmp, l.path); err != nil {
-		log.Printf("[creditline] 原子替换失败: %v", err)
+	if err := atomicfile.Write(l.path, raw, 0o600); err != nil {
+		log.Printf("[creditline] 落盘失败: %v", err)
 	}
 }

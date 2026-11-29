@@ -397,6 +397,12 @@ func TestFaultNoTempResidueAfterWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// atomicfile 的临时名形如 .credit-history.json.tmp-<random>，一并检查。
+	hidden, err := filepath.Glob(filepath.Join(dir, ".*.tmp-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	left = append(left, hidden...)
 	if len(left) != 0 {
 		t.Fatalf("正常落盘不应残留临时文件，发现 %v", left)
 	}
