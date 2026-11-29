@@ -193,6 +193,9 @@ func TestLoadDirBackfillWriteFailureDoesNotBlock(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows 的目录只读语义不阻止创建文件，无法用同一手法制造写失败")
 	}
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录权限限制")
+	}
 	dir := t.TempDir()
 	// good 已带 realm，不触发 backfill 写盘；bad 缺 realm，要写但会失败。
 	good := `{"auth":{"accessToken":"at","refreshToken":"r","expiresAt":1,"domain":"www.workbuddy.ai","realm":"global"},"account":{"uid":"g1"}}`
