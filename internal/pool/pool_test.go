@@ -1147,14 +1147,25 @@ func TestFlushIdempotentWhenClean(t *testing.T) {
 }
 
 func TestSaveFailureRecordedAndRecovers(t *testing.T) {
-	// stateFp 的父路径是一个普通文件（非目录）→ MkdirAll/WriteFile 必失败，
-	// root 也不可绕过，可靠地触发落盘失败路径。
+	// 先让 load 成功（正常 state.json），再把父目录换成普通文件：
+	// 这样 persistBlocked 不会介入，测的是"运行期写盘失败"路径。
+	// root 也绕不过 ENOTDIR，可靠触发。
 	dir := t.TempDir()
-	block := filepath.Join(dir, "block")
-	if err := os.WriteFile(block, []byte("x"), 0o600); err != nil {
+	fp := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(fp, []byte(`{"accounts":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := New(filepath.Join(block, "state.json"))
+	p := New(fp)
+	t.Cleanup(p.Close)
+	if p.persistBlocked {
+		t.Fatal("正常 state.json 不应停写")
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	p.Add(&auth.Auth{UID: "u1"})
 	p.SetCredits("u1", 42, 0)
 	p.Flush()
@@ -1165,6 +1176,7 @@ func TestSaveFailureRecordedAndRecovers(t *testing.T) {
 	// 换回可写目录 → 成功后 persistFails 归零（恢复日志由零值门槛触发）。
 	good := filepath.Join(t.TempDir(), "state.json")
 	p2 := New(good)
+	t.Cleanup(p2.Close)
 	p2.Add(&auth.Auth{UID: "u1"})
 	p2.SetCredits("u1", 42, 0)
 	p2.Flush()
