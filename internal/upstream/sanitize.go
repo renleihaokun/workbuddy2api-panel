@@ -84,7 +84,7 @@ const (
 // replaceBrandSafe 把文本里的品牌名换成中性说法，但**跳过路径语境**。
 //
 // 为什么必须跳过：DSH 的 system 里会出现本机安装路径，例如
-// `C:\Users\x\AppData\Local\Programs\DeepSeek Harness\resources\app.asar\dsh\`。
+// `C:\Users\<user>\AppData\Local\Programs\DeepSeek Harness\resources\app.asar\dsh\`。
 // 无脑替换会把路径改成不存在的目录，模型随后把它交给 read/write/glob → 工具全废，
 // 而且零宽/替换肉眼难辨，只会表现为「文件突然不存在」。社区踩过这个坑
 // （AsterLuo/dsh-buddy-guard 用前后负向断言 (?<![\\/])(?![\\/])；Go regexp 不支持

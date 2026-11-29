@@ -16,6 +16,9 @@ data/
 # Config with secrets (use config.example.json)
 config.json
 
+# 本地敏感值检查配置（含真实地址/路径，勿提交）
+scripts/check-docs.local.json
+
 # Build artifacts
 *.tmp
 __pycache__/

@@ -637,7 +637,7 @@ func TestBrandNeutralisedOnlyInSystemRole(t *testing.T) {
 
 // 品牌替换必须跳过路径语境：安装路径里的 "DeepSeek Harness" 改了会让工具找不到文件。
 func TestBrandSkipsInstallPath(t *testing.T) {
-	const pathLine = `checkout: C:\Users\x\AppData\Local\Programs\DeepSeek Harness\resources\app.asar\dsh\`
+	const pathLine = `checkout: C:\Users\<user>\AppData\Local\Programs\DeepSeek Harness\resources\app.asar\dsh\`
 	const plainLine = "You are interacting with the user through the DeepSeek Harness Web GUI."
 	out, changed := replaceBrandSafe(pathLine)
 	if changed || out != pathLine {
