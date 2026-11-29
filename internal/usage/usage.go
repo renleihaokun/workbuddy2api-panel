@@ -326,6 +326,8 @@ func (r *Recorder) flush(force bool) {
 	r.dirty = false
 	r.mu.Unlock()
 
+	// 快照在锁外序列化/落盘：并发 flush 允许，随机 tmp 保证内容不会交错；
+	// 语义是 last-writer-wins（后 rename 的可能是稍旧快照，下一次 dirty 会再补）。
 	raw, err := json.Marshal(snap)
 	if err != nil {
 		log.Printf("[usage] 序列化失败: %v", err)

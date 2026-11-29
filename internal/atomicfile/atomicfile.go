@@ -5,6 +5,9 @@
 //
 // 同一路径的并发写不是本包的契约：rename 覆盖在 Windows 上可能瞬时失败；
 // 调用方应自行串行化（现有账本都在各自锁内写）。
+//
+// 进程被 SIGKILL/断电时可能在目标目录留下 `.NAME.tmp-<random>`（权限 0600，
+// 内容可能含凭证）；调用方可按 mtime 清理，例如启动时删掉超过 1 小时的残留。
 package atomicfile
 
 import (
@@ -50,13 +53,14 @@ func Write(path string, data []byte, perm fs.FileMode) error {
 		cleanup()
 		return err
 	}
-	syncDir(dir)
+	SyncDir(dir)
 	return nil
 }
 
-// syncDir 尽力 fsync 目录项（rename 的持久化）。失败不向上抛：
+// SyncDir 尽力 fsync 目录项（rename 的持久化）。失败不向上抛：
 // Windows/部分文件系统不支持目录 fsync，且此时文件内容本身已经落盘。
-func syncDir(dir string) {
+// 导出供同样需要"rename 后持久化目录项"的调用方复用（如 config 落盘）。
+func SyncDir(dir string) {
 	d, err := os.Open(dir)
 	if err != nil {
 		return

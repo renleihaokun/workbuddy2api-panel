@@ -73,16 +73,11 @@ func TestWriteMissingDir(t *testing.T) {
 	}
 }
 
-func TestWriteRenameFailureKeepsOldFile(t *testing.T) {
+func TestWriteRenameFailureCleansTemp(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.json")
-	if err := Write(path, []byte("old"), 0o600); err != nil {
-		t.Fatalf("write old: %v", err)
-	}
-	// 目标换成目录：rename 必然失败，旧内容不应被破坏。
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
+	// 目标换成目录：rename 必然失败。此用例只钉"返回错误 + 不残留 tmp"；
+	// rename 失败时旧文件不被破坏由 POSIX rename 语义与调用方保证。
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
