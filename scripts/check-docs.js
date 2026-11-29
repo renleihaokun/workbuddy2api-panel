@@ -62,17 +62,24 @@ for (const rel of [
   'deploy-wb2api.sh',
 ]) check(exists(rel), `文档 / 脚本入口存在：${rel}`);
 
+// 运行时目录/文件含真实凭证或临时状态：不读、不扫（既防误报也避免把 token 读进内存）。
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.tmp', 'data', 'auths', 'backups']);
+const SKIP_FILES = new Set(['config.json', 'deploy-last-status']);
+
 const textFiles = [];
 function walk(relDir, filter) {
   for (const ent of fs.readdirSync(path.join(root, relDir), { withFileTypes: true })) {
-    if (ent.name === '.git' || ent.name === 'node_modules' || ent.name === '.tmp') continue;
+    if (SKIP_DIRS.has(ent.name) || SKIP_FILES.has(ent.name)) continue;
+    if (/^deploy-.*\.log$/.test(ent.name) || /\.tmp-/.test(ent.name)) continue;
     const rel = path.posix.join(relDir, ent.name);
     if (rel === 'scripts/check-docs.local.json') continue; // 本地敏感值配置，本身就是字面量集合
     if (ent.isDirectory()) walk(rel, filter);
     else if (!filter || filter(rel)) textFiles.push(rel);
   }
 }
-walk('.', (rel) => /\.(md|ya?ml|json|go|sh|py|js)$/.test(rel));
+walk('.', (rel) => /\.(md|markdown|txt|ya?ml|json|toml|ini|conf|go|sh|py|js|mjs|html|css)$/.test(rel));
+
+const sensitiveBefore = failures.length;
 
 // 敏感值扫描：不写死具体业务地址/本机路径，只做通用模式 + 可选的额外字面量。
 // 额外精确字面量用 WB2A_DENY_EXTRA（逗号分隔）或未跟踪的
@@ -86,6 +93,9 @@ const localDenyFile = path.join(root, 'scripts', 'check-docs.local.json');
 if (fs.existsSync(localDenyFile)) {
   try {
     const local = JSON.parse(fs.readFileSync(localDenyFile, 'utf8'));
+    if (Object.prototype.hasOwnProperty.call(local, 'deny') && !Array.isArray(local.deny)) {
+      fail('scripts/check-docs.local.json 的 deny 必须是字符串数组');
+    }
     if (Array.isArray(local.deny)) {
       for (const v of local.deny) if (typeof v === 'string' && v.trim()) extraDeny.push(v.trim());
     }
@@ -94,17 +104,21 @@ if (fs.existsSync(localDenyFile)) {
   }
 }
 
-// 通用公网 IPv4：排除回环/私有/文档保留段、已知公共 DNS 与网络地址（末段 0），
-// 避免把 UA 版本号（如 Chrome/120.0.0.0）误判成地址。
+// 通用公网 IPv4：排除回环/私有/CGNAT/文档保留/基准测试/组播保留、已知公共 DNS
+// 与网络地址（末段 0）。句末的 `.` 不算地址的一部分（(?!\.\d) 只挡 1.2.3.4.5 这种）。
 const ipv4Allow = [
   /^0\./, /^10\./, /^127\./, /^169\.254\./,
   /^172\.(1[6-9]|2\d|3[01])\./,
   /^192\.168\./, /^192\.0\.2\./, /^198\.51\.100\./, /^203\.0\.113\./,
+  /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, /^198\.(?:18|19)\./,
+  /^192\.88\.99\./, /^2[45]\d\./,
+  /^8\.8\.8\.8$/, /^8\.8\.4\.4$/, /^1\.1\.1\.1$/, /^1\.0\.0\.1$/,
+  /^9\.9\.9\.9$/, /^208\.67\.222\.222$/, /^208\.67\.220\.220$/,
   /^223\.5\.5\.5$/, /^119\.29\.29\.29$/,
 ];
 const isAllowedIPv4 = (ip) => ipv4Allow.some((re) => re.test(ip));
 const looksPublicIPv4 = (s) => {
-  for (const m of s.matchAll(/(?:^|[^\d.])((?:\d{1,3}\.){3}\d{1,3})(?![\d.])/g)) {
+  for (const m of s.matchAll(/(?:^|[^\d.])((?:\d{1,3}\.){3}\d{1,3})(?!\d)(?!\.\d)/g)) {
     const ip = m[1];
     if (ip.split('.').some((n) => Number(n) > 255)) continue;
     if (ip.endsWith('.0')) continue;
@@ -112,16 +126,30 @@ const looksPublicIPv4 = (s) => {
   }
   return '';
 };
-// 通用本机绝对路径：只认带真实用户名段的 Windows 用户目录/常见中文根目录，
-// 不写具体用户名；`<user>` 这类占位符不算。
-const localPathRe = /[A-Za-z]:[\\/]Users[\\/][A-Za-z0-9._-]+|[A-Za-z]:[\\/](?:文件|桌面|下载|文档)/;
+
+// IPv6：只抓「带 :: 或含 a-f」的两段以上形态，避免把 12:34:56 误判；回环/ULA/
+// 链路本地/文档段放行。整型、八进制、十六进制、域名、base64 不在本门禁承诺内。
+const looksIPv6 = (s) => {
+  for (const m of s.matchAll(/\[(?:[0-9a-fA-F]*:){2,}[0-9a-fA-F:]*\]|\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}\b/g)) {
+    const v = m[0].replace(/^\[|\]$/g, '');
+    if (!v.includes('::') && !/[a-fA-F]/.test(v)) continue;
+    if (v === '::1' || v === '::' || v.startsWith('2001:db8:')) continue;
+    if (/^(?:f[cd][0-9a-f]{2}:|fe80:)/i.test(v)) continue;
+    return v;
+  }
+  return '';
+};
+
+// 通用本机绝对路径：带真实用户名段的 Windows/macOS/Linux 用户目录 + 中文根目录；
+// `<user>` 占位符、Windows 系统内置目录（Public/Default/All Users）不算。
+const localPathRe = /[A-Za-z]:[\\/]Users[\\/](?!(?:Public|Default|All Users)[\\/])[A-Za-z0-9._-]+|\/Users\/[A-Za-z0-9._-]+|\/home\/[A-Za-z0-9._-]+|[A-Za-z]:[\\/](?:文件|桌面|下载|文档)/;
 
 for (const rel of textFiles) {
   const s = read(rel);
   // 反斜杠转义会骗过字面量扫描（门禁源码自身就踩过）：先还原 `\.` 与 `\\` 再查。
   const normalized = s.replace(/\\\./g, '.').replace(/\\\\/g, '\\');
-  const ip = looksPublicIPv4(normalized);
-  if (ip) fail(`${rel} 含公网 IPv4（${ip.split('.')[0]}.*.*.*）`);
+  if (looksPublicIPv4(normalized)) fail(`${rel} 含公网 IPv4`);
+  if (looksIPv6(normalized)) fail(`${rel} 含 IPv6 地址`);
   if (localPathRe.test(normalized)) fail(`${rel} 含本机绝对路径`);
   for (const v of extraDeny) {
     if (s.includes(v) || normalized.includes(v)) fail(`${rel} 含敏感字面量（长度 ${v.length}）`);
@@ -129,7 +157,7 @@ for (const rel of textFiles) {
   if (/BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY/.test(s)) fail(`${rel} 含私钥块`);
   if (/sk-[A-Za-z0-9]{24,}/.test(s)) fail(`${rel} 含疑似真实密钥`);
 }
-ok('敏感值扫描完成');
+if (failures.length === sensitiveBefore) ok('敏感值扫描完成');
 
 const mdFiles = ['README.md', 'AGENTS.md'];
 function collectMd(relDir) {

@@ -21,6 +21,7 @@ scripts/check-docs.local.json
 
 # Build artifacts
 *.tmp
+*.tmp-*
 __pycache__/
 
 # Backups (contains auth tokens)

@@ -272,8 +272,8 @@ func TestMarkupRepairAnyChunkBoundary(t *testing.T) {
 }
 
 // TestMarkupRepairRealLeakedSample 用生产环境真实泄漏的正文做回归：夹具是 2026-10-06
-// 13:20 那次 Codex 会话里落盘的助手原文（testdata/leaked_markup.txt，逐字节复制）。
-// 它同时覆盖两个真实特征：标记前带一段正文、一次两个 invoke。
+// 13:20 那次 Codex 会话里落盘的助手原文（testdata/leaked_markup.txt；本机路径已脱敏为
+// <user>，其余逐字节保留）。它同时覆盖两个真实特征：标记前带一段正文、一次两个 invoke。
 func TestMarkupRepairRealLeakedSample(t *testing.T) {
 	raw, err := os.ReadFile("testdata/leaked_markup.txt")
 	if err != nil {
