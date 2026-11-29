@@ -149,6 +149,21 @@ func TestJitteredFireAtDisabled(t *testing.T) {
 	}
 }
 
+// TestJitteredFireAtDiffersByHour 同一账号同一天的 09:00 与 21:00 必须落在不同分钟：
+// 只哈希 date 会让两个窗口精确相隔 12 小时，形成可观测的周期特征。
+func TestJitteredFireAtDiffersByHour(t *testing.T) {
+	morning := time.Date(2026, 11, 25, 9, 0, 0, 0, time.Local)
+	evening := time.Date(2026, 11, 25, 21, 0, 0, 0, time.Local)
+	a := jitteredFireAt(morning, "checkin", "uid-abc", 45)
+	b := jitteredFireAt(evening, "checkin", "uid-abc", 45)
+	if a.Minute() == b.Minute() {
+		t.Fatalf("09:00 与 21:00 落在同一分钟 %d（12h 周期特征）", a.Minute())
+	}
+	if a.Hour() != 9 || b.Hour() != 21 {
+		t.Fatalf("偏移不应跨小时: %v / %v", a, b)
+	}
+}
+
 // TestDueForAccount 到期判定：早于基点不执行；介于基点与抖动时刻之间不执行；
 // 到点或之后执行（tick 晚到也应补执行，幂等由各任务保证）。
 func TestDueForAccount(t *testing.T) {

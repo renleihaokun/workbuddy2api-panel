@@ -7,8 +7,9 @@
 // 一起。
 //
 // 出口 IP 分化不了（单个 NAT 出口），那就必须在时间上分化：让每个账号落在该
-// 小时内的**不同分钟**。抖动按 uid 稳定散列、按自然日轮换——同一账号当天恒定
-// （重试/重启不会漂到别的时刻），跨天换一批分钟（避免长期固定的行为节律）。
+// 小时内的**不同分钟**。抖动按 uid 稳定散列、按「自然日+排程小时」轮换——同一账号
+// 当天同一小时恒定（重试/重启不会漂到别的时刻），跨天换一批分钟（避免长期固定的
+// 行为节律），同一天的 09:00 与 21:00 也不相同（避免精确 12h 周期）。
 package scheduler
 
 import (
@@ -24,20 +25,22 @@ import (
 // （例如 checkin_hours 同时含 9 和 21 时不会互相侵入）。
 const DefaultJitterMinutes = 45
 
-// accountSlotMinute 返回账号在某个任务、某个自然日的分钟偏移（0 <= 偏移 < window）。
+// accountSlotMinute 返回账号在某个任务、某个时间槽（生产为「自然日+排程小时」）
+// 的分钟偏移（0 <= 偏移 < window）。
 //
 // 口径：
 //   - 按 uid 稳定（同一账号恒定），按 task 区分（签到与上报不必落在同一分钟），
-//     按日期轮换（跨天换批）；
+//     按时间槽轮换（跨天换批；同一天的 09:00 与 21:00 是不同槽，偏移不同——
+//     否则两个窗口会精确相隔 12 小时，形成可观测的周期特征）；
 //   - window <= 0 时返回 0（抖动关闭，行为与引入前逐秒一致）。
 //
 // 用 sha256 而不是 math/rand：结果必须跨进程重启稳定——重启后同一账号不能漂到
 // 另一个分钟，否则「这个账号的行为时刻」本身就成了漂移特征。
-func accountSlotMinute(uid, task string, day string, window int) int {
+func accountSlotMinute(uid, task string, slot string, window int) int {
 	if window <= 0 || uid == "" {
 		return 0
 	}
-	sum := sha256.Sum256([]byte("wb2a:jitter:" + task + ":" + day + ":" + uid))
+	sum := sha256.Sum256([]byte("wb2a:jitter:" + task + ":" + slot + ":" + uid))
 	// 取前 4 字节作为无符号整数再取模：分布均匀且与平台字节序无关。
 	n := binary.BigEndian.Uint32(sum[:4])
 	return int(n % uint32(window))
@@ -45,11 +48,11 @@ func accountSlotMinute(uid, task string, day string, window int) int {
 
 // jitteredFireAt 把「某小时整点」按账号偏移到分钟级时刻。
 //
-// day 由调用方按**本地自然日**给出（与排程时区一致），保证跨天轮换的判定
-// 与用户看到的日期对齐。
+// slot 按「本地自然日 + 排程小时」构造（与排程时区一致）：保证跨天轮换的判定
+// 与用户看到的日期对齐，同时让同一账号的 09:00 与 21:00 拿到不同偏移。
 func jitteredFireAt(base time.Time, task, uid string, window int) time.Time {
-	day := base.Format("2006-01-02")
-	off := accountSlotMinute(uid, task, day, window)
+	slot := base.Format("2006-01-02T15")
+	off := accountSlotMinute(uid, task, slot, window)
 	if off == 0 {
 		return base
 	}
