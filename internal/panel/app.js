@@ -1977,7 +1977,7 @@ $('cfgForm').onsubmit = async ev => {
   try {
     const r = await api('config', { method: 'POST', body: JSON.stringify(submitted) });
     const restart = r.restart_required || [];
-    const needRestart = changed.filter(p => restart.some(k => k === p || p.startsWith(k + '.')));
+    const needRestart = changed.filter(p => restart.some(k => k === p || p.startsWith(k + '.') || k.startsWith(p + '.')));
     if (!changed.length) toast('配置没有改动', '');
     else if (!needRestart.length) toast('配置已保存并立即生效', 'ok');
     else toast('配置已保存，其中 ' + needRestart.length + ' 项需重启进程生效：' + needRestart.join('、'), 'ok');

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/atomicfile"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
@@ -676,6 +677,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 			return nil, fmt.Errorf("replace config (bind mount fallback): %w", closeErr)
 		}
 	}
+	// rename 已经落到目录项上；补一次目录 fsync，掉电时与账本落盘同口径。
+	atomicfile.SyncDir(filepath.Dir(path))
 
 	// 4) 热应用：能立即生效的字段全部应用，并列出仍需重启的字段。
 	live.Store(livecfg.Snapshot{
@@ -760,10 +763,11 @@ func restartRequiredFields(c *Config) []string {
 		out = append(out, "state_file")
 	}
 	out = append(out, "upstream.timeout_seconds", "upstream.header_timeout_seconds", "upstream.idle_timeout_seconds")
-	// upstream.user_agent 在装配期被写进出站 client（main.go 的 up.UserAgent = ...），
-	// 之后不再读取——不在 livecfg 热快照里，也无法热改。此前漏列，导致面板改完
-	// 显示"已保存"却不提示需要重启，用户以为没生效（issue #102 附带发现 2）。
-	out = append(out, "upstream.user_agent")
+	// upstream.user_agent / client_version / cli_version / client_name 在 saveConfig 里
+	// 就地热写进 upstream client（见 saveConfig 的 hot-apply 段），identity_mode /
+	// legacy_catalog_probe 也各有 Set 方法热生效——它们都不在重启清单里。
+	// 设备 token 与 passthrough_ip 只在装配期写进 client，改完需重启。
+	out = append(out, "upstream.device_token", "upstream.device_token_file", "upstream.passthrough_ip")
 	// cn.chat_base 同样只在装配期写进 up.ChatBaseCN（请求路径并发读取，不做热改）。
 	out = append(out, "cn.chat_base")
 	// prompt.* 只在装配期写进 Handler（main.go 的 PromptMode/PromptText），

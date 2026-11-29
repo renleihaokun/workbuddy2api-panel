@@ -82,9 +82,12 @@ sudo systemd-run --unit=wb2api-deploy --collect \
   env EXPECT='<sha256>' VER='<appVersion>' \
   bash ./deploy-wb2api.sh
 
-cat deploy-last-status
-cat deploy-<时间戳>.log
+sudo cat deploy-last-status
+sudo cat deploy-<时间戳>.log
 ```
+
+> 脚本默认 `umask 077`，日志与 `deploy-last-status` 仅部署用户（`systemd-run` 下为 root）可读；
+> 以普通账号查看请加 `sudo`，或按团队需要 `chmod 0640` 并配好组。
 
 脚本行为：
 

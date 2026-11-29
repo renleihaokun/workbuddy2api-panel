@@ -1263,7 +1263,7 @@ v1.21.0 的第一版看板数的是「请求最终失败没有」，在真实部
 **配置热生效**：保存配置后，`api_key`、`cooldown.soft_rate`、`features.sanitize_blacklist_fingerprints`、
 `features.system_as_user_fallback`、`models.hidden`、`models.id_style`、`models.realm_name_prefix`、`logging.request_client_info`、`pool.*`（熔断/在途/批量并发/权重/跨域回退）、
 `schedule.*`（时点/开关/余额刷新间隔/补领清扫）**立即生效，无需重启**；
-涉及进程装配期依赖的字段（`listen`、`auth_dir`、`state_file`、`dns_servers`、`server.read_timeout`、`upstream.*`、`global.*`、`cn.chat_base`、`prompt.*`、`session_sticky.*`、`upstash.*`）
+涉及进程装配期依赖的字段（`listen`、`auth_dir`、`state_file`、`dns_servers`、`server.read_timeout`、`upstream.timeout_seconds`、`upstream.header_timeout_seconds`、`upstream.idle_timeout_seconds`、`upstream.device_token*`、`upstream.passthrough_ip`、`global.*`、`cn.chat_base`、`prompt.*`、`session_sticky.*`、`logging.request_archive_*`、`upstash.*`）
 保存后会提示"需重启进程生效"。配置写入采用「深合并且原子替换」：只更新面板表单覆盖的键，
 用户手写的未知键与其余字段原样保留。
 

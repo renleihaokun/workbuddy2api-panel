@@ -54,10 +54,20 @@ func TestRestartRequiredAssemblyFields(t *testing.T) {
 		"session_sticky.enabled", "session_sticky.ttl", "session_sticky.gc_interval",
 		"dns_servers",
 		"global.enabled", "global.chat_base", "global.billing_base",
+		"upstream.device_token", "upstream.device_token_file", "upstream.passthrough_ip",
 		"server.read_timeout",
 	} {
 		if !slices.Contains(got, key) {
 			t.Errorf("%s missing from restart-required fields", key)
+		}
+	}
+	// 反向断言：这些字段在 saveConfig 里就地热写/有 Set 方法，不能误报"需重启"。
+	for _, key := range []string{
+		"upstream.user_agent", "upstream.client_version", "upstream.cli_version",
+		"upstream.client_name", "upstream.identity_mode", "upstream.legacy_catalog_probe",
+	} {
+		if slices.Contains(got, key) {
+			t.Errorf("%s is hot-applied, must not be restart-required", key)
 		}
 	}
 }
