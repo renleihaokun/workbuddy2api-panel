@@ -27,6 +27,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/reqlog"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/tokrate"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/usage"
 )
@@ -171,14 +172,14 @@ func (h *Handler) loadLive() livecfg.Snapshot {
 		return h.cfg.Live.Load()
 	}
 	return livecfg.Snapshot{
-		APIKey:               h.cfg.APIKey,
-		SoftCooldown:         h.cfg.SoftCooldown,
-		RecordClientInfo:     h.cfg.RecordClientInfo,
-		HiddenModels:         livecfg.NormalizeHiddenModels(h.cfg.ModelsHidden),
-		SystemAsUserFallback: h.cfg.SystemAsUserFallback,
-		ModelIDStyle:         modelid.StyleOf(h.cfg.ModelsIDStyle),
-		RealmNamePrefix:      h.cfg.ModelsRealmNamePrefix,
-		VerifySessionOn401:   h.cfg.VerifySessionOn401,
+		APIKey:                h.cfg.APIKey,
+		SoftCooldown:          h.cfg.SoftCooldown,
+		RecordClientInfo:      h.cfg.RecordClientInfo,
+		HiddenModels:          livecfg.NormalizeHiddenModels(h.cfg.ModelsHidden),
+		SystemAsUserFallback:  h.cfg.SystemAsUserFallback,
+		ModelIDStyle:          modelid.StyleOf(h.cfg.ModelsIDStyle),
+		RealmNamePrefix:       h.cfg.ModelsRealmNamePrefix,
+		VerifySessionOn401:    h.cfg.VerifySessionOn401,
 		SessionVerifyInterval: h.cfg.SessionVerifyInterval,
 	}
 }
@@ -1521,6 +1522,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.cacheHit, st.cacheMiss, st.hasCache = hit, miss, true
 			}
 			recordAttempt(acct.UID, stats.Usage(), credit, hasCredit, attemptStarted, stats.TTFB())
+			st.route = stats.Route()
 			// WARN 信号放 recordAttempt 之后：st.promptTokens 此时才是本次的观测值。
 			if st.hasCache {
 				if cacheMissWarn.noteCacheTokens(bareModel, st.promptTokens, st.cacheHit, st.cacheMiss) {
@@ -1557,7 +1559,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			rc.Close()
 			return
 		}
-		resp, err := upstream.Aggregate(rc)
+		resp, route, err := upstream.AggregateWithMeta(rc)
 		rc.Close()
 		if err != nil {
 			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
@@ -1610,6 +1612,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		recordAttempt(acct.UID, usageDeltaFromResponse(resp), credit, hasCredit, attemptStarted, 0)
+		st.route = route
 		if st.hasCache {
 			if cacheMissWarn.noteCacheTokens(bareModel, st.promptTokens, st.cacheHit, st.cacheMiss) {
 				h.noteEvent(channelstat.KindCacheMiss)
@@ -1793,23 +1796,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 // 用量账本（handler）与控制台流水行（logging.go）都走这一个函数：两处各算一遍时
 // 口径漂移过一次（流水行漏扣 TTFB、与面板数字对不上），共用是防再次分叉的唯一办法。
 func tokensPerSecond(completionTokens int64, total, ttfb time.Duration) (float64, bool) {
-	if completionTokens < 0 || total <= 0 {
-		return 0, false
-	}
-	gen := total
-	if ttfb > 0 {
-		if g := total - ttfb; g >= minGenWindow {
-			gen = g
-		}
-	}
-	return float64(completionTokens) / gen.Seconds(), true
+	return tokrate.TokensPerSecond(completionTokens, total, ttfb)
 }
-
-// minGenWindow 可信生成窗口的下限：扣除 TTFB 后剩余窗口不足该值即视为「生成
-// 时长不可测」，退回端到端耗时（见 tokensPerSecond 注释，issue #127）。
-// 真流式下首帧到末帧通常铺满剩余窗口，200ms 远低于正常生成时长，不影响真实
-// 快速输出（如缓存命中后的爆发）被如实报告。
-const minGenWindow = 200 * time.Millisecond
 
 // promptTooLongMessage 11115 透传 message：上游 body 原文（含真实 token 数/
 // 上限值/requestId，客户端自行排查）；空 body 兜底为可读分类短文案（不编造原文）。

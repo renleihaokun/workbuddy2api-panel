@@ -65,3 +65,11 @@ Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.s
 - API 端点 / 限制：README API 章 + [api.md](api.md)；
 - 发布流程 / 产物：本文 + README 部署运维；
 - 界面断点 / 视觉：`docs/ui-*` 归档或对应设计记录。
+
+## 1.31.0（2026-12-03）
+
+- 请求归档新增 `upstream_model` / `upstream_provider`：来自 `usage.quota.model`（其次 `routing_info`），流式与非流式都采集；旧归档兼容，空值表示上游没报。
+- 请求记录内联显示“实际 …”，新增“只看模型不一致”筛选与 `upstream_model` / `model_mismatch=1` 查询参数；stdout 不一致行尾追加 `up=`。
+- 反代劣化看板新增「上游模型与不一致」：上游分布 + 请求 → 实际两个 tab，含请求/占比/平均 TPS/慢档占比/平均 TTFB/最近一次。
+- 新增 `scripts/tps-report.py`：只读汇总 TPS，支持 `--mismatch` / `--by pair`。
+- TPS 口径抽到 `internal/tokrate`，流水行、看板与脚本共用；`internal/modelid` 增加归一化（realm 前缀、标点、checkpoint 后缀不误判）。

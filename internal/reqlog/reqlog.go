@@ -19,6 +19,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/tokrate"
 )
 
 const (
@@ -80,10 +83,14 @@ type Event struct {
 	HasCredit        bool      `json:"credit_known"`
 	// CacheHitTokens / CacheMissTokens 上游前缀缓存命中/未命中 token（issue #92）。
 	// 上游未回该维度时两者皆零值省略；hit=0 + miss>0 即整段未命中。
-	CacheHitTokens  int64  `json:"cache_hit_tokens,omitempty"`
-	CacheMissTokens int64  `json:"cache_miss_tokens,omitempty"`
-	ClientIP        string `json:"client_ip,omitempty"`
-	UserAgent       string `json:"user_agent,omitempty"`
+	CacheHitTokens  int64 `json:"cache_hit_tokens,omitempty"`
+	CacheMissTokens int64 `json:"cache_miss_tokens,omitempty"`
+	// UpstreamModel / UpstreamProvider 上游实际应答模型/通道（usage.quota
+	// 或 routing_info）。空 = 上游没报，不等于请求的模型就是实际模型。
+	UpstreamModel    string `json:"upstream_model,omitempty"`
+	UpstreamProvider string `json:"upstream_provider,omitempty"`
+	ClientIP         string `json:"client_ip,omitempty"`
+	UserAgent        string `json:"user_agent,omitempty"`
 	// Realm 实际服务域（cn / global）。一个号都没选到的失败按请求声明的域记。
 	// 面板「反代劣化」看板据此按域切分成功率。
 	Realm string `json:"realm,omitempty"`
@@ -104,13 +111,15 @@ type Event struct {
 // 便于面板用一段 IP 前缀或 UA 片段捞请求；From/To 是闭区间（零值 = 该侧不设界），
 // 供「今天 / 近 7 天 / 自定义区间」这类时间查询使用。
 type Filter struct {
-	Outcome   string
-	Account   string
-	Model     string
-	ClientIP  string
-	UserAgent string
-	From      time.Time
-	To        time.Time
+	Outcome           string
+	Account           string
+	Model             string
+	UpstreamModel     string
+	ModelMismatchOnly bool
+	ClientIP          string
+	UserAgent         string
+	From              time.Time
+	To                time.Time
 }
 
 // ArchiveStats 归档存储状态。
@@ -593,6 +602,14 @@ func (f Filter) match(e Event) bool {
 	if !containsFold(e.Model, f.Model) {
 		return false
 	}
+	if !containsFold(e.UpstreamModel, f.UpstreamModel) {
+		return false
+	}
+	if f.ModelMismatchOnly {
+		if e.Model == "" || e.UpstreamModel == "" || modelid.Same(e.Model, e.UpstreamModel) {
+			return false
+		}
+	}
 	if !containsFold(e.ClientIP, f.ClientIP) {
 		return false
 	}
@@ -682,14 +699,29 @@ type AggTotals struct {
 	AvgDurationMs float64 `json:"avg_duration_ms"`
 	AvgTTFBMs     float64 `json:"avg_ttfb_ms"`
 
+	// 吐字速率聚合（仅流式：TTFB>0）。AvgTPS 是 token 加权平均（总 token /
+	// 总生成时长），SlowShare 是单请求 TPS<90 的占比；口径与 server 流水行一致。
+	CompletionTokens int64   `json:"completion_tokens,omitempty"`
+	GenerationMs     int64   `json:"generation_ms,omitempty"`
+	TPSamples        int64   `json:"tps_samples,omitempty"`
+	SlowSamples      int64   `json:"slow_samples,omitempty"`
+	AvgTPS           float64 `json:"avg_tps,omitempty"`
+	SlowShare        float64 `json:"slow_share,omitempty"`
+	// LastAt 该桶最近一条事件时刻（RFC3339）；零值不写。
+	LastAt string `json:"last_at,omitempty"`
+
 	durationSum int64
 	ttfbSum     int64
 	ttfbCount   int64
+	lastAt      time.Time
 }
 
 // add 累加一条事件（内部口径；finish 之前不对外）。
 func (a *AggTotals) add(e Event) {
 	a.Requests++
+	if e.Time.After(a.lastAt) {
+		a.lastAt = e.Time
+	}
 	switch e.Outcome {
 	case OutcomeSuccess:
 		a.Success++
@@ -717,6 +749,23 @@ func (a *AggTotals) add(e Event) {
 		a.ttfbSum += e.TTFBMs
 		a.ttfbCount++
 	}
+	// 吐字速率只对「有首帧观测」的流式请求计算：非流式 TTFB=0，端到端里混着
+	// 排队/首字，和流式 TPS 不可比。口径与 server.tokensPerSecond 完全一致。
+	if e.TTFBMs > 0 && e.CompletionTokens > 0 && e.DurationMs > 0 {
+		total := time.Duration(e.DurationMs) * time.Millisecond
+		ttfb := time.Duration(e.TTFBMs) * time.Millisecond
+		if tps, ok := tokrate.TokensPerSecond(e.CompletionTokens, total, ttfb); ok {
+			gen := tokrate.GenerationWindow(total, ttfb)
+			if gen > 0 {
+				a.CompletionTokens += e.CompletionTokens
+				a.GenerationMs += gen.Milliseconds()
+				a.TPSamples++
+				if tps < 90 {
+					a.SlowSamples++
+				}
+			}
+		}
+	}
 }
 
 // finish 收敛派生指标。
@@ -727,6 +776,15 @@ func (a *AggTotals) finish() {
 	}
 	if a.ttfbCount > 0 {
 		a.AvgTTFBMs = float64(a.ttfbSum) / float64(a.ttfbCount)
+	}
+	if a.GenerationMs > 0 {
+		a.AvgTPS = float64(a.CompletionTokens) * 1000 / float64(a.GenerationMs)
+	}
+	if a.TPSamples > 0 {
+		a.SlowShare = float64(a.SlowSamples) / float64(a.TPSamples) * 100
+	}
+	if !a.lastAt.IsZero() {
+		a.LastAt = a.lastAt.Format(time.RFC3339)
 	}
 }
 
@@ -751,6 +809,20 @@ type KindCount struct {
 	LastAt time.Time `json:"last_at,omitempty"`
 }
 
+// AggregateUpstreamUnknown 上游没有报告实际模型时的分桶键。
+const AggregateUpstreamUnknown = "unknown"
+
+// ModelMismatchAgg 一组「请求模型 → 实际模型」的不一致聚合。
+type ModelMismatchAgg struct {
+	Requested string    `json:"requested"`
+	Actual    string    `json:"actual"`
+	Totals    AggTotals `json:"totals"`
+}
+
+type modelPairKey struct {
+	requested, actual string
+}
+
 // Aggregate 窗口聚合结果。
 type Aggregate struct {
 	Bucket string    `json:"bucket"` // "hour" / "day"
@@ -763,7 +835,12 @@ type Aggregate struct {
 	Buckets []AggBucket          `json:"buckets"`
 	Kinds   []KindCount          `json:"kinds"`
 	Realms  map[string]AggTotals `json:"realms"`
-	Archive ArchiveStats         `json:"archive"`
+	// Requested 按请求模型统计（不一致占比的分母）；Upstreams 按实际模型统计；
+	// ModelMismatches 只含「实际模型非空且归一化后不同」的组合。
+	Requested       map[string]AggTotals `json:"requested"`
+	Upstreams       map[string]AggTotals `json:"upstreams"`
+	ModelMismatches []ModelMismatchAgg   `json:"model_mismatches"`
+	Archive         ArchiveStats         `json:"archive"`
 }
 
 // aggregateKindUnknown 旧归档没有 err_kind 字段（或失败分类缺失）时的兜底桶。
@@ -783,9 +860,12 @@ func (r *Recorder) Aggregate(from, to time.Time, bucket time.Duration) (Aggregat
 	// （与 ReadArchive 的空结果回 [] 同口径）。
 	agg := Aggregate{
 		From: from, To: to,
-		Buckets: []AggBucket{},
-		Kinds:   []KindCount{},
-		Realms:  map[string]AggTotals{},
+		Buckets:         []AggBucket{},
+		Kinds:           []KindCount{},
+		Realms:          map[string]AggTotals{},
+		Requested:       map[string]AggTotals{},
+		Upstreams:       map[string]AggTotals{},
+		ModelMismatches: []ModelMismatchAgg{},
 	}
 	scope, layout := aggregateScope(bucket)
 	agg.Bucket = scope
@@ -802,6 +882,7 @@ func (r *Recorder) Aggregate(from, to time.Time, bucket time.Duration) (Aggregat
 	}
 	buckets := map[string]*AggBucket{}
 	kinds := map[string]*KindCount{}
+	mismatchMap := map[modelPairKey]AggTotals{}
 	var total AggTotals
 	// firstSeen/lastSeen 用于「不设界」时回显真实数据区间（面板右上角的口径说明）。
 	var firstSeen, lastSeen time.Time
@@ -814,6 +895,24 @@ func (r *Recorder) Aggregate(from, to time.Time, bucket time.Duration) (Aggregat
 				lastSeen = e.Time
 			}
 			total.add(e)
+			if e.Model != "" {
+				rq := agg.Requested[e.Model]
+				rq.add(e)
+				agg.Requested[e.Model] = rq
+			}
+			upstream := e.UpstreamModel
+			if upstream == "" {
+				upstream = AggregateUpstreamUnknown
+			}
+			ua := agg.Upstreams[upstream]
+			ua.add(e)
+			agg.Upstreams[upstream] = ua
+			if e.Model != "" && e.UpstreamModel != "" && !modelid.Same(e.Model, e.UpstreamModel) {
+				key := modelPairKey{requested: e.Model, actual: e.UpstreamModel}
+				pair := mismatchMap[key]
+				pair.add(e)
+				mismatchMap[key] = pair
+			}
 			realm := e.Realm
 			if realm == "" {
 				realm = aggregateKindUnknown
@@ -871,6 +970,32 @@ func (r *Recorder) Aggregate(from, to time.Time, bucket time.Duration) (Aggregat
 		ra.finish()
 		agg.Realms[realm] = ra
 	}
+	for model, rq := range agg.Requested {
+		rq.finish()
+		agg.Requested[model] = rq
+	}
+	for model, ua := range agg.Upstreams {
+		ua.finish()
+		agg.Upstreams[model] = ua
+	}
+	for key, pair := range mismatchMap {
+		pair.finish()
+		agg.ModelMismatches = append(agg.ModelMismatches, ModelMismatchAgg{
+			Requested: key.requested,
+			Actual:    key.actual,
+			Totals:    pair,
+		})
+	}
+	sort.SliceStable(agg.ModelMismatches, func(i, j int) bool {
+		a, b := agg.ModelMismatches[i], agg.ModelMismatches[j]
+		if a.Totals.Requests != b.Totals.Requests {
+			return a.Totals.Requests > b.Totals.Requests
+		}
+		if a.Requested != b.Requested {
+			return a.Requested < b.Requested
+		}
+		return a.Actual < b.Actual
+	})
 	// 桶按时间升序（格式本身即字典序），空桶不补——前端按真实时间轴定位。
 	keys := make([]string, 0, len(buckets))
 	for k := range buckets {

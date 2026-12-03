@@ -182,6 +182,13 @@ func IsUpstreamReadError(err error) bool { return errors.Is(err, errUpstreamRead
 // 分片/半行由 bufio.Reader.ReadString 处理；遇到 "data: [DONE]" 结束。
 // tool_calls 以流式 delta 到达（按 index 合并：首片带 id/type/name，后续只带 arguments 片段）。
 func Aggregate(r io.Reader) (map[string]any, error) {
+	resp, _, err := AggregateWithMeta(r)
+	return resp, err
+}
+
+// AggregateWithMeta 与 Aggregate 相同，但额外返回上游报告的实际路由信息
+// （usage.quota / routing_info）。响应 map 本身不含 routing_info，保持旧行为。
+func AggregateWithMeta(r io.Reader) (map[string]any, RouteInfo, error) {
 	br := bufio.NewReaderSize(r, 64*1024)
 	var (
 		id, model     string
@@ -191,6 +198,8 @@ func Aggregate(r io.Reader) (map[string]any, error) {
 		role          = "assistant"
 		finishReason  = "stop"
 		usage         map[string]any
+		routeQuota    RouteInfo
+		routeRouting  RouteInfo
 		gotAnyContent bool
 		validEvents   int
 		sawDone       bool // 上游显式发过 data: [DONE]（正常收尾）
@@ -296,7 +305,7 @@ func Aggregate(r io.Reader) (map[string]any, error) {
 	for {
 		line, err := br.ReadString('\n')
 		if err != nil && err != io.EOF {
-			return nil, &upstreamReadError{err: err}
+			return nil, RouteInfo{}, &upstreamReadError{err: err}
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if strings.HasPrefix(line, "data: ") {
@@ -315,7 +324,16 @@ func Aggregate(r io.Reader) (map[string]any, error) {
 						// error.message 给客户端看；原始 payload 仍用于分类/hint。
 						// 中途 error 帧：已聚合的部分正文一并丢弃（非流式不能把
 						// 半截响应当成功返回）。
-						return nil, &Error{Kind: FrameKind(payload), Status: http.StatusOK, Raw: payload, Msg: errorMessageOf(payload)}
+						return nil, RouteInfo{}, &Error{Kind: FrameKind(payload), Status: http.StatusOK, Raw: payload, Msg: errorMessageOf(payload)}
+					}
+					// 路由元数据先于 chatFrameShape 捕获：只带 routing_info 的
+					// 元数据帧也要能记到，不能因为不是 chat 家族就整帧丢掉。
+					if raw, ok := chunk["routing_info"]; ok {
+						routeRouting = routeRouting.Merge(RouteFromRouting(raw))
+					}
+					if u, ok := chunk["usage"].(map[string]any); ok {
+						usage = u
+						routeQuota = routeQuota.Merge(RouteFromUsage(u))
 					}
 					// 有效事件计数：只认 chat.completion.chunk 家族（含空 choices /
 					// usage / prompt_filter_results）；占位 error 帧与代理错误页不计入，
@@ -332,9 +350,6 @@ func Aggregate(r io.Reader) (map[string]any, error) {
 					}
 					if v, ok := chunk["created"].(float64); ok && created == 0 {
 						created = v
-					}
-					if u, ok := chunk["usage"].(map[string]any); ok {
-						usage = u
 					}
 					if ch, ok := chunk["choices"].([]any); ok {
 						for _, ci := range ch {
@@ -378,7 +393,7 @@ func Aggregate(r io.Reader) (map[string]any, error) {
 	if validEvents == 0 {
 		// 上游返回 200 但没有任何有效数据事件（空流/只有 [DONE]/只有注释行）：
 		// 不再合成空 content 的假成功响应，直接报错，由 handler 映射为 502 upstream_parse。
-		return nil, errEmptyStream
+		return nil, RouteInfo{}, errEmptyStream
 	}
 	if id == "" {
 		id = fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano())
@@ -432,7 +447,7 @@ func Aggregate(r io.Reader) (map[string]any, error) {
 		// （不臆造：单边有值无法合成可信的 total）。
 		resp["usage"] = normalizeUsageCacheAliases(ensureUsageTotal(usage))
 	}
-	return resp, nil
+	return resp, routeRouting.Merge(routeQuota), nil
 }
 
 // ensureUsageTotal 在 usage 缺 total_tokens 但 prompt_tokens/completion_tokens 都在时

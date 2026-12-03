@@ -104,6 +104,38 @@ func TestAggregate(t *testing.T) {
 	}
 }
 
+func TestAggregateWithMetaRoute(t *testing.T) {
+	raw := "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-v4.1-flash\",\"routing_info\":{\"model\":\"deepseek-v4.1-flash\",\"provider\":\"volcengine\"},\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n" +
+		"data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3,\"quota\":{\"model\":\"deepseek-v4.1-flash-economy\",\"provider\":\"byteplus\"}}}\n\n" +
+		"data: [DONE]\n\n"
+	resp, route, err := AggregateWithMeta(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route.Model != "deepseek-v4.1-flash-economy" || route.Provider != "byteplus" {
+		t.Fatalf("route=%+v（quota 应优先于 routing_info）", route)
+	}
+	if _, ok := resp["routing_info"]; ok {
+		t.Fatalf("resp 不应包含 routing_info: %v", resp["routing_info"])
+	}
+	if resp["object"] != "chat.completion" {
+		t.Errorf("object=%v", resp["object"])
+	}
+}
+
+func TestAggregateWithMetaRoutingOnly(t *testing.T) {
+	raw := "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"routing_info\":{\"model\":\"deepseek-v4.1-flash\",\"provider\":\"volcengine\"},\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n" +
+		"data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n" +
+		"data: [DONE]\n\n"
+	_, route, err := AggregateWithMeta(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route.Model != "deepseek-v4.1-flash" || route.Provider != "volcengine" {
+		t.Fatalf("route=%+v", route)
+	}
+}
+
 func TestAggregateSkipsNonDataLines(t *testing.T) {
 	raw := ": comment\n\n" + sseFixture
 	resp, err := Aggregate(strings.NewReader(raw))

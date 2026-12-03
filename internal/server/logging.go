@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/reqlog"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
@@ -65,6 +66,10 @@ type chatStat struct {
 	cacheHit  int64
 	cacheMiss int64
 	hasCache  bool
+
+	// route 上游实际应答模型/通道（usage.quota / routing_info）；空 = 上游没报。
+	// 只进 reqlog 与 stdout 的可选 up= 后缀，不改变响应字节。
+	route upstream.RouteInfo
 
 	// 调用来源（客户端 IP / User-Agent）。空 = 未采集（logging.request_client_info
 	// 关闭，或非 chat 路径），展示层一律以 "-" 兜底。
@@ -120,7 +125,7 @@ func (s *chatStat) done() {
 	}
 	s.logged = true
 	logChatRowEx(s.ttfb, time.Since(s.start), s.model, s.mode, s.uid, s.nick, s.status, s.toks,
-		s.requestID, s.outcome, s.attempts, s.credit, s.hasCredit, s.clientIP, s.userAgent)
+		s.requestID, s.outcome, s.attempts, s.credit, s.hasCredit, s.clientIP, s.userAgent, s.route.Model)
 }
 
 // chatStatsReader 在流式透传时抓取 SSE 末帧的 usage.completion_tokens 精确值，
@@ -148,6 +153,9 @@ type chatStatsReader struct {
 	cacheMiss    int
 	hasCacheMiss bool
 	pend         []byte // 已读未返回的行缓存
+	// 上游路由元数据：quota 优先于 routing_info，两个来源分别暂存。
+	routeQuota   upstream.RouteInfo
+	routeRouting upstream.RouteInfo
 }
 
 // newChatStatsReaderSince 以 since 为 TTFB 计时起点（通常是请求进入 handler 的时刻）。
@@ -157,6 +165,11 @@ func newChatStatsReaderSince(r io.Reader, since time.Time) *chatStatsReader {
 
 // TTFB 返回首个 data 帧到达耗时；无帧时为 0。
 func (s *chatStatsReader) TTFB() time.Duration { return s.ttfb }
+
+// Route 返回上游实际应答模型/通道；quota 优先于 routing_info。
+func (s *chatStatsReader) Route() upstream.RouteInfo {
+	return s.routeRouting.Merge(s.routeQuota)
+}
 
 // Tokens 返回末帧 usage.completion_tokens 与是否缺失；无 usage 时 ok=false。
 func (s *chatStatsReader) Tokens() (int, bool) { return s.completionTokens, s.hasCompletionTokens }
@@ -194,24 +207,36 @@ func (s *chatStatsReader) parseSSELine(line string) {
 		s.ttfb = time.Since(s.start)
 	}
 	var chunk struct {
-		Error json.RawMessage `json:"error"`
-		Usage *struct {
-			PromptTokens         *int     `json:"prompt_tokens"`
-			CompletionTokens     *int     `json:"completion_tokens"`
-			TotalTokens          *int     `json:"total_tokens"`
-			Credit               *float64 `json:"credit"`
-			PromptCacheHitTokens *int     `json:"prompt_cache_hit_tokens"`
-			PromptCacheMissTok   *int     `json:"prompt_cache_miss_tokens"`
+		Error       json.RawMessage `json:"error"`
+		RoutingInfo json.RawMessage `json:"routing_info"`
+		Usage       *struct {
+			PromptTokens         *int            `json:"prompt_tokens"`
+			CompletionTokens     *int            `json:"completion_tokens"`
+			TotalTokens          *int            `json:"total_tokens"`
+			Credit               *float64        `json:"credit"`
+			PromptCacheHitTokens *int            `json:"prompt_cache_hit_tokens"`
+			PromptCacheMissTok   *int            `json:"prompt_cache_miss_tokens"`
+			Quota                json.RawMessage `json:"quota"`
 		} `json:"usage"`
 	}
-	if json.Unmarshal([]byte(payload), &chunk) != nil || chunk.Usage == nil {
-		if json.Unmarshal([]byte(payload), &chunk) == nil && len(chunk.Error) > 0 {
+	if json.Unmarshal([]byte(payload), &chunk) != nil {
+		return
+	}
+	// routing_info 可能出现在没有 usage 的元数据帧里，先于 Usage 判空解析。
+	if len(chunk.RoutingInfo) > 0 {
+		s.routeRouting = s.routeRouting.Merge(upstream.RouteFromRoutingRaw(chunk.RoutingInfo))
+	}
+	if chunk.Usage == nil {
+		if len(chunk.Error) > 0 {
 			s.errorFrame = true
 		}
 		return
 	}
 	if len(chunk.Error) > 0 {
 		s.errorFrame = true
+	}
+	if len(chunk.Usage.Quota) > 0 {
+		s.routeQuota = s.routeQuota.Merge(upstream.RouteFromQuotaRaw(chunk.Usage.Quota))
 	}
 	if chunk.Usage.PromptTokens != nil {
 		s.hasPromptTokens = true
@@ -507,6 +532,8 @@ func (t *requestTrace) event(status int) reqlog.Event {
 		e.HasCredit = s.hasCredit
 		e.CacheHitTokens = s.cacheHit
 		e.CacheMissTokens = s.cacheMiss
+		e.UpstreamModel = s.route.Model
+		e.UpstreamProvider = s.route.Provider
 		// 反代劣化看板维度（面板 /panel/api/channel_health 按它们分桶）：
 		// 实际服务域 / 归一化失败分类 / 跨域回退 / 提示词降级 / system→user。
 		e.Realm = s.realm
@@ -586,11 +613,12 @@ func logChatRow(ttfb, total time.Duration, model, mode, uid, nick string, status
 // 原格式；requestID 非空时才追加扩展字段；来源两参均为空时不追加来源段。
 func logChatRowEx(ttfb, total time.Duration, model, mode, uid, nick string, status int, toks int,
 	requestID, outcome string, attempts int, credit float64, hasCredit bool,
-	clientIP, userAgent string) {
+	clientIP, userAgent string, upstreamModel ...string) {
 	if !chatLogEnabled {
 		return
 	}
 	seq := chatSeq.Add(1)
+	reqModel := model
 	model = logfmt.Pad(logfmt.Truncate(model, chatModelWidth), chatModelWidth)
 	// 账号标签只补不截：超宽时宁可让该行变宽，也不丢昵称信息（昵称是排查的主线索）。
 	acct := logfmt.Pad(logfmt.Label(uid, nick), chatAcctWidth)
@@ -636,7 +664,13 @@ func logChatRowEx(ttfb, total time.Duration, model, mode, uid, nick string, stat
 		}
 		src = fmt.Sprintf(" src=%s ua=%s |", dashIfEmpty(clientIP), ua)
 	}
-	fmt.Fprintf(chatLogOut, "| #%03d | %s | %s | %s | %d | %s | TTFB=%s | tok=%s | %s | total=%.1fs |%s%s\n",
+	// 上游实际模型与请求模型不一致时追加 up=；同模型/未标注/旧调用一律不追加，
+	// 保证既有 stdout 行逐字节不变。
+	up := ""
+	if len(upstreamModel) > 0 && upstreamModel[0] != "" && !modelid.Same(reqModel, upstreamModel[0]) {
+		up = fmt.Sprintf(" up=%s |", logfmt.Truncate(upstreamModel[0], 48))
+	}
+	fmt.Fprintf(chatLogOut, "| #%03d | %s | %s | %s | %d | %s | TTFB=%s | tok=%s | %s | total=%.1fs |%s%s%s\n",
 		seq,
 		time.Now().Format("15:04:05"),
 		model,
@@ -649,6 +683,7 @@ func logChatRowEx(ttfb, total time.Duration, model, mode, uid, nick string, stat
 		total.Seconds(),
 		extra,
 		src,
+		up,
 	)
 }
 

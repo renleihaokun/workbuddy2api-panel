@@ -134,8 +134,8 @@ func TestAggregateUnknownKind(t *testing.T) {
 	dir := t.TempDir()
 	base := time.Date(2026, 11, 21, 9, 0, 0, 0, time.Local)
 	writeArchive(t, dir, "requests-2026-11-21.jsonl", []Event{
-		{Time: base, Outcome: OutcomeHTTPError},                     // 旧字段缺失
-		{Time: base.Add(time.Minute), Outcome: OutcomeSuccess},      // 成功
+		{Time: base, Outcome: OutcomeHTTPError},                        // 旧字段缺失
+		{Time: base.Add(time.Minute), Outcome: OutcomeSuccess},         // 成功
 		{Time: base.Add(2 * time.Minute), Outcome: OutcomeInterrupted}, // 断连也不算失败分类
 	})
 	r := New(Config{Dir: dir, Enabled: true})
@@ -185,6 +185,93 @@ func TestAggregateDayBucket(t *testing.T) {
 
 // TestAggregateArchiveDisabled 归档关闭/空目录：返回空结果 + Archive.Enabled=false，
 // 不报错（面板据此显示「归档已关闭」而不是一片 0）。
+func TestAggregateUpstreamsAndModelMismatches(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 12, 3, 10, 0, 0, 0, time.Local)
+	events := []Event{
+		// 同模型：只差 realm 前缀 / checkpoint 后缀，不算 mismatch。
+		{Time: base, RequestID: "a", Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+			UpstreamModel: "deepseek-v4-1-flash-261017", CompletionTokens: 200, DurationMs: 2000, TTFBMs: 500},
+		// 真 mismatch：economy，TPS=100。
+		{Time: base.Add(time.Minute), RequestID: "b", Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+			UpstreamModel: "deepseek-v4.1-flash-economy", CompletionTokens: 200, DurationMs: 4000, TTFBMs: 2000},
+		// 真 mismatch + 慢档：TPS=50。
+		{Time: base.Add(2 * time.Minute), RequestID: "c", Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+			UpstreamModel: "deepseek-v4.1-flash-economy", CompletionTokens: 100, DurationMs: 3000, TTFBMs: 1000},
+		// 上游未报告：进 unknown，不是 mismatch。
+		{Time: base.Add(3 * time.Minute), RequestID: "d", Outcome: OutcomeSuccess, Model: "cn/glm-5.3"},
+	}
+	writeArchive(t, dir, "requests-2026-12-03.jsonl", events)
+	r := New(Config{Dir: dir, Enabled: true})
+	defer r.Close()
+
+	agg, err := r.Aggregate(time.Time{}, time.Time{}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := agg.Upstreams["deepseek-v4-1-flash-261017"].Requests; got != 1 {
+		t.Errorf("same-model upstream requests=%d want 1", got)
+	}
+	eco := agg.Upstreams["deepseek-v4.1-flash-economy"]
+	if eco.Requests != 2 {
+		t.Errorf("economy requests=%d want 2", eco.Requests)
+	}
+	// 300 token / 4s = 75 tok/s；其中 1 条 <90，慢档 50%。
+	if diff(eco.AvgTPS, 75) > 0.01 || eco.SlowSamples != 1 || eco.TPSamples != 2 || diff(eco.SlowShare, 50) > 0.01 {
+		t.Errorf("economy totals=%+v want avg=75 slow=1/2 (50%%)", eco)
+	}
+	if got := agg.Upstreams[AggregateUpstreamUnknown].Requests; got != 1 {
+		t.Errorf("unknown requests=%d want 1", got)
+	}
+	if got := agg.Requested["cn/deepseek-v4.1-flash"].Requests; got != 3 {
+		t.Errorf("requested cn/deepseek requests=%d want 3", got)
+	}
+	if len(agg.ModelMismatches) != 1 {
+		t.Fatalf("mismatches=%d want 1: %+v", len(agg.ModelMismatches), agg.ModelMismatches)
+	}
+	pair := agg.ModelMismatches[0]
+	if pair.Requested != "cn/deepseek-v4.1-flash" || pair.Actual != "deepseek-v4.1-flash-economy" ||
+		pair.Totals.Requests != 2 || pair.Totals.LastAt == "" {
+		t.Fatalf("pair=%+v", pair)
+	}
+}
+
+func TestReadArchiveFilterByUpstreamAndMismatch(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 12, 3, 10, 0, 0, 0, time.Local)
+	events := []Event{
+		{Time: base, RequestID: "a", Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash", UpstreamModel: "deepseek-v4.1-flash-economy"},
+		{Time: base.Add(time.Minute), RequestID: "b", Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash", UpstreamModel: "deepseek-v4-1-flash-261017"},
+		{Time: base.Add(2 * time.Minute), RequestID: "c", Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash"},
+	}
+	writeArchive(t, dir, "requests-2026-12-03.jsonl", events)
+	r := New(Config{Dir: dir, Enabled: true})
+	defer r.Close()
+
+	rows, err := r.ReadArchive(10, Filter{UpstreamModel: "economy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].RequestID != "a" {
+		t.Fatalf("upstream filter rows=%+v want a", rows)
+	}
+
+	rows, err = r.ReadArchive(10, Filter{ModelMismatchOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].RequestID != "a" {
+		t.Fatalf("mismatch filter rows=%+v want a only", rows)
+	}
+}
+
+func diff(a, b float64) float64 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
 func TestAggregateArchiveDisabled(t *testing.T) {
 	r := New(Config{Dir: t.TempDir(), Enabled: false})
 	defer r.Close()

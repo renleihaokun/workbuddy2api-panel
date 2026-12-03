@@ -99,7 +99,28 @@ systemctl start workbuddy-panel
 
 配置字段索引见 [configuration.md](configuration.md)。
 
-## 6. 常见故障
+## 6. TPS 劣化与模型不一致排查
+
+先看请求记录和反代劣化看板的「上游模型与不一致」，再决定要不要怀疑本机：
+
+- **请求记录**：模型单元格下出现“实际 …”= 上游报告的实际模型与请求模型不一致；勾选“只看模型不一致”可收窄。economy 行用 warn 色标出。
+- **反代劣化看板 → 上游模型与不一致**：
+  - 「上游分布」看每个实际模型的请求、占比、平均 TPS、慢档（<90 tok/s）占比、平均 TTFB、最近一次；
+  - 「请求 → 实际」只看不一致组合，含“占该请求模型”的比例；有不一致时默认打开这个 tab。
+- **口径**：TPS 只统计 `TTFB>0` 的流式请求；`unknown` 是上游没报 `usage.quota.model`，不等于标准档。归一化会忽略 realm 前缀、`.`/`_`、checkpoint 后缀，`economy` 仍算不一致。
+
+离线核对（只读，不写文件）：
+
+```bash
+python3 scripts/tps-report.py --dir data/request-logs \
+  --from 2026-11-26 --to 2026-12-03 --bucket hour
+python3 scripts/tps-report.py --dir data/request-logs \
+  --from 2026-12-01 --mismatch --by pair
+```
+
+判读：55–80 tok/s 的慢档通常对应 `deepseek-v4.1-flash-economy`；165–210 是标准档或未标注。若同一小时同网关下不同账号分别落在两档，优先怀疑上游分流，不要先改 `max_in_flight` / flush / nginx 缓冲。
+
+## 7. 常见故障
 
 ### `/healthz` 返回 503
 
@@ -123,7 +144,7 @@ systemctl start workbuddy-panel
 
 面板静态资源带内容哈希 ETag 与 `Cache-Control: no-cache`。先硬刷新 / 确认二进制版本；若仍异常，检查反向代理是否自行缓存了 `app.js`。
 
-## 7. 上游目录与端点取证（`cmd/catalogprobe`）
+## 8. 上游目录与端点取证（`cmd/catalogprobe`）
 
 模型列表"突然少了一堆/多了一堆"、或怀疑上游改了接口时，先取证再改配置：
 
@@ -146,7 +167,7 @@ go run ./cmd/catalogprobe -auth-dir ./auths -write-baseline data/catalog-cn.json
 `-public` 会额外发 3 次**无鉴权** GET（`/v3/config`、企业模型端点、`/v2/chat/completions`），
 只用来区分"路径没了"与"要鉴权"，默认不开。
 
-## 8. 回滚原则
+## 9. 回滚原则
 
 1. 二进制回滚：使用最近的 `wb2api.bak-<时间戳>` 或上一 Release 包，替换后重启。
 2. 配置回滚：恢复备份的 `config.json`，不要用旧示例覆盖生产密钥。

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/reqlog"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/usage"
 )
 
@@ -74,6 +75,53 @@ type channelRealmRow struct {
 	Fallbacks   int64   `json:"fallbacks"`
 }
 
+// channelUpstreamRow 上游实际模型分布的一行（来自 7 天归档）。
+type channelUpstreamRow struct {
+	Model       string  `json:"model"` // "" = 上游未报告
+	Requests    int64   `json:"requests"`
+	Share       float64 `json:"share"` // 占归档总请求
+	SuccessRate float64 `json:"success_rate"`
+	AvgTPS      float64 `json:"avg_tps"`
+	SlowShare   float64 `json:"slow_share"`
+	TPSamples   int64   `json:"tps_samples,omitempty"`
+	AvgTTFBMs   float64 `json:"avg_ttfb_ms"`
+	LastAt      string  `json:"last_at,omitempty"`
+}
+
+// channelModelMismatchRow 一组「请求模型 → 实际模型」的不一致行。
+type channelModelMismatchRow struct {
+	Requested        string  `json:"requested"`
+	Actual           string  `json:"actual"`
+	Requests         int64   `json:"requests"`
+	ShareOfRequested float64 `json:"share_of_requested"` // 该组合 / 该请求模型全部请求
+	AvgTPS           float64 `json:"avg_tps"`
+	SlowShare        float64 `json:"slow_share"`
+	TPSamples        int64   `json:"tps_samples,omitempty"`
+	AvgTTFBMs        float64 `json:"avg_ttfb_ms"`
+	LastAt           string  `json:"last_at,omitempty"`
+}
+
+// channelUpstreamTotals 上游模型覆盖率与 economy 占比。
+type channelUpstreamTotals struct {
+	Total        int64   `json:"total"`
+	Labeled      int64   `json:"labeled"`
+	Unknown      int64   `json:"unknown"`
+	Economy      int64   `json:"economy"`
+	EconomyShare float64 `json:"economy_share"`
+	LabeledShare float64 `json:"labeled_share"`
+}
+
+// channelModelMismatchTotals 请求模型 → 实际模型的不一致汇总。
+type channelModelMismatchTotals struct {
+	Total         int64   `json:"total"`
+	Mismatch      int64   `json:"mismatch"`
+	Economy       int64   `json:"economy"`
+	Unknown       int64   `json:"unknown"`
+	Groups        int     `json:"groups"`
+	MismatchShare float64 `json:"mismatch_share"`
+	EconomyShare  float64 `json:"economy_share"`
+}
+
 // channelSource 数据源的覆盖区间（前端据此标注「数据起点」与空态原因）。
 type channelSource struct {
 	Available bool   `json:"available"`
@@ -110,6 +158,14 @@ type channelHealthResp struct {
 	// State 未接线时为 null（前端显示「状态不可用」而不是编造「从未触发」）。
 	State  *DegradeState              `json:"state"`
 	Realms map[string]channelRealmRow `json:"realms"`
+
+	// 上游实际模型分布（usage.quota.model / routing_info）与「请求模型 →
+	// 实际模型」不一致组合。旧归档没有 upstream_model 时只会有 unknown 行。
+	Upstreams           []channelUpstreamRow       `json:"upstreams"`
+	UpstreamTotals      channelUpstreamTotals      `json:"upstream_totals"`
+	ModelMismatches     []channelModelMismatchRow  `json:"model_mismatches"`
+	ModelMismatchTotals channelModelMismatchTotals `json:"model_mismatch_totals"`
+
 	// RealmLabeled / RealmTotal 分域覆盖率：1.21.0 之前的事件没有 realm 字段，
 	// 前端据此显示覆盖率而不是把历史全算进「未标注」。
 	RealmLabeled int64 `json:"realm_labeled"`
@@ -157,6 +213,8 @@ func (p *Panel) channelHealth(w http.ResponseWriter, r *http.Request) {
 	out.Totals.Groups = map[string]int64{}
 	out.Realms = map[string]channelRealmRow{}
 	out.Kinds = []channelKindRow{}
+	out.Upstreams = []channelUpstreamRow{}
+	out.ModelMismatches = []channelModelMismatchRow{}
 
 	// ── 1) 请求 / 失败率：usage 账本（90 天小时桶，历史立刻可用）──────────
 	if p.cfg.Usage != nil {
@@ -255,6 +313,7 @@ func (p *Panel) channelHealth(w http.ResponseWriter, r *http.Request) {
 					out.RealmLabeled += st.Requests
 				}
 			}
+			out.Upstreams, out.UpstreamTotals, out.ModelMismatches, out.ModelMismatchTotals = buildChannelUpstreams(agg)
 		}
 	}
 
@@ -358,6 +417,100 @@ func bucketKeyToRFC3339(key string) string {
 		}
 	}
 	return ""
+}
+
+// buildChannelUpstreams 把 reqlog 的窗口聚合转成看板行。
+// 占比统一用归档总请求做分母；不一致行的 ShareOfRequested 用该请求模型的总数。
+func buildChannelUpstreams(agg reqlog.Aggregate) ([]channelUpstreamRow, channelUpstreamTotals, []channelModelMismatchRow, channelModelMismatchTotals) {
+	total := agg.Totals.Requests
+	rows := make([]channelUpstreamRow, 0, len(agg.Upstreams))
+	var ut channelUpstreamTotals
+	ut.Total = total
+	for model, st := range agg.Upstreams {
+		row := channelUpstreamRow{
+			Requests:    st.Requests,
+			SuccessRate: round1pct(st.SuccessRate),
+			AvgTPS:      round1(st.AvgTPS),
+			SlowShare:   round1pct(st.SlowShare),
+			TPSamples:   st.TPSamples,
+			AvgTTFBMs:   round1(st.AvgTTFBMs),
+			LastAt:      st.LastAt,
+		}
+		if model == reqlog.AggregateUpstreamUnknown {
+			row.Model = ""
+			ut.Unknown += st.Requests
+		} else {
+			row.Model = model
+			ut.Labeled += st.Requests
+			if strings.Contains(strings.ToLower(model), "economy") {
+				ut.Economy += st.Requests
+			}
+		}
+		if total > 0 {
+			row.Share = round1pct(float64(st.Requests) / float64(total) * 100)
+		}
+		rows = append(rows, row)
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		ui, uj := rows[i].Model == "", rows[j].Model == ""
+		if ui != uj {
+			return !ui // 已知模型在前，未标注垫底
+		}
+		if rows[i].Requests != rows[j].Requests {
+			return rows[i].Requests > rows[j].Requests
+		}
+		return rows[i].Model < rows[j].Model
+	})
+	if total > 0 {
+		ut.LabeledShare = round1pct(float64(ut.Labeled) / float64(total) * 100)
+		ut.EconomyShare = round1pct(float64(ut.Economy) / float64(total) * 100)
+	}
+
+	mismatchRows := make([]channelModelMismatchRow, 0, len(agg.ModelMismatches))
+	var mt channelModelMismatchTotals
+	mt.Total = total
+	mt.Unknown = ut.Unknown
+	for _, pair := range agg.ModelMismatches {
+		var share float64
+		if reqTotal := agg.Requested[pair.Requested].Requests; reqTotal > 0 {
+			share = round1pct(float64(pair.Totals.Requests) / float64(reqTotal) * 100)
+		}
+		mismatchRows = append(mismatchRows, channelModelMismatchRow{
+			Requested:        pair.Requested,
+			Actual:           pair.Actual,
+			Requests:         pair.Totals.Requests,
+			ShareOfRequested: share,
+			AvgTPS:           round1(pair.Totals.AvgTPS),
+			SlowShare:        round1pct(pair.Totals.SlowShare),
+			TPSamples:        pair.Totals.TPSamples,
+			AvgTTFBMs:        round1(pair.Totals.AvgTTFBMs),
+			LastAt:           pair.Totals.LastAt,
+		})
+		mt.Mismatch += pair.Totals.Requests
+		if strings.Contains(strings.ToLower(pair.Actual), "economy") {
+			mt.Economy += pair.Totals.Requests
+		}
+	}
+	sort.SliceStable(mismatchRows, func(i, j int) bool {
+		if mismatchRows[i].Requests != mismatchRows[j].Requests {
+			return mismatchRows[i].Requests > mismatchRows[j].Requests
+		}
+		if mismatchRows[i].Requested != mismatchRows[j].Requested {
+			return mismatchRows[i].Requested < mismatchRows[j].Requested
+		}
+		return mismatchRows[i].Actual < mismatchRows[j].Actual
+	})
+	mt.Groups = len(mismatchRows)
+	if total > 0 {
+		mt.MismatchShare = round1pct(float64(mt.Mismatch) / float64(total) * 100)
+		mt.EconomyShare = round1pct(float64(mt.Economy) / float64(total) * 100)
+	}
+	return rows, ut, mismatchRows, mt
+}
+
+// round1 保留 1 位（TPS 等非百分比指标）。
+func round1(v float64) float64 {
+	return float64(int64(v*10+0.5)) / 10
 }
 
 // round1pct 百分比保留 1 位（前端直接显示，不在 JS 里再算）。

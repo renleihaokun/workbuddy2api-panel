@@ -23,7 +23,7 @@ let mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'defaul
 let mdAll = [], mdProbes = {}, mdProbeByKey = {}, mdProbeOf = () => undefined;
 let mdLocks = [], mdRecent = [];
 let mdVisible = 20; // 手机/平板首屏只渲染 20 个模型，避免 59 张大卡一次进 DOM
-let reqFilter = { q: '', outcome: '' };
+let reqFilter = { q: '', outcome: '', mismatchOnly: false };
 let reqEntries = [];
 let reqVisible = 20; // 手机/平板首屏只渲染 20 条，避免 100 张卡一次进 DOM
 let usDim = 'account', usCreditDim = 'account', usSort = 'total';
@@ -1566,8 +1566,9 @@ async function loadCreditHistory() {
 function reqMatch(e, f) {
   f = f || reqFilter;
   if (f.outcome && String(e && e.outcome || '') !== f.outcome) return false;
+  if (f.mismatchOnly && !modelMismatch(e)) return false;
   if (f.q) {
-    const text = [e && e.client_ip, e && e.user_agent, e && e.model, e && e.account, e && e.request_id]
+    const text = [e && e.client_ip, e && e.user_agent, e && e.model, e && e.upstream_model, e && e.account, e && e.request_id]
       .filter(Boolean).join(' ').toLowerCase();
     for (const kw of f.q.toLowerCase().split(/\s+/).filter(Boolean)) {
       if (!text.includes(kw)) return false;
@@ -1610,6 +1611,10 @@ function renderRequestTable() {
     const ip = e && e.client_ip ? e.client_ip : '';
     const ua = e && e.user_agent ? e.user_agent : '';
     const rid = e && e.request_id ? e.request_id : '';
+    const diff = modelMismatch(e);
+    const up = diff
+      ? '<div class="note ' + (/economy/i.test(e.upstream_model) ? 'up-eco' : '') + '">实际 ' + esc(e.upstream_model) + '</div>'
+      : '';
     return '<tr title="' + esc(requestLogText(e)) + '">' +
       '<td class="num">' + esc(when) + '</td>' +
       '<td>' + reqOutcomeTag(e) + '</td>' +
@@ -1618,7 +1623,7 @@ function renderRequestTable() {
         // v4.1-flash），一行记录被撑成两行、扫表时对不齐。统一走 .clip：单行省略 +
         // 全量 title，与 IP / UA / 请求 ID 三列同一套规则。
         ? '<span class="clip" title="' + esc(e.model) + '">' + esc(e.model) + '</span>'
-        : '<span class="muted">—</span>') + '</td>' +
+        : '<span class="muted">—</span>') + up + '</td>' +
       '<td>' + esc(e && e.account || '—') + '</td>' +
       '<td>' + (ip ? '<span class="clip ip" title="' + esc(ip) + '">' + esc(ip) + '</span>' : '<span class="muted">—</span>') + '</td>' +
       '<td>' + (ua ? '<span class="clip" title="' + esc(ua) + '">' + esc(ua) + '</span>' : '<span class="muted">—</span>') + '</td>' +
@@ -1630,6 +1635,8 @@ function renderRequestTable() {
   }).join('') || '<tr><td colspan="10"><div class="empty inline">' +
       (reqEntries.length ? '没有符合当前筛选条件的请求记录' : '暂无请求记录') + '</div></td></tr>';
 
+  const diffCount = reqEntries.filter(modelMismatch).length;
+  if ($('reqMismatchCount')) $('reqMismatchCount').textContent = diffCount ? diffCount + ' 条' : '';
   const filtered = filteredList.length !== reqEntries.length;
   // 归档里的旧条目没有来源字段（该功能上线前写入）：这时提示开关/历史原因，
   // 而不是让人以为筛选坏了。
@@ -1657,6 +1664,11 @@ if ($('reqQ')) $('reqQ').oninput = () => {
 };
 if ($('reqOutcome')) $('reqOutcome').onchange = () => {
   reqFilter.outcome = $('reqOutcome').value;
+  reqVisible = 20;
+  renderRequestTable();
+};
+if ($('reqMismatch')) $('reqMismatch').onchange = () => {
+  reqFilter.mismatchOnly = $('reqMismatch').checked;
   reqVisible = 20;
   renderRequestTable();
 };
@@ -1696,8 +1708,26 @@ function requestLogText(e) {
     // 服务域 / 跨域回退：只有归档里存在该字段时才追加（旧归档与既有断言输出不变）。
     e && e.realm ? '域 ' + e.realm : '',
     e && e.fallback ? '跨域回退' : '',
+    modelMismatch(e) ? '实际 ' + e.upstream_model : '',
     e && e.request_id || '—',
   ].filter(Boolean).join(' | ');
+}
+
+/* sameModel 与 Go internal/modelid.Normalize 同规则：realm 前缀、大小写、
+   '.'/'_'、连续 '-'、结尾 checkpoint 后缀都不算换模型；economy 仍算不同。 */
+function sameModel(a, b) {
+  const norm = s => {
+    s = String(s || '').trim().toLowerCase();
+    for (const p of ['cn:', 'cn/', 'global:', 'global/']) {
+      if (s.startsWith(p)) { s = s.slice(p.length); break; }
+    }
+    return s.replace(/[._]/g, '-').replace(/-+/g, '-').replace(/-\d{4,}$/, '').replace(/^-+|-+$/g, '');
+  };
+  return norm(a) === norm(b);
+}
+
+function modelMismatch(e) {
+  return !!(e && e.model && e.upstream_model && !sameModel(e.model, e.upstream_model));
 }
 
 /* 缓存命中率纯文本（issue #92）：requestLogText 与积分表/kpi 卡共用。
@@ -4793,6 +4823,7 @@ applyExpFold();
      - 每桶一个透明命中区，tooltip 汇总全部系列 + 请求/失败 + 改写量。 */
 
 let channelData = null;
+let chUpTab = null; // null = 按数据默认（有不一致时打开「请求 → 实际」）
 let chMeasure = 'intercept';       // intercept | rewrite
 let chMode = 'abs';                // abs | per1k（仅拦截视图）
 let chSortKey = '';                // '' = 注册表顺序
@@ -5454,6 +5485,96 @@ function chBindKindSort() {
   });
 }
 
+/* renderChannelUpstreams 看板「上游模型与不一致」：两个 tab 共用一张表。
+   dist = 实际模型分布；diff = 请求模型 → 实际模型的不一致组合。 */
+function renderChannelUpstreams(d) {
+  const ut = d.upstream_totals || {};
+  const mt = d.model_mismatch_totals || {};
+  const rows = d.upstreams || [];
+  const diffs = d.model_mismatches || [];
+  const total = Number(ut.total || 0);
+  const labeled = Number(ut.labeled || 0);
+  const eco = Number(ut.economy || 0);
+  const mismatch = Number(mt.mismatch || 0);
+  // 用户没点过 tab 时按数据自动选：有不一致先看「请求 → 实际」。
+  const tab = (chUpTab === 'dist' || chUpTab === 'diff') ? chUpTab : (mismatch > 0 ? 'diff' : 'dist');
+  const tabs = $('dgUpTabs');
+  if (tabs) tabs.querySelectorAll('button[data-uptab]').forEach(b => b.classList.toggle('on', b.dataset.uptab === tab));
+  const cnt = $('dgUpDiffCnt');
+  if (cnt) cnt.textContent = mismatch > 0 ? fmtTok(mismatch) : '';
+
+  const note = $('dgUpNote');
+  if (note) {
+    note.textContent = (!rows.length && !diffs.length)
+      ? '暂无上游模型标注；需要上游在 usage.quota.model 返回'
+      : '有标注 ' + fmtTok(labeled) + ' / ' + fmtTok(total) + '（' + fmtShare(labeled, total) + '）'
+        + ' · economy ' + fmtTok(eco) + '（' + fmtShare(eco, total) + '）'
+        + ' · 不一致 ' + fmtTok(mismatch) + '（' + fmtShare(mismatch, total) + '）'
+        + ' · 归档口径';
+  }
+
+  const head = $('dgUpHead');
+  const body = $('dgUpBody');
+  if (!head || !body) return;
+  if (tab === 'diff') {
+    head.innerHTML = '<tr><th>请求模型</th><th>实际模型</th><th class="num">请求</th>' +
+      '<th class="num">占该请求模型</th><th class="num">平均 TPS</th>' +
+      '<th class="num">慢档占比</th><th>最近一次</th></tr>';
+    body.innerHTML = diffs.map(row => {
+      const actual = String(row.actual || '');
+      const ecoRow = /economy/i.test(actual);
+      const badge = ecoRow ? ' <span class="tag warn">降级</span>' : '';
+      const tps = Number(row.tps_samples || 0) > 0 ? fmtRate(row.avg_tps) : '—';
+      const slow = Number(row.tps_samples || 0) > 0 ? Number(row.slow_share || 0).toFixed(1) + '%' : '—';
+      return '<tr>' +
+        '<td><span class="clip" title="' + esc(row.requested || '') + '">' + esc(row.requested || '—') + '</span></td>' +
+        '<td><span class="clip ' + (ecoRow ? 'up-eco' : '') + '" title="' + esc(actual) + '">' + esc(actual || '—') + '</span>' + badge + '</td>' +
+        '<td class="num">' + fmtTok(row.requests) + '</td>' +
+        '<td class="num">' + fmtShareValue(row.share_of_requested) + '</td>' +
+        '<td class="num">' + tps + '</td>' +
+        '<td class="num">' + slow + '</td>' +
+        '<td>' + (row.last_at ? fmtStampShort(parseAPITime(row.last_at)) : '—') + '</td>' +
+        '</tr>';
+    }).join('') || '<tr><td colspan="7"><div class="empty inline">暂无不一致；上游未标注 ' + fmtTok(mt.unknown || 0) + ' 条</div></td></tr>';
+  } else {
+    head.innerHTML = '<tr><th>上游模型</th><th class="num">请求</th><th class="num">占比</th>' +
+      '<th class="num">平均 TPS</th><th class="num">慢档占比</th>' +
+      '<th class="num">平均 TTFB</th><th>最近一次</th></tr>';
+    body.innerHTML = rows.map(row => {
+      const model = String(row.model || '');
+      const ecoRow = /economy/i.test(model);
+      const tps = Number(row.tps_samples || 0) > 0 ? fmtRate(row.avg_tps) : '—';
+      const slow = Number(row.tps_samples || 0) > 0 ? Number(row.slow_share || 0).toFixed(1) + '%' : '—';
+      return '<tr>' +
+        '<td>' + (model
+          ? '<span class="clip ' + (ecoRow ? 'up-eco' : '') + '" title="' + esc(model) + '">' + esc(model) + '</span>'
+          : '<span class="muted">未标注</span>') + '</td>' +
+        '<td class="num">' + fmtTok(row.requests) + '</td>' +
+        '<td class="num">' + fmtShare(row.requests, total) + '</td>' +
+        '<td class="num">' + tps + '</td>' +
+        '<td class="num">' + slow + '</td>' +
+        '<td class="num">' + fmtMs(row.avg_ttfb_ms) + '</td>' +
+        '<td>' + (row.last_at ? fmtStampShort(parseAPITime(row.last_at)) : '—') + '</td>' +
+        '</tr>';
+    }).join('') || '<tr><td colspan="7"><div class="empty inline">暂无上游模型标注</div></td></tr>';
+  }
+  if (typeof labelTables === 'function') labelTables();
+}
+
+/* fmtShare 用原始计数算占比，避免 1/22000 被四舍五入成 0.0%。 */
+function fmtShare(part, total) {
+  const p = Number(part || 0), t = Number(total || 0);
+  if (!t || !p) return '0.0%';
+  const v = p / t * 100;
+  return v < 0.1 ? '<0.1%' : v.toFixed(1) + '%';
+}
+
+/* fmtShareValue 用于后端已经算好的百分比（如占该请求模型）。 */
+function fmtShareValue(v) {
+  const n = Number(v || 0);
+  return n > 0 && n < 0.1 ? '<0.1%' : n.toFixed(1) + '%';
+}
+
 /* renderChannelHealth 看板总装：状态条 / 覆盖条 / KPI / 两张图 / 两张表。 */
 function renderChannelHealth(d) {
   channelData = d || {};
@@ -5465,6 +5586,7 @@ function renderChannelHealth(d) {
   renderChannelKpis(channelData);
   renderChannelTrend(channelData);
   renderChannelRateChart(channelData);
+  renderChannelUpstreams(channelData);
   $('dgKindBody').innerHTML = chKindRowsHtml(chSortedKinds(channelData));
   $('dgRealmBody').innerHTML = chRealmRowsHtml(channelData);
 
@@ -5515,6 +5637,9 @@ async function loadChannelHealth(quiet) {
       ' <button class="xs" id="dgRetry">重试</button></div>';
     $('dgKindBody').innerHTML = '<tr><td colspan="5"><div class="empty inline">读取失败</div></td></tr>';
     $('dgRealmBody').innerHTML = '<tr><td colspan="5"><div class="empty inline">读取失败</div></td></tr>';
+    if ($('dgUpHead')) $('dgUpHead').innerHTML = '';
+    if ($('dgUpBody')) $('dgUpBody').innerHTML = '<tr><td colspan="7"><div class="empty inline">读取失败</div></td></tr>';
+    if ($('dgUpNote')) $('dgUpNote').textContent = '—';
     $('dgTrendChart').innerHTML = '<div class="us-empty">读取失败：' + esc(shortErr(e.message)) + '</div>';
     $('dgRateChart').innerHTML = '<div class="us-empty">读取失败：' + esc(shortErr(e.message)) + '</div>';
     $('dgTrendNote').textContent = '—';
@@ -5538,6 +5663,14 @@ if ($('dgMeasure')) {
     try { localStorage.setItem('wb2api.ch.measure', chMeasure); } catch (err) {}
     chSyncSeg();
     if (channelData) renderChannelTrend(channelData);
+  };
+}
+if ($('dgUpTabs')) {
+  $('dgUpTabs').onclick = e => {
+    const b = e.target.closest('button[data-uptab]');
+    if (!b) return;
+    chUpTab = b.dataset.uptab;
+    if (channelData) renderChannelUpstreams(channelData);
   };
 }
 if ($('dgMode')) {

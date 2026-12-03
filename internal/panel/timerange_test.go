@@ -127,3 +127,43 @@ func TestRequestLogsEmptyRangeReturnsArray(t *testing.T) {
 		t.Fatalf("未来区间不该命中任何记录: %+v", out.Entries)
 	}
 }
+
+func TestRequestLogsFilterByModelMismatch(t *testing.T) {
+	rec := reqlog.New(reqlog.Config{Enabled: true, Dir: t.TempDir(), MaxBytes: 1 << 20, RetentionDays: 7})
+	now := time.Now()
+	rec.Record(reqlog.Event{Time: now, RequestID: "eco", Status: 200, OK: true, Outcome: reqlog.OutcomeSuccess,
+		Model: "cn/deepseek-v4.1-flash", UpstreamModel: "deepseek-v4.1-flash-economy"})
+	rec.Record(reqlog.Event{Time: now.Add(-time.Minute), RequestID: "same", Status: 200, OK: true, Outcome: reqlog.OutcomeSuccess,
+		Model: "cn/deepseek-v4.1-flash", UpstreamModel: "deepseek-v4-1-flash-261017"})
+	rec.Record(reqlog.Event{Time: now.Add(-2 * time.Minute), RequestID: "unknown", Status: 200, OK: true, Outcome: reqlog.OutcomeSuccess,
+		Model: "cn/deepseek-v4.1-flash"})
+	rec.Close()
+
+	p := New(Config{Version: "test", APIKey: "k", Pool: pool.New(""), RequestLog: rec})
+	get := func(q string) []reqlog.Event {
+		req := httptest.NewRequest("GET", "/panel/api/request_logs"+q, nil)
+		req.Header.Set("Authorization", "Bearer k")
+		rr := httptest.NewRecorder()
+		p.ServeHTTP(rr, req)
+		if rr.Code != 200 {
+			t.Fatalf("code=%d body=%s", rr.Code, rr.Body)
+		}
+		var out struct {
+			Entries []reqlog.Event `json:"entries"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Entries
+	}
+
+	if rows := get("?model_mismatch=1"); len(rows) != 1 || rows[0].RequestID != "eco" {
+		t.Fatalf("model_mismatch rows=%+v want eco only", rows)
+	}
+	if rows := get("?upstream_model=economy"); len(rows) != 1 || rows[0].RequestID != "eco" {
+		t.Fatalf("upstream_model rows=%+v want eco only", rows)
+	}
+	if rows := get(""); len(rows) != 3 {
+		t.Fatalf("no filter rows=%d want 3", len(rows))
+	}
+}

@@ -83,6 +83,37 @@ func TestChatStatsReaderLastFrameUsageWins(t *testing.T) {
 	}
 }
 
+func TestChatStatsReaderRouteFromQuota(t *testing.T) {
+	sse := "data: {\"choices\":[],\"routing_info\":{\"model\":\"deepseek-v4.1-flash\",\"provider\":\"volcengine\"}}\n\n" +
+		"data: {\"choices\":[],\"usage\":{\"completion_tokens\":1,\"quota\":{\"model\":\"deepseek-v4.1-flash-economy\",\"provider\":\"byteplus\"}}}\n\n" +
+		"data: [DONE]\n\n"
+	r := newChatStatsReaderSince(strings.NewReader(sse), time.Now())
+	_, _ = io.Copy(io.Discard, r)
+	route := r.Route()
+	if route.Model != "deepseek-v4.1-flash-economy" || route.Provider != "byteplus" {
+		t.Fatalf("route=%+v（quota 应优先于 routing_info）", route)
+	}
+}
+
+func TestChatStatsReaderRouteFromRoutingOnly(t *testing.T) {
+	sse := "data: {\"routing_info\":{\"model\":\"deepseek-v4.1-flash\",\"provider\":\"volcengine\"}}\n\n" +
+		"data: [DONE]\n\n"
+	r := newChatStatsReaderSince(strings.NewReader(sse), time.Now())
+	_, _ = io.Copy(io.Discard, r)
+	route := r.Route()
+	if route.Model != "deepseek-v4.1-flash" || route.Provider != "volcengine" {
+		t.Fatalf("route=%+v", route)
+	}
+}
+
+func TestChatStatsReaderRouteEmpty(t *testing.T) {
+	r := newChatStatsReaderSince(strings.NewReader("data: {\"choices\":[]}\n\ndata: [DONE]\n\n"), time.Now())
+	_, _ = io.Copy(io.Discard, r)
+	if route := r.Route(); route.Model != "" || route.Provider != "" {
+		t.Fatalf("route=%+v want empty", route)
+	}
+}
+
 func TestChatStatsReaderTTFBOnlyOnDataFrame(t *testing.T) {
 	start := time.Now().Add(-2 * time.Second)
 	var s chatStatsReader
@@ -337,6 +368,27 @@ func TestLogChatRowExtendedFields(t *testing.T) {
 	// 来源未采集时不追加 src 段（旧行格式不变，方便既有日志解析脚本继续工作）。
 	if strings.Contains(out, "src=") {
 		t.Errorf("empty source must not add src field:\n%s", out)
+	}
+}
+
+func TestLogChatRowUpstreamMismatch(t *testing.T) {
+	withChatLog(t)
+	out := captureStdout(t, func() {
+		logChatRowEx(10*time.Millisecond, 2*time.Second, "cn/deepseek-v4.1-flash", "stream", "u123456789", "示例号",
+			http.StatusOK, 42, "req-abc123", reqlog.OutcomeSuccess, 1, 0, false, "", "",
+			"deepseek-v4.1-flash-economy")
+	})
+	if !strings.Contains(out, "up=deepseek-v4.1-flash-economy") {
+		t.Fatalf("mismatch row missing up=:\n%s", out)
+	}
+	// 同模型（只差 realm 前缀）不追加上游段。
+	same := captureStdout(t, func() {
+		logChatRowEx(10*time.Millisecond, 2*time.Second, "cn/deepseek-v4.1-flash", "stream", "u123456789", "示例号",
+			http.StatusOK, 42, "req-abc123", reqlog.OutcomeSuccess, 1, 0, false, "", "",
+			"deepseek-v4-1-flash-261017")
+	})
+	if strings.Contains(same, "up=") {
+		t.Fatalf("same model must not add up=:\n%s", same)
 	}
 }
 

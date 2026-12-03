@@ -1260,6 +1260,29 @@ v1.21.0 的第一版看板数的是「请求最终失败没有」，在真实部
 
 来源信息比 token 计数敏感（IP 属个人信息），因此由 `logging.request_client_info` 控制，**缺省开启、热生效、面板「配置 → 日志」可关**；关闭后归档与面板都不再出现来源字段（老归档里没有该字段的条目显示 `—`）。
 
+### 上游实际模型与请求不一致（1.31+）
+
+每条请求归档会记录上游报告的实际模型：优先 `usage.quota.model`，其次顶层 `routing_info.model`；同时记录 `usage.quota.provider` / `routing_info.provider`。字段为 `upstream_model` / `upstream_provider`，**空值表示上游没报，不等于标准档**。
+
+判定分三种：
+
+- **一致**：实际模型非空，且归一化后与请求模型相同；
+- **不一致**：实际模型非空，且归一化后不同（例如请求 `cn/deepseek-v4.1-flash`，实际 `deepseek-v4.1-flash-economy`）；
+- **未标注**：实际模型为空。
+
+归一化会忽略 realm 前缀（`cn:` / `cn/` / `global:` / `global/`）、大小写、`.`/`_`、连续 `-` 和结尾 checkpoint 后缀（如 `-261017`），所以 `cn/deepseek-v4.1-flash` 与 `deepseek-v4-1-flash-261017` 视为一致；`economy` 仍会判为不一致。
+
+请求记录表在模型单元格下显示“实际 …”；筛选栏有“只看模型不一致”，搜索框同时匹配请求模型与实际模型。反代劣化看板的「上游模型与不一致」有两个 tab：**上游分布**（每个实际模型的请求/占比/平均 TPS/慢档占比/平均 TTFB）和 **请求 → 实际**（只列不一致组合，含占该请求模型的比例）；有不一致时默认打开后者。
+
+离线汇总：
+
+```bash
+python3 scripts/tps-report.py --dir data/request-logs \
+  --from 2026-11-26 --to 2026-12-03 --bucket hour
+python3 scripts/tps-report.py --dir data/request-logs \
+  --from 2026-12-01 --mismatch --by pair
+```
+
 **配置热生效**：保存配置后，`api_key`、`cooldown.soft_rate`、`features.sanitize_blacklist_fingerprints`、
 `features.system_as_user_fallback`、`models.hidden`、`models.id_style`、`models.realm_name_prefix`、`logging.request_client_info`、`pool.*`（熔断/在途/批量并发/权重/跨域回退）、
 `schedule.*`（时点/开关/余额刷新间隔/补领清扫）**立即生效，无需重启**；
@@ -1291,7 +1314,7 @@ v1.21.0 的第一版看板数的是「请求最终失败没有」，在真实部
 
 | 分组 | 端点 |
 |---|---|
-| 只读 | `GET overview` · `GET usage`（`hours` 或 `from`/`to`；响应含 `saved_yuan` / `priced_tokens` / `unpriced_tokens` 与 `pricing{enabled,source,updated,coverage_pct,lifetime_saved_yuan,...}`）· `GET packages`（只读缓存）· `GET models`（只读缓存）· `GET model_probes` · `GET logs` · `GET request_metrics` · `GET request_logs`（`limit` / `outcome` / `account` / `model` / `client_ip` / `user_agent` / `from` / `to`）· `GET credit_history`（`limit` / `uid`）· `GET credit_trend`（`from` / `to`；走势采样点 + 实时 `current`）· `GET channel_health`（`from` / `to`；`requests` 失败率序列 + `events` 事件序列（每点带 `groups`）+ `groups` 堆叠组元数据 + `kinds` 事件表（`label/group/unit/hint/per_1k/last_at`）+ `state`（未接线为 `null`）+ `sources` 各源 `from/to/since` + `tz` + `realms` 分域 + `realm_labeled/realm_total`）· `GET config` · `GET tasks/scan`（只读缓存）· `GET tasks/queue` · `GET school/vouchers`（只读缓存） |
+| 只读 | `GET overview` · `GET usage`（`hours` 或 `from`/`to`；响应含 `saved_yuan` / `priced_tokens` / `unpriced_tokens` 与 `pricing{enabled,source,updated,coverage_pct,lifetime_saved_yuan,...}`）· `GET packages`（只读缓存）· `GET models`（只读缓存）· `GET model_probes` · `GET logs` · `GET request_metrics` · `GET request_logs`（`limit` / `outcome` / `account` / `model` / `upstream_model` / `model_mismatch=1` / `client_ip` / `user_agent` / `from` / `to`；条目含 `upstream_model` / `upstream_provider`）· `GET credit_history`（`limit` / `uid`）· `GET credit_trend`（`from` / `to`；走势采样点 + 实时 `current`）· `GET channel_health`（`from` / `to`；`requests` 失败率序列 + `events` 事件序列（每点带 `groups`）+ `groups` 堆叠组元数据 + `kinds` 事件表（`label/group/unit/hint/per_1k/last_at`）+ `state`（未接线为 `null`）+ `sources` 各源 `from/to/since` + `tz` + `realms` 分域 + `realm_labeled/realm_total` + `upstreams` / `upstream_totals` 上游模型分布 + `model_mismatches` / `model_mismatch_totals` 请求→实际不一致）· `GET config` · `GET tasks/scan`（只读缓存）· `GET tasks/queue` · `GET school/vouchers`（只读缓存） |
 | 账号运维 | `POST accounts/{uid}/checkin` · `balance` · `revive` · `disable` · `pause` · `resume` · `refresh`（手动刷一次 token，回包带 `needs_relogin` / `access_usable`）· `relogin/start`（给该 uid 发一张扫码码；扫回来必须同 uid、就地改写、成功后自动解禁）· `remove`（凭证看起来仍有效时需 `?force=1`）；`POST checkin_all` · `travel_all` · `activity_all` · `keepalive_all` · `balance_all`（异步单飞）· `nicknames/sync`（低频手动同步昵称）· `packages/refresh`（异步扫描积分包明细）· `models/refresh`（防抖重探目录） |
 | 补偿 | `GET compensation`（只读内存补偿缓存，零上游请求）；`POST compensation/scan`（显式触发异步单飞扫描）；`POST accounts/{uid}/compensation`（单号领）；`POST compensation_all`（全量串行隔峰领，返回 `summary{claimed,skipped,errored,credit}`——**先看 `errored` 再看 `claimed`**，否则会把「全部查询失败」说成「没有待领补偿」） |
 | 任务 | `GET accounts/{uid}/tasks`；`POST accounts/{uid}/tasks/accept` · `accept_all` · `claim` · `auto` · `auto_all`；`POST tasks/scan_all`（异步单飞扫描）· `tasks/run_queue` · `school/vouchers/refresh`（异步查询券码） |
@@ -1444,7 +1467,7 @@ wire_api = "responses"
 | `rid` / `out` / `try` / `credit` | 请求 ID / 结果（`success` / `http_error` 等）/ 尝试次数 / 扣减积分；仅带 `requestID` 的请求出现 |
 | `src` / `ua` | 来源 IP 与压缩后的客户端 UA 标签；`logging.request_client_info=true` 时出现 |
 
-**归档字段（JSONL，面板「通道健康」看板的数据源）**：除上表的基础元数据外，每条事件还记 `realm`（实际服务域 cn/global）、`err_kind`（归一化失败分类：`channel_refused` / `content_blocked` / `model_blocked` / `soft_rate` / `model_busy` / `upstream_busy` / `waf_block` / `server` / `timeout` / `transport_error` / `no_healthy_account` / `stream_read_error` / `empty_stream` / `upstream_parse` / …）、`fallback`（本次是否跨域回退）、`degraded`（是否走了 Degraded 中性提示词）、`sys_as_user`（是否走过 system→user 搬移）。旧归档没有这些字段时，看板把它们归入「未分类」而不是丢弃。
+**归档字段（JSONL，面板「通道健康」看板的数据源）**：除上表的基础元数据外，每条事件还记 `realm`（实际服务域 cn/global）、`err_kind`（归一化失败分类：`channel_refused` / `content_blocked` / `model_blocked` / `soft_rate` / `model_busy` / `upstream_busy` / `waf_block` / `server` / `timeout` / `transport_error` / `no_healthy_account` / `stream_read_error` / `empty_stream` / `upstream_parse` / …）、`fallback`（本次是否跨域回退）、`degraded`（是否走了 Degraded 中性提示词）、`sys_as_user`（是否走过 system→user 搬移）、`upstream_model` / `upstream_provider`（上游实际应答模型/通道；来自 `usage.quota` 或 `routing_info`，空 = 上游没报）。旧归档没有这些字段时，看板把它们归入「未分类」/「未标注」而不是丢弃。
 
 **敏感度**：流水日志不含任何 token 明文（详见[安全与合规](#安全与合规)）；stdout 流水不落盘，请求元数据按 `logging.request_archive_*` 归档 JSONL（不含提示词、响应正文、Authorization）。
 

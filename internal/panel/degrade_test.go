@@ -98,10 +98,14 @@ type channelResp struct {
 		Per1k  float64 `json:"per_1k"`
 		LastAt string  `json:"last_at"`
 	} `json:"kinds"`
-	State  *DegradeState              `json:"state"`
-	Realms map[string]channelRealmRow `json:"realms"`
-	Label  int64                      `json:"realm_labeled"`
-	Total  int64                      `json:"realm_total"`
+	State               *DegradeState              `json:"state"`
+	Realms              map[string]channelRealmRow `json:"realms"`
+	Label               int64                      `json:"realm_labeled"`
+	Total               int64                      `json:"realm_total"`
+	Upstreams           []channelUpstreamRow       `json:"upstreams"`
+	UpstreamTotals      channelUpstreamTotals      `json:"upstream_totals"`
+	ModelMismatches     []channelModelMismatchRow  `json:"model_mismatches"`
+	ModelMismatchTotals channelModelMismatchTotals `json:"model_mismatch_totals"`
 }
 
 // 三源齐全时的形状：失败率来自 usage、事件来自 channelstat、分域来自归档；
@@ -481,5 +485,59 @@ func TestChannelHealthUnknownKindGoesToOther(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("事件表缺 weird_kind: %+v", out.Kinds)
+	}
+}
+
+// 上游模型分布 + 请求模型→实际模型不一致：economy 2 条（其中 1 条慢档）、
+// 标准版 1 条、未标注 1 条；不一致组合 1 组，占该请求模型 2/3。
+func TestChannelHealthUpstreamsAndMismatches(t *testing.T) {
+	base := time.Date(2026, 12, 3, 10, 0, 0, 0, time.Local)
+	events := []reqlog.Event{
+		{Time: base, Outcome: reqlog.OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+			UpstreamModel: "deepseek-v4.1-flash-economy", CompletionTokens: 100, DurationMs: 3000, TTFBMs: 1000},
+		{Time: base.Add(time.Minute), Outcome: reqlog.OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+			UpstreamModel: "deepseek-v4.1-flash-economy", CompletionTokens: 200, DurationMs: 4000, TTFBMs: 2000},
+		{Time: base.Add(2 * time.Minute), Outcome: reqlog.OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+			UpstreamModel: "deepseek-v4-1-flash-261017"},
+		{Time: base.Add(3 * time.Minute), Outcome: reqlog.OutcomeSuccess, Model: "cn/glm-5.3"},
+	}
+	p := channelPanel(t, events, nil, nil)
+	from := base.Add(-time.Hour).Unix()
+	to := base.Add(time.Hour).Unix()
+	code, body := channelGet(t, p, "?from="+strconv.FormatInt(from, 10)+"&to="+strconv.FormatInt(to, 10))
+	if code != 200 {
+		t.Fatalf("-> %d %s", code, body)
+	}
+	var out channelResp
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.UpstreamTotals.Total != 4 || out.UpstreamTotals.Labeled != 3 ||
+		out.UpstreamTotals.Unknown != 1 || out.UpstreamTotals.Economy != 2 {
+		t.Fatalf("upstream totals=%+v", out.UpstreamTotals)
+	}
+	if len(out.Upstreams) != 3 {
+		t.Fatalf("upstream rows=%d want 3: %+v", len(out.Upstreams), out.Upstreams)
+	}
+	// 已知模型按请求数降序，未标注垫底。
+	if out.Upstreams[0].Model != "deepseek-v4.1-flash-economy" || out.Upstreams[0].Requests != 2 ||
+		out.Upstreams[2].Model != "" {
+		t.Fatalf("upstream order=%+v", out.Upstreams)
+	}
+	if len(out.ModelMismatches) != 1 {
+		t.Fatalf("mismatch rows=%d want 1: %+v", len(out.ModelMismatches), out.ModelMismatches)
+	}
+	pair := out.ModelMismatches[0]
+	if pair.Requested != "cn/deepseek-v4.1-flash" || pair.Actual != "deepseek-v4.1-flash-economy" ||
+		pair.Requests != 2 || pair.ShareOfRequested < 66 || pair.ShareOfRequested > 67 {
+		t.Fatalf("mismatch row=%+v", pair)
+	}
+	if out.ModelMismatchTotals.Mismatch != 2 || out.ModelMismatchTotals.Economy != 2 ||
+		out.ModelMismatchTotals.Unknown != 1 || out.ModelMismatchTotals.Groups != 1 {
+		t.Fatalf("mismatch totals=%+v", out.ModelMismatchTotals)
+	}
+	if pair.TPSamples != 2 || pair.AvgTPS < 74 || pair.AvgTPS > 76 ||
+		pair.SlowShare < 49 || pair.SlowShare > 51 {
+		t.Fatalf("mismatch tps=%+v want avg=75 slow=50%%", pair)
 	}
 }

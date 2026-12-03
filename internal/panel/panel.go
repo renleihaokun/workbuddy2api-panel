@@ -582,13 +582,15 @@ func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	rows, err := p.cfg.RequestLog.ReadArchive(limit, reqlog.Filter{
-		Outcome:   q.Get("outcome"),
-		Account:   q.Get("account"),
-		Model:     q.Get("model"),
-		ClientIP:  q.Get("client_ip"),
-		UserAgent: q.Get("user_agent"),
-		From:      parseTimeParam(q.Get("from")),
-		To:        parseTimeParam(q.Get("to")),
+		Outcome:           q.Get("outcome"),
+		Account:           q.Get("account"),
+		Model:             q.Get("model"),
+		UpstreamModel:     q.Get("upstream_model"),
+		ModelMismatchOnly: q.Get("model_mismatch") == "1" || q.Get("model_mismatch") == "true",
+		ClientIP:          q.Get("client_ip"),
+		UserAgent:         q.Get("user_agent"),
+		From:              parseTimeParam(q.Get("from")),
+		To:                parseTimeParam(q.Get("to")),
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

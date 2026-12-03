@@ -249,17 +249,21 @@ const ctx = { Date, Number, String, Math, RegExp, isNaN };
 vm.createContext(ctx);
 vm.runInContext(
   src.slice(stampStart, stampEnd) + src.slice(escStart, escEnd) + src.slice(fmtStart, fmtEnd) + src.slice(reqStart, reqEnd) +
-  '\nthis.requestLogText=requestLogText;',
+  '\nthis.requestLogText=requestLogText;this.sameModel=sameModel;',
   ctx
 );
 const time = new Date(2026, 8, 28, 14, 5, 6).toISOString();
 const good = { time, status: 200, outcome: 'success', model: 'glm-5.3', account: '账号(uid8)', duration_ms: 1250, total_tokens: 2300, credit_known: true, credit: 0.12, request_id: 'req-1', client_ip: '203.0.113.7', user_agent: 'python-requests/2.31.0' };
 const noSource = { ...good, request_id: 'req-3', client_ip: '', user_agent: '' };
 const cached = { ...good, request_id: 'req-2', cache_hit_tokens: 2257, cache_miss_tokens: 43 };
+const routed = { ...good, request_id: 'req-4', upstream_model: 'deepseek-v4.1-flash-economy' };
 process.stdout.write(JSON.stringify({
   good: ctx.requestLogText(good),
   noSource: ctx.requestLogText(noSource),
   cached: ctx.requestLogText(cached),
+  routed: ctx.requestLogText(routed),
+  same1: ctx.sameModel('cn/deepseek-v4.1-flash', 'deepseek-v4-1-flash-261017'),
+  same2: ctx.sameModel('cn/deepseek-v4.1-flash', 'deepseek-v4.1-flash-economy'),
 }));`
 	f, err := os.CreateTemp(t.TempDir(), "request-log-format-*.cjs")
 	if err != nil {
@@ -276,9 +280,101 @@ process.stdout.write(JSON.stringify({
 	text := "09-28 14:05:06 | 200 成功 | glm-5.3 | 账号(uid8) | 203.0.113.7 | python-requests/2.31.0 | 1.25s | 2.3k tok | 0.12 credit | req-1"
 	noSource := "09-28 14:05:06 | 200 成功 | glm-5.3 | 账号(uid8) | — | — | 1.25s | 2.3k tok | 0.12 credit | req-3"
 	cached := "09-28 14:05:06 | 200 成功 | glm-5.3 | 账号(uid8) | 203.0.113.7 | python-requests/2.31.0 | 1.25s | 2.3k tok | 0.12 credit | 命中 98.1% | req-2"
-	want := `{"good":` + strconv.Quote(text) + `,"noSource":` + strconv.Quote(noSource) + `,"cached":` + strconv.Quote(cached) + `}`
+	routed := "09-28 14:05:06 | 200 成功 | glm-5.3 | 账号(uid8) | 203.0.113.7 | python-requests/2.31.0 | 1.25s | 2.3k tok | 0.12 credit | 实际 deepseek-v4.1-flash-economy | req-4"
+	want := `{"good":` + strconv.Quote(text) + `,"noSource":` + strconv.Quote(noSource) + `,"cached":` + strconv.Quote(cached) +
+		`,"routed":` + strconv.Quote(routed) + `,"same1":true,"same2":false}`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("request log formatting=%s want %s", out, want)
+	}
+}
+
+// 反代劣化看板「上游模型与不一致」：两个 tab 的表头/行/空态。
+func TestAppJSChannelUpstreamsRender(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; channel upstreams render test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('function renderChannelUpstreams');
+const end = src.indexOf('/* renderChannelHealth 看板总装');
+if (start < 0 || end < 0) throw new Error('renderChannelUpstreams not found');
+const els = {};
+function el(id) {
+  if (!els[id]) els[id] = { innerHTML: '', textContent: '', classList: { toggle() {} }, querySelectorAll() { return []; } };
+  return els[id];
+}
+const ctx = {
+  Number, String, Math, Date, RegExp, chUpTab: null,
+  $: el,
+  esc: s => String(s == null ? '' : s),
+  fmtTok: n => String(n),
+  fmtRate: r => r ? Number(r).toFixed(1) + ' tok/s' : '—',
+  fmtMs: ms => ms ? Math.round(ms) + 'ms' : '—',
+  fmtStampShort: () => 'ts',
+  parseAPITime: v => v,
+};
+vm.createContext(ctx);
+vm.runInContext(src.slice(start, end) + '\nthis.render=renderChannelUpstreams;', ctx);
+const data = {
+  upstream_totals: { total: 4, labeled: 3, unknown: 1, economy: 2 },
+  model_mismatch_totals: { total: 4, mismatch: 2, economy: 2, unknown: 1, groups: 1 },
+  upstreams: [
+    { model: 'deepseek-v4.1-flash-economy', requests: 2, share: 50, avg_tps: 75, slow_share: 50, tps_samples: 2, avg_ttfb_ms: 1500, last_at: '2026-12-03T10:00:00+08:00' },
+    { model: '', requests: 1, share: 25, avg_tps: 0, slow_share: 0, tps_samples: 0, avg_ttfb_ms: 500, last_at: '2026-12-03T10:03:00+08:00' },
+  ],
+  model_mismatches: [
+    { requested: 'cn/deepseek-v4.1-flash', actual: 'deepseek-v4.1-flash-economy', requests: 2, share_of_requested: 66.7, avg_tps: 75, slow_share: 50, tps_samples: 2, avg_ttfb_ms: 1500, last_at: '2026-12-03T10:00:00+08:00' },
+  ],
+};
+ctx.render(data);
+const diff = { head: els.dgUpHead.innerHTML, body: els.dgUpBody.innerHTML, note: els.dgUpNote.textContent };
+ctx.chUpTab = 'dist';
+ctx.render(data);
+const dist = { head: els.dgUpHead.innerHTML, body: els.dgUpBody.innerHTML, note: els.dgUpNote.textContent };
+process.stdout.write(JSON.stringify({ diff, dist }));`
+	f, err := os.CreateTemp(t.TempDir(), "channel-upstreams-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("channel upstreams render test failed: %v\n%s", err, out)
+	}
+	var got struct {
+		Diff struct {
+			Head string `json:"head"`
+			Body string `json:"body"`
+			Note string `json:"note"`
+		} `json:"diff"`
+		Dist struct {
+			Head string `json:"head"`
+			Body string `json:"body"`
+			Note string `json:"note"`
+		} `json:"dist"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"请求模型", "实际模型", "deepseek-v4.1-flash-economy", "75.0 tok/s", "50.0%", "66.7%", "降级"} {
+		if !strings.Contains(got.Diff.Body+got.Diff.Head, want) {
+			t.Errorf("diff tab missing %q:\nhead=%s\nbody=%s", want, got.Diff.Head, got.Diff.Body)
+		}
+	}
+	for _, want := range []string{"不一致 2", "economy 2"} {
+		if !strings.Contains(got.Diff.Note, want) {
+			t.Errorf("diff note missing %q: %s", want, got.Diff.Note)
+		}
+	}
+	for _, want := range []string{"上游模型", "未标注", "50.0%"} {
+		if !strings.Contains(got.Dist.Body+got.Dist.Head, want) {
+			t.Errorf("dist tab missing %q:\nhead=%s\nbody=%s", want, got.Dist.Head, got.Dist.Body)
+		}
 	}
 }
 

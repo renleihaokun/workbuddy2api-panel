@@ -1449,6 +1449,10 @@ body[data-view="config"] #toasts { bottom: 84px; }
    卡片头、进度条、到期行各有更具体的规则会覆盖字号。 */
 .note { color: var(--ink-3); font-size: var(--fs-label); line-height: 1.45; }
 .note.src-off { color: var(--warn); }
+/* 上游实际模型为 economy（或与请求模型不一致）时的强调色。 */
+.up-eco { color: var(--warn); font-weight: 600; }
+/* 看板分段控件里的数量徽标（如「请求 → 实际 120」）。 */
+.seg .cnt { color: var(--ink-3); font-weight: 400; margin-left: 4px; font-variant-numeric: tabular-nums; }
 /* 独立 .hint（不依附 label / 卡片体）的兜底字号；上下文规则会覆盖它 */
 .hint { color: var(--ink-3); font-size: var(--fs-meta); }
 .txt-ok { color: var(--ok); }
@@ -1976,6 +1980,24 @@ button.ghost.danger:hover:not(:disabled) {
 
       <div class="box">
         <header>
+          <h3>上游模型与不一致<span class="hint" title="上游在 usage.quota.model 里报告的实际模型；与请求模型不一致时单独列出。">请求模型 → 实际应答</span></h3>
+          <span class="grow"></span>
+          <span class="seg" id="dgUpTabs" role="group" aria-label="上游模型视图">
+            <button type="button" data-uptab="dist" class="on">上游分布</button>
+            <button type="button" data-uptab="diff">请求 → 实际 <span class="cnt" id="dgUpDiffCnt"></span></button>
+          </span>
+          <span class="note" id="dgUpNote">—</span>
+        </header>
+        <div class="tbl-wrap">
+          <table class="acc zebra">
+            <thead id="dgUpHead"></thead>
+            <tbody id="dgUpBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="box">
+        <header>
           <h3>事件分类</h3>
           <span class="grow"></span>
           <span class="note" id="dgKindNote">—</span>
@@ -2320,7 +2342,7 @@ button.ghost.danger:hover:not(:disabled) {
         </header>
         <div class="box-sub"><span id="reqSummary">—</span><span id="reqNote">—</span></div>
         <div class="fbar" id="reqFilter">
-          <input id="reqQ" type="search" placeholder="搜索 IP / UA / 模型 / 账号 / 请求 ID" aria-label="搜索请求记录">
+          <input id="reqQ" type="search" placeholder="搜索 IP / UA / 模型 / 实际模型 / 账号 / 请求 ID" aria-label="搜索请求记录">
           <select id="reqOutcome" aria-label="按结果筛选">
             <option value="">全部结果</option>
             <option value="success">成功</option>
@@ -2328,6 +2350,7 @@ button.ghost.danger:hover:not(:disabled) {
             <option value="stream_error">流错误</option>
             <option value="interrupted">中断</option>
           </select>
+          <label class="flab"><input type="checkbox" id="reqMismatch"> 只看模型不一致 <span id="reqMismatchCount"></span></label>
           <span class="trange" id="reqRange"></span>
           <select id="reqLimit" aria-label="读取条数">
             <option value="100" selected>最近 100 条</option>
