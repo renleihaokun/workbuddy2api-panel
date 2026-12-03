@@ -1272,7 +1272,7 @@ v1.21.0 的第一版看板数的是「请求最终失败没有」，在真实部
 
 归一化会忽略 realm 前缀（`cn:` / `cn/` / `global:` / `global/`）、大小写、`.`/`_`、连续 `-` 和结尾 checkpoint 后缀（如 `-261017`），所以 `cn/deepseek-v4.1-flash` 与 `deepseek-v4-1-flash-261017` 视为一致；`economy` 仍会判为不一致。
 
-请求记录表在模型单元格下显示“实际 …”；筛选栏有“只看模型不一致”，搜索框同时匹配请求模型与实际模型。反代劣化看板的「上游模型与不一致」有两个 tab：**上游分布**（每个实际模型的请求/占比/平均 TPS/慢档占比/平均 TTFB）和 **请求 → 实际**（只列不一致组合，含占该请求模型的比例）；有不一致时默认打开后者。
+请求记录表在模型单元格下显示“实际 …”；筛选栏有“只看模型不一致”，搜索框同时匹配请求模型与实际模型。反代劣化看板的「上游模型与不一致」有两个 tab：**上游分布**（每个实际模型的请求/占比/平均 TPS/慢档占比/平均 TTFB/最近一次）和 **请求 → 实际**（只列不一致组合，含占该请求模型的比例、平均 TPS/慢档占比/平均 TTFB/最近一次）；有不一致时默认打开后者。标注率和不一致率只对 chat 归档统计，`/v1/responses` 与搜索流量不进分母。
 
 离线汇总：
 
@@ -1282,6 +1282,8 @@ python3 scripts/tps-report.py --dir data/request-logs \
 python3 scripts/tps-report.py --dir data/request-logs \
   --from 2026-12-01 --mismatch --by pair
 ```
+
+脚本默认也只算 `TTFB>0` 的流式请求；要把非流式一并算进来加 `--include-sync`。兼容 Python 3.10+（含 9 位纳秒时间戳和 `Z` 后缀）。
 
 **配置热生效**：保存配置后，`api_key`、`cooldown.soft_rate`、`features.sanitize_blacklist_fingerprints`、
 `features.system_as_user_fallback`、`models.hidden`、`models.id_style`、`models.realm_name_prefix`、`logging.request_client_info`、`pool.*`（熔断/在途/批量并发/权重/跨域回退）、

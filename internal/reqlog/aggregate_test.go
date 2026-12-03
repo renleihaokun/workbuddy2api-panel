@@ -190,16 +190,18 @@ func TestAggregateUpstreamsAndModelMismatches(t *testing.T) {
 	base := time.Date(2026, 12, 3, 10, 0, 0, 0, time.Local)
 	events := []Event{
 		// 同模型：只差 realm 前缀 / checkpoint 后缀，不算 mismatch。
-		{Time: base, RequestID: "a", Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+		{Time: base, RequestID: "a", Path: AggregateUpstreamPath, Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
 			UpstreamModel: "deepseek-v4-1-flash-261017", CompletionTokens: 200, DurationMs: 2000, TTFBMs: 500},
 		// 真 mismatch：economy，TPS=100。
-		{Time: base.Add(time.Minute), RequestID: "b", Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+		{Time: base.Add(time.Minute), RequestID: "b", Path: AggregateUpstreamPath, Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
 			UpstreamModel: "deepseek-v4.1-flash-economy", CompletionTokens: 200, DurationMs: 4000, TTFBMs: 2000},
 		// 真 mismatch + 慢档：TPS=50。
-		{Time: base.Add(2 * time.Minute), RequestID: "c", Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+		{Time: base.Add(2 * time.Minute), RequestID: "c", Path: AggregateUpstreamPath, Outcome: OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
 			UpstreamModel: "deepseek-v4.1-flash-economy", CompletionTokens: 100, DurationMs: 3000, TTFBMs: 1000},
 		// 上游未报告：进 unknown，不是 mismatch。
-		{Time: base.Add(3 * time.Minute), RequestID: "d", Outcome: OutcomeSuccess, Model: "cn/glm-5.3"},
+		{Time: base.Add(3 * time.Minute), RequestID: "d", Path: AggregateUpstreamPath, Outcome: OutcomeSuccess, Model: "cn/glm-5.3"},
+		// 非 chat 路径：计入总请求，但不进上游分布/标注率分母。
+		{Time: base.Add(4 * time.Minute), RequestID: "e", Path: "/v1/responses", Outcome: OutcomeSuccess, Model: "cn/glm-5.3"},
 	}
 	writeArchive(t, dir, "requests-2026-12-03.jsonl", events)
 	r := New(Config{Dir: dir, Enabled: true})
@@ -223,8 +225,14 @@ func TestAggregateUpstreamsAndModelMismatches(t *testing.T) {
 	if got := agg.Upstreams[AggregateUpstreamUnknown].Requests; got != 1 {
 		t.Errorf("unknown requests=%d want 1", got)
 	}
+	if agg.Totals.Requests != 5 {
+		t.Errorf("totals=%d want 5（非 chat 仍计入总请求）", agg.Totals.Requests)
+	}
 	if got := agg.Requested["cn/deepseek-v4.1-flash"].Requests; got != 3 {
 		t.Errorf("requested cn/deepseek requests=%d want 3", got)
+	}
+	if got := agg.Requested["cn/glm-5.3"].Requests; got != 1 {
+		t.Errorf("requested glm requests=%d want 1（responses 不进上游分母）", got)
 	}
 	if len(agg.ModelMismatches) != 1 {
 		t.Fatalf("mismatches=%d want 1: %+v", len(agg.ModelMismatches), agg.ModelMismatches)

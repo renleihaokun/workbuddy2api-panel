@@ -812,6 +812,10 @@ type KindCount struct {
 // AggregateUpstreamUnknown 上游没有报告实际模型时的分桶键。
 const AggregateUpstreamUnknown = "unknown"
 
+// AggregateUpstreamPath 只有 chat 补全路径会产生 upstream_model；标注率/不一致率
+// 只对这部分请求做分母，避免被 /v1/responses、搜索等永远没有该字段的流量稀释。
+const AggregateUpstreamPath = "/v1/chat/completions"
+
 // ModelMismatchAgg 一组「请求模型 → 实际模型」的不一致聚合。
 type ModelMismatchAgg struct {
 	Requested string    `json:"requested"`
@@ -855,6 +859,9 @@ const aggregateKindUnknown = "unknown"
 //
 // 与 ReadArchive 的取舍：后者为「最近 N 条」而生（全量读+排序+截断），窗口聚合
 // 要的是全窗口计数，因此这里流式扫描、边读边累加，不保留事件本体。
+//
+// Requested / Upstreams / ModelMismatches 只统计 /v1/chat/completions
+// （responses/搜索没有 upstream_model）；Totals / Buckets / Realms 仍统计全量归档。
 func (r *Recorder) Aggregate(from, to time.Time, bucket time.Duration) (Aggregate, error) {
 	// 空切片而不是 nil：面板把 null 与「接口不可用」混在一起会显示成加载失败
 	// （与 ReadArchive 的空结果回 [] 同口径）。
@@ -895,23 +902,25 @@ func (r *Recorder) Aggregate(from, to time.Time, bucket time.Duration) (Aggregat
 				lastSeen = e.Time
 			}
 			total.add(e)
-			if e.Model != "" {
-				rq := agg.Requested[e.Model]
-				rq.add(e)
-				agg.Requested[e.Model] = rq
-			}
-			upstream := e.UpstreamModel
-			if upstream == "" {
-				upstream = AggregateUpstreamUnknown
-			}
-			ua := agg.Upstreams[upstream]
-			ua.add(e)
-			agg.Upstreams[upstream] = ua
-			if e.Model != "" && e.UpstreamModel != "" && !modelid.Same(e.Model, e.UpstreamModel) {
-				key := modelPairKey{requested: e.Model, actual: e.UpstreamModel}
-				pair := mismatchMap[key]
-				pair.add(e)
-				mismatchMap[key] = pair
+			if e.Path == AggregateUpstreamPath {
+				if e.Model != "" {
+					rq := agg.Requested[e.Model]
+					rq.add(e)
+					agg.Requested[e.Model] = rq
+				}
+				upstream := e.UpstreamModel
+				if upstream == "" {
+					upstream = AggregateUpstreamUnknown
+				}
+				ua := agg.Upstreams[upstream]
+				ua.add(e)
+				agg.Upstreams[upstream] = ua
+				if e.Model != "" && e.UpstreamModel != "" && !modelid.Same(e.Model, e.UpstreamModel) {
+					key := modelPairKey{requested: e.Model, actual: e.UpstreamModel}
+					pair := mismatchMap[key]
+					pair.add(e)
+					mismatchMap[key] = pair
+				}
 			}
 			realm := e.Realm
 			if realm == "" {

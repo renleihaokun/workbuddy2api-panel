@@ -493,13 +493,15 @@ func TestChannelHealthUnknownKindGoesToOther(t *testing.T) {
 func TestChannelHealthUpstreamsAndMismatches(t *testing.T) {
 	base := time.Date(2026, 12, 3, 10, 0, 0, 0, time.Local)
 	events := []reqlog.Event{
-		{Time: base, Outcome: reqlog.OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+		{Time: base, Path: reqlog.AggregateUpstreamPath, Outcome: reqlog.OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
 			UpstreamModel: "deepseek-v4.1-flash-economy", CompletionTokens: 100, DurationMs: 3000, TTFBMs: 1000},
-		{Time: base.Add(time.Minute), Outcome: reqlog.OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+		{Time: base.Add(time.Minute), Path: reqlog.AggregateUpstreamPath, Outcome: reqlog.OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
 			UpstreamModel: "deepseek-v4.1-flash-economy", CompletionTokens: 200, DurationMs: 4000, TTFBMs: 2000},
-		{Time: base.Add(2 * time.Minute), Outcome: reqlog.OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
+		{Time: base.Add(2 * time.Minute), Path: reqlog.AggregateUpstreamPath, Outcome: reqlog.OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
 			UpstreamModel: "deepseek-v4-1-flash-261017"},
-		{Time: base.Add(3 * time.Minute), Outcome: reqlog.OutcomeSuccess, Model: "cn/glm-5.3"},
+		{Time: base.Add(3 * time.Minute), Path: reqlog.AggregateUpstreamPath, Outcome: reqlog.OutcomeSuccess, Model: "cn/glm-5.3"},
+		// 非 chat 路径：不能进上游标注率分母。
+		{Time: base.Add(4 * time.Minute), Path: "/v1/responses", Outcome: reqlog.OutcomeSuccess, Model: "cn/glm-5.3"},
 	}
 	p := channelPanel(t, events, nil, nil)
 	from := base.Add(-time.Hour).Unix()

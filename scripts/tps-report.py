@@ -24,6 +24,33 @@ from collections import defaultdict
 
 LOCAL_TZ = dt.datetime.now().astimezone().tzinfo
 CHECKPOINT = re.compile(r"-\d{4,}$")
+# Python 3.10 的 fromisoformat 不认 9 位纳秒和 Z；先归一化再解析。
+ISO_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})"
+    r"(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$"
+)
+
+
+def parse_iso(value):
+    if not value:
+        return None
+    value = value.strip()
+    match = ISO_RE.match(value)
+    if not match:
+        try:
+            return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    date, clock, frac, tz = match.groups()
+    text = date + "T" + clock
+    if frac:
+        text += "." + frac[:6].ljust(6, "0")
+    if tz:
+        text += "+00:00" if tz == "Z" else tz
+    try:
+        return dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
 
 
 def norm_model(s: str) -> str:
@@ -55,16 +82,17 @@ def parse_bound(value: str, end: bool = False):
         if end:
             parsed += dt.timedelta(days=1)
     else:
-        parsed = dt.datetime.fromisoformat(value)
+        parsed = parse_iso(value)
+        if parsed is None:
+            raise SystemExit("无法解析时间：%s" % value)
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=LOCAL_TZ)
     return parsed
 
 
 def parse_event_time(value: str):
-    try:
-        parsed = dt.datetime.fromisoformat(value)
-    except (TypeError, ValueError):
+    parsed = parse_iso(value)
+    if parsed is None:
         return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=LOCAL_TZ)
@@ -140,6 +168,8 @@ def load_events(args):
                     continue
                 if int(event.get("completion_tokens") or 0) < args.min_tokens:
                     continue
+                if not args.include_sync and int(event.get("ttfb_ms") or 0) <= 0:
+                    continue
                 if args.mismatch and not is_mismatch(event):
                     continue
                 event["_when"] = when
@@ -155,6 +185,7 @@ def main():
     parser.add_argument("--bucket", choices=("hour", "day"), default="hour")
     parser.add_argument("--by", choices=("upstream", "requested", "pair", "account"), default="upstream")
     parser.add_argument("--mismatch", action="store_true", help="只统计请求模型 != 实际模型")
+    parser.add_argument("--include-sync", action="store_true", help="把非流式请求也计入 TPS（默认只算 TTFB>0 的流式）")
     parser.add_argument("--min-tokens", type=int, default=100, help="最少 completion_tokens（默认 100）")
     parser.add_argument("--min-gen-ms", type=int, default=200, help="可信生成窗口下限（默认 200ms）")
     args = parser.parse_args()
@@ -180,12 +211,13 @@ def main():
         if ttfb > 0:
             ttfb_by_group[key].append(ttfb)
 
+    scope = "请求（含非流式）" if args.include_sync else "流式请求（TTFB>0）"
     print("## TPS 报告")
     print()
     print(
-        "窗口内 %d 条流式请求；有上游模型标注 %d 条（%.1f%%），其中 economy %d 条（%.1f%%）；"
+        "窗口内 %d 条%s；有上游模型标注 %d 条（%.1f%%），其中 economy %d 条（%.1f%%）；"
         "不一致 %d 条（%.1f%%）；未标注 %d 条。"
-        % (total, labeled, 100.0 * labeled / total, economy, 100.0 * economy / total,
+        % (total, scope, labeled, 100.0 * labeled / total, economy, 100.0 * economy / total,
            mismatch, 100.0 * mismatch / total, unknown)
     )
     print()

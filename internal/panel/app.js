@@ -5510,7 +5510,7 @@ function renderChannelUpstreams(d) {
       : '有标注 ' + fmtTok(labeled) + ' / ' + fmtTok(total) + '（' + fmtShare(labeled, total) + '）'
         + ' · economy ' + fmtTok(eco) + '（' + fmtShare(eco, total) + '）'
         + ' · 不一致 ' + fmtTok(mismatch) + '（' + fmtShare(mismatch, total) + '）'
-        + ' · 归档口径';
+        + ' · chat 归档口径';
   }
 
   const head = $('dgUpHead');
@@ -5519,7 +5519,7 @@ function renderChannelUpstreams(d) {
   if (tab === 'diff') {
     head.innerHTML = '<tr><th>请求模型</th><th>实际模型</th><th class="num">请求</th>' +
       '<th class="num">占该请求模型</th><th class="num">平均 TPS</th>' +
-      '<th class="num">慢档占比</th><th>最近一次</th></tr>';
+      '<th class="num">慢档占比</th><th class="num">平均 TTFB</th><th>最近一次</th></tr>';
     body.innerHTML = diffs.map(row => {
       const actual = String(row.actual || '');
       const ecoRow = /economy/i.test(actual);
@@ -5533,9 +5533,10 @@ function renderChannelUpstreams(d) {
         '<td class="num">' + fmtShareValue(row.share_of_requested) + '</td>' +
         '<td class="num">' + tps + '</td>' +
         '<td class="num">' + slow + '</td>' +
+        '<td class="num">' + fmtMs(row.avg_ttfb_ms) + '</td>' +
         '<td>' + (row.last_at ? fmtStampShort(parseAPITime(row.last_at)) : '—') + '</td>' +
         '</tr>';
-    }).join('') || '<tr><td colspan="7"><div class="empty inline">暂无不一致；上游未标注 ' + fmtTok(mt.unknown || 0) + ' 条</div></td></tr>';
+    }).join('') || '<tr><td colspan="8"><div class="empty inline">暂无不一致；上游未标注 ' + fmtTok(mt.unknown || 0) + ' 条</div></td></tr>';
   } else {
     head.innerHTML = '<tr><th>上游模型</th><th class="num">请求</th><th class="num">占比</th>' +
       '<th class="num">平均 TPS</th><th class="num">慢档占比</th>' +
@@ -5564,7 +5565,8 @@ function renderChannelUpstreams(d) {
 /* fmtShare 用原始计数算占比，避免 1/22000 被四舍五入成 0.0%。 */
 function fmtShare(part, total) {
   const p = Number(part || 0), t = Number(total || 0);
-  if (!t || !p) return '0.0%';
+  if (!t) return '—';
+  if (!p) return '0.0%';
   const v = p / t * 100;
   return v < 0.1 ? '<0.1%' : v.toFixed(1) + '%';
 }
@@ -5638,8 +5640,9 @@ async function loadChannelHealth(quiet) {
     $('dgKindBody').innerHTML = '<tr><td colspan="5"><div class="empty inline">读取失败</div></td></tr>';
     $('dgRealmBody').innerHTML = '<tr><td colspan="5"><div class="empty inline">读取失败</div></td></tr>';
     if ($('dgUpHead')) $('dgUpHead').innerHTML = '';
-    if ($('dgUpBody')) $('dgUpBody').innerHTML = '<tr><td colspan="7"><div class="empty inline">读取失败</div></td></tr>';
+    if ($('dgUpBody')) $('dgUpBody').innerHTML = '<tr><td colspan="8"><div class="empty inline">读取失败</div></td></tr>';
     if ($('dgUpNote')) $('dgUpNote').textContent = '—';
+    if ($('dgUpDiffCnt')) $('dgUpDiffCnt').textContent = '';
     $('dgTrendChart').innerHTML = '<div class="us-empty">读取失败：' + esc(shortErr(e.message)) + '</div>';
     $('dgRateChart').innerHTML = '<div class="us-empty">读取失败：' + esc(shortErr(e.message)) + '</div>';
     $('dgTrendNote').textContent = '—';

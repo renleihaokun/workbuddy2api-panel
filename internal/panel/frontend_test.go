@@ -361,7 +361,7 @@ process.stdout.write(JSON.stringify({ diff, dist }));`
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"请求模型", "实际模型", "deepseek-v4.1-flash-economy", "75.0 tok/s", "50.0%", "66.7%", "降级"} {
+	for _, want := range []string{"请求模型", "实际模型", "deepseek-v4.1-flash-economy", "75.0 tok/s", "50.0%", "66.7%", "1500ms", "降级"} {
 		if !strings.Contains(got.Diff.Body+got.Diff.Head, want) {
 			t.Errorf("diff tab missing %q:\nhead=%s\nbody=%s", want, got.Diff.Head, got.Diff.Body)
 		}

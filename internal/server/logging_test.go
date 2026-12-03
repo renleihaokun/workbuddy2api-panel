@@ -11,6 +11,7 @@ import (
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/reqlog"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 // captureStdout 重定向 os.Stdout（连同 chatLogOut，见 SetChatLogOutput 的注入点）
@@ -111,6 +112,42 @@ func TestChatStatsReaderRouteEmpty(t *testing.T) {
 	_, _ = io.Copy(io.Discard, r)
 	if route := r.Route(); route.Model != "" || route.Provider != "" {
 		t.Fatalf("route=%+v want empty", route)
+	}
+}
+
+func TestRequestTraceEventCarriesUpstreamRoute(t *testing.T) {
+	tr := &requestTrace{
+		id:    "req-route",
+		start: time.Now(),
+		path:  "/v1/chat/completions",
+		stat: &chatStat{
+			model: "cn/deepseek-v4.1-flash",
+			route: upstream.RouteInfo{Model: "deepseek-v4.1-flash-economy", Provider: "byteplus"},
+		},
+	}
+	e := tr.event(200)
+	if e.Path != "/v1/chat/completions" || e.Model != "cn/deepseek-v4.1-flash" ||
+		e.UpstreamModel != "deepseek-v4.1-flash-economy" || e.UpstreamProvider != "byteplus" {
+		t.Fatalf("event=%+v", e)
+	}
+}
+
+func TestChatStatsReaderRouteToleratesNonObject(t *testing.T) {
+	payloads := []string{
+		`{"usage":{"prompt_tokens":1,"completion_tokens":2,"quota":null},"routing_info":null}`,
+		`{"usage":{"prompt_tokens":1,"completion_tokens":2,"quota":"x"},"routing_info":"y"}`,
+		`{"usage":{"prompt_tokens":1,"completion_tokens":2,"quota":[1]},"routing_info":[2]}`,
+		`{"usage":null,"routing_info":null}`,
+		`{"usage":"x","routing_info":3}`,
+	}
+	for _, payload := range payloads {
+		r := newChatStatsReaderSince(strings.NewReader("data: "+payload+"\n\n"), time.Now())
+		if _, err := io.ReadAll(r); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.Route(); got.Model != "" || got.Provider != "" {
+			t.Errorf("payload %s route=%+v want empty", payload, got)
+		}
 	}
 }
 
