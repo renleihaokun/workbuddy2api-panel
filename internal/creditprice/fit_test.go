@@ -145,6 +145,25 @@ func TestMedianFitKeepsMinorityComponent(t *testing.T) {
 	}
 }
 
+func TestMedianFitDropsSparseComponent(t *testing.T) {
+	base := fitResult{Coef: [3]float64{100, 0, 400}, Has: [3]bool{true, false, true},
+		Mode: "2p-input", Confidence: "mid", Valid: true, Effective: 1}
+	full := fitResult{Coef: [3]float64{100, 10, 400}, Has: [3]bool{true, true, true},
+		Mode: "3p", Confidence: "high", Valid: true, Effective: 1}
+	fits := make([]fitResult, 72)
+	for i := range fits {
+		fits[i] = base
+	}
+	fits[70], fits[71] = full, full // 2/72 < 10%，不应显示缓存档
+	f := medianFit(fits, normal{})
+	if f.Has[1] {
+		t.Fatalf("medianFit=%+v, 2/72 的缓存档应按 10%% 门槛丢弃", f)
+	}
+	if !f.Has[0] || !f.Has[2] {
+		t.Fatalf("medianFit=%+v, 输入/输出档不应被丢", f)
+	}
+}
+
 func TestDetectChange(t *testing.T) {
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.Local)
 	vals := []float64{100, 100, 100, 100, 200, 200, 200}
