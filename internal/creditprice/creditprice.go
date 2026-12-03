@@ -88,6 +88,8 @@ type bucket struct {
 	Req   int64      `json:"q"`            // 全部尝试数（含无 credit / 无 token）
 	N     int64      `json:"n"`            // 有 credit + token 的样本数
 	CU    int64      `json:"cu,omitempty"` // 缓存字段缺失的样本数
+	CH    float64    `json:"ch,omitempty"` // 缓存已知样本的 Σhit（百万 token）
+	CM    float64    `json:"cm,omitempty"` // 缓存已知样本的 Σmiss（百万 token）
 	SX    [3]float64 `json:"x"`            // Σmiss, Σhit, Σcompletion（百万 token）
 	SY    float64    `json:"y"`            // Σcredit
 	SXY   [3]float64 `json:"xy"`           // Σx_i*y
@@ -111,7 +113,7 @@ func (b *bucket) add(x [3]float64, y float64) {
 
 func (b *bucket) normal() normal {
 	return normal{
-		n: b.N, req: b.Req, cu: b.CU,
+		n: b.N, req: b.Req, cu: b.CU, ch: b.CH, cm: b.CM,
 		sx: b.SX, sxy: b.SXY, sy: b.SY, sxx: b.SXX, syy: b.SYY,
 	}
 }
@@ -120,6 +122,8 @@ func (b *bucket) merge(o *bucket) {
 	b.Req += o.Req
 	b.N += o.N
 	b.CU += o.CU
+	b.CH += o.CH
+	b.CM += o.CM
 	for i := 0; i < 3; i++ {
 		b.SX[i] += o.SX[i]
 		b.SXY[i] += o.SXY[i]
@@ -141,6 +145,7 @@ type file struct {
 // Ledger 并发安全的实际积分单价账本。path 为空 = 纯内存（测试用）。
 type Ledger struct {
 	mu         sync.Mutex
+	writeMu    sync.Mutex // 串行化落盘，避免 Stop 与后台 flush 并发写同一文件
 	path       string
 	buckets    map[string]*bucket
 	dirty      bool
@@ -149,7 +154,7 @@ type Ledger struct {
 	lastRollup time.Time
 	running    bool
 
-	stopOnce sync.Once
+	stopOnce *sync.Once
 	stop     chan struct{}
 	done     chan struct{}
 }
@@ -157,11 +162,12 @@ type Ledger struct {
 // New 创建账本；path 非空且文件存在时加载。加载失败只记日志、从空账本开始。
 func New(path string) *Ledger {
 	l := &Ledger{
-		path:    path,
-		buckets: make(map[string]*bucket),
-		started: time.Now(),
-		stop:    make(chan struct{}),
-		done:    make(chan struct{}),
+		path:     path,
+		buckets:  make(map[string]*bucket),
+		started:  time.Now(),
+		stopOnce: new(sync.Once),
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
 	}
 	if path != "" {
 		if err := l.load(); err != nil {
@@ -183,14 +189,15 @@ func (l *Ledger) Start() {
 		return
 	}
 	l.running = true
+	stop, done := l.stop, l.done
 	l.mu.Unlock()
 	go func() {
-		defer close(l.done)
+		defer close(done)
 		t := time.NewTicker(flushInterval)
 		defer t.Stop()
 		for {
 			select {
-			case <-l.stop:
+			case <-stop:
 				l.flush(true)
 				return
 			case now := <-t.C:
@@ -214,17 +221,25 @@ func (l *Ledger) Stop() {
 	}
 	l.mu.Lock()
 	running := l.running
+	stop, done := l.stop, l.done
 	l.mu.Unlock()
-	l.stopOnce.Do(func() { close(l.stop) })
-	if !running {
-		l.flush(true)
-		return
+	if running {
+		l.stopOnce.Do(func() { close(stop) })
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
 	}
-	select {
-	case <-l.done:
-	case <-time.After(2 * time.Second):
-		l.flush(true)
-	}
+	// 无论后台循环是否超时，都再落一次盘；writeMu 保证不会和后台 flush 并发写。
+	l.flush(true)
+	// 复位生命周期字段，允许 Stop 之后再次 Start；旧实现的 stopOnce/done
+	// 一次性使用，重启后新观测会静默不落盘。
+	l.mu.Lock()
+	l.running = false
+	l.stop = make(chan struct{})
+	l.done = make(chan struct{})
+	l.stopOnce = new(sync.Once)
+	l.mu.Unlock()
 }
 
 // Observe 记录一次请求尝试。
@@ -285,6 +300,12 @@ func (l *Ledger) Observe(s Sample) {
 		float64(hit) / 1e6,
 		float64(completion) / 1e6,
 	}, s.Credit)
+	if s.HasCacheTokens {
+		// 命中率只统计「缓存维度确实上报了」的样本；未知样本仍按全未命中
+		// 参与价格拟合（保守），但不能把它的 prompt 算进命中率分母。
+		b.CH += float64(hit) / 1e6
+		b.CM += float64(miss) / 1e6
+	}
 	l.mu.Unlock()
 }
 
@@ -438,6 +459,11 @@ func (l *Ledger) load() error {
 			continue
 		}
 		b.Realm, b.Model = realm, model
+		// v1.32.2 之前的桶没有 CH/CM；若该桶从未出现过缓存字段缺失（CU=0），
+		// 可以从 SX 无损恢复已知缓存和，让升级后命中率不是一片空白。
+		if b.CH == 0 && b.CM == 0 && b.CU == 0 && b.N > 0 {
+			b.CH, b.CM = b.SX[1], b.SX[0]
+		}
 		l.buckets[bucketKey(b.Scope, realm, model)] = &b
 	}
 	log.Printf("[creditprice] 已恢复 %d 个价格桶（%s）", len(l.buckets), l.path)
@@ -448,6 +474,8 @@ func (l *Ledger) flush(force bool) {
 	if l == nil || l.path == "" {
 		return
 	}
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
 	l.mu.Lock()
 	if !l.dirty && !force {
 		l.mu.Unlock()
@@ -471,6 +499,9 @@ func (l *Ledger) flush(force bool) {
 	}
 	if err := atomicfile.Write(l.path, raw, 0o600); err != nil {
 		log.Printf("[creditprice] 落盘失败: %v", err)
+		l.mu.Lock()
+		l.dirty = true // 写失败别把 dirty 清掉，后台 ticker 下次继续重试
+		l.mu.Unlock()
 	}
 }
 

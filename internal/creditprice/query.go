@@ -49,10 +49,10 @@ type Snapshot struct {
 	Unit      string    `json:"unit"`
 	Generated time.Time `json:"generated"`
 
-	WindowFrom time.Time `json:"window_from,omitempty"`
-	WindowTo   time.Time `json:"window_to,omitempty"`
-	PrevFrom   time.Time `json:"prev_from,omitempty"`
-	PrevTo     time.Time `json:"prev_to,omitempty"`
+	WindowFrom *time.Time `json:"window_from,omitempty"`
+	WindowTo   *time.Time `json:"window_to,omitempty"`
+	PrevFrom   *time.Time `json:"prev_from,omitempty"`
+	PrevTo     *time.Time `json:"prev_to,omitempty"`
 
 	Totals Totals  `json:"totals"`
 	Models []Model `json:"models"`
@@ -94,12 +94,12 @@ type Model struct {
 	CoveragePct  float64  `json:"coverage_pct"`
 	CacheHitRate *float64 `json:"cache_hit_rate,omitempty"`
 
-	PriceSamples int64     `json:"price_samples"`
-	PriceFrom    time.Time `json:"price_from,omitempty"`
-	PriceTo      time.Time `json:"price_to,omitempty"`
+	PriceSamples int64      `json:"price_samples"`
+	PriceFrom    *time.Time `json:"price_from,omitempty"`
+	PriceTo      *time.Time `json:"price_to,omitempty"`
 
-	FirstSeen time.Time `json:"first_seen,omitempty"`
-	LastSeen  time.Time `json:"last_seen,omitempty"`
+	FirstSeen *time.Time `json:"first_seen,omitempty"`
+	LastSeen  *time.Time `json:"last_seen,omitempty"`
 
 	Change     *Change     `json:"change,omitempty"`
 	LastChange *LastChange `json:"last_change,omitempty"`
@@ -283,8 +283,8 @@ func (l *Ledger) Snapshot(from, to time.Time, opts Options) Snapshot {
 		Currency:   Currency,
 		Unit:       Unit,
 		Generated:  time.Now(),
-		WindowFrom: from,
-		WindowTo:   to,
+		WindowFrom: timePtr(from),
+		WindowTo:   timePtr(to),
 		Models:     []Model{},
 		Series:     []Point{},
 		Storage:    storageStats(raw, path, errMsg),
@@ -330,7 +330,7 @@ func buildModel(key targetKey, t *targetAgg, from, calcFrom, to time.Time, span 
 			Model: key.model, Realm: key.realm,
 			Mode: "none", Confidence: "none",
 			Requests:  t.win.req,
-			FirstSeen: t.first, LastSeen: t.last,
+			FirstSeen: timePtr(t.first), LastSeen: timePtr(t.last),
 		}
 		return &modelBuild{price: m}
 	}
@@ -391,10 +391,10 @@ func buildModel(key targetKey, t *targetAgg, from, calcFrom, to time.Time, span 
 		Samples:      t.win.n,
 		Requests:     t.win.req,
 		PriceSamples: priceN.n,
-		PriceFrom:    priceFrom,
-		PriceTo:      to,
-		FirstSeen:    t.first,
-		LastSeen:     t.last,
+		PriceFrom:    timePtr(priceFrom),
+		PriceTo:      timePtr(to),
+		FirstSeen:    timePtr(t.first),
+		LastSeen:     timePtr(t.last),
 	}
 	if m.Mode == "" || !base.Valid {
 		m.Mode = "1p"
@@ -428,8 +428,8 @@ func buildModel(key targetKey, t *targetAgg, from, calcFrom, to time.Time, span 
 		m.CacheSamples = 0
 	}
 	m.CoveragePct = pct(t.win.n, t.win.req)
-	if prompt := t.win.sx[0] + t.win.sx[1]; prompt > 0 && m.CacheSamples > 0 {
-		m.CacheHitRate = ptr(round(t.win.sx[1]/prompt*100, 1))
+	if denom := t.win.ch + t.win.cm; denom > 0 {
+		m.CacheHitRate = ptr(round(t.win.ch/denom*100, 1))
 	}
 	// 置信度降级：样本少、覆盖率低、缓存字段缺失多。
 	if priceN.n < 20 || m.CoveragePct < 50 || (t.win.n > 0 && t.win.cu*10 > t.win.n) {
@@ -697,4 +697,13 @@ func ptr(v float64) *float64 {
 		return nil
 	}
 	return &v
+}
+
+// timePtr 零值返回 nil，让 json omitempty 真正省略；time.Time 的 omitempty
+// 不会把零值结构体当空，之前会序列化成 0001-01-01T00:00:00Z。
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }

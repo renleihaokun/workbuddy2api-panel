@@ -1,9 +1,11 @@
 package creditprice
 
 import (
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -62,6 +64,92 @@ func TestSnapshotPricesAndSeries(t *testing.T) {
 		t.Fatalf("totals=%+v storage=%+v", snap.Totals, snap.Storage)
 	}
 }
+
+func TestCacheHitRateUsesKnownSamples(t *testing.T) {
+	l := New("")
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	for i := 0; i < 5; i++ {
+		l.Observe(Sample{
+			Time: base, Realm: "cn", Model: "m",
+			PromptTokens: 1_000_000, CacheHitTokens: 800_000, CacheMissTokens: 200_000,
+			HasCacheTokens: true, Credit: 1, HasCredit: true,
+		})
+		l.Observe(Sample{
+			Time: base, Realm: "cn", Model: "m",
+			PromptTokens: 1_000_000, HasCacheTokens: false,
+			Credit: 1, HasCredit: true,
+		})
+	}
+	snap := l.Snapshot(base.Add(-time.Hour), base.Add(time.Hour), Options{})
+	if len(snap.Models) != 1 {
+		t.Fatalf("models=%d", len(snap.Models))
+	}
+	m := snap.Models[0]
+	if m.CacheSamples != 5 {
+		t.Fatalf("cache samples=%d, want 5", m.CacheSamples)
+	}
+	if m.CacheHitRate == nil || math.Abs(*m.CacheHitRate-80) > 0.01 {
+		t.Fatalf("cache hit rate=%v, want 80 (只统计缓存已知样本)", m.CacheHitRate)
+	}
+}
+
+func TestPickBaseMixedFreeAndPaid(t *testing.T) {
+	l := New("")
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)
+	seed := uint64(11)
+	for h := 0; h < 24; h++ {
+		observeTriple(l, base.Add(time.Duration(h)*time.Hour), 20, [3]float64{0, 0, 0}, &seed)
+	}
+	for h := 0; h < 24; h++ {
+		observeTriple(l, base.Add(24*time.Hour+time.Duration(h)*time.Hour), 20, [3]float64{100, 10, 400}, &seed)
+	}
+	snap := l.Snapshot(base.Add(-time.Hour), base.Add(49*time.Hour), Options{})
+	if len(snap.Models) != 1 {
+		t.Fatalf("models=%d", len(snap.Models))
+	}
+	m := snap.Models[0]
+	if m.Mode == "free" || m.Output == nil || *m.Output < 100 {
+		t.Fatalf("mixed free/paid model=%+v, want paid components", m)
+	}
+	if m.Effective == nil || *m.Effective <= 0 {
+		t.Fatalf("effective=%v, want >0", m.Effective)
+	}
+}
+
+func TestSnapshotOmitsZeroTimes(t *testing.T) {
+	l := New("")
+	now := time.Now()
+	// 只有尝试、没有 credit 的模型会走 mode=none，容易带出零值 PriceFrom/To。
+	l.Observe(Sample{Time: now, Realm: "cn", Model: "m", PromptTokens: 1, HasCredit: false})
+	snap := l.Snapshot(time.Time{}, now.Add(time.Hour), Options{})
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "0001-01-01") {
+		t.Fatalf("零值时间不应序列化: %s", raw)
+	}
+}
+
+func TestStartStopRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credit-prices.json")
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	l := New(path)
+	l.Start()
+	observeTriple(l, base, 1, [3]float64{100, 10, 400}, ptrU64(1))
+	l.Stop()
+	l.Start()
+	observeTriple(l, base, 1, [3]float64{100, 10, 400}, ptrU64(2))
+	l.Stop()
+
+	l2 := New(path)
+	snap := l2.Snapshot(base.Add(-time.Hour), base.Add(time.Hour), Options{})
+	if len(snap.Models) != 1 || snap.Models[0].Samples != 2 {
+		t.Fatalf("restart samples=%+v, want 2", snap.Models)
+	}
+}
+
+func ptrU64(v uint64) *uint64 { return &v }
 
 func TestLowSampleComponentsSuppressed(t *testing.T) {
 	l := New("")

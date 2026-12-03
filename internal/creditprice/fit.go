@@ -32,6 +32,8 @@ type normal struct {
 	n   int64
 	req int64
 	cu  int64
+	ch  float64 // 缓存已知样本的 Σhit（百万 token）
+	cm  float64 // 缓存已知样本的 Σmiss（百万 token）
 	sx  [3]float64
 	sxy [3]float64
 	sy  float64
@@ -56,6 +58,8 @@ func (n *normal) merge(o *normal) {
 	n.n += o.n
 	n.req += o.req
 	n.cu += o.cu
+	n.ch += o.ch
+	n.cm += o.cm
 	for i := 0; i < 3; i++ {
 		n.sx[i] += o.sx[i]
 		n.sxy[i] += o.sxy[i]
@@ -593,8 +597,34 @@ func pickBase(fits []fitResult, all normal) fitResult {
 			valid = append(valid, f)
 		}
 	}
+	// 同一窗口里可能既有免费小时又有付费小时。窗口有效价 >0 时，免费小时
+	// 不能参与高峰簇：否则一堆 0 会把中位数拉到 0，面板显示“三档全 0、
+	// 有效价却是正数”。全窗口都免费（有效价=0）时才保留 free。
+	if eff, ok := all.effective(); ok && eff > 0 {
+		paid := valid[:0]
+		for _, f := range valid {
+			if f.Mode != "free" {
+				paid = append(paid, f)
+			}
+		}
+		valid = paid
+	}
 	if len(valid) == 0 {
 		return fitNormal(all)
+	}
+	// 同一窗口里 3p / 2p-input / 2p-cache 可能混着出现（缓存字段时有时无）。
+	// 先按主导模式分组，避免逐档中位数把不同模式的系数混在一起：比如 2p
+	// 只有输出价，和 3p 的输入/输出一起取中位数会得到不存在的组合。
+	if mode := dominantMode(valid); mode != "" {
+		same := valid[:0]
+		for _, f := range valid {
+			if f.Mode == mode {
+				same = append(same, f)
+			}
+		}
+		if len(same) >= 2 {
+			valid = same
+		}
 	}
 	// 只有一个小时点谈不上「峰谷」；用窗口聚合拟合更稳，也避免把单小时噪声
 	// 当成基础价。
@@ -617,14 +647,28 @@ func pickBase(fits []fitResult, all normal) fitResult {
 	return medianFit(valid[len(valid)-k:], all)
 }
 
-func fitScore(f fitResult) float64 {
-	if f.Has[0] {
-		return f.Coef[0]
+// fitScore 用有效价给同模式的小时排序。不能用 Coef[0]/Coef[2]：2p 小时
+// 只有输出价，数值天然是输入价的数倍，会把“模式不同”误判成“峰时价高”。
+func fitScore(f fitResult) float64 { return f.Effective }
+
+// dominantMode 按小时样本数选主导档位模式；平票时优先信息更多的 3p，其次
+// 2p-input / 2p-cache / 2p。只用于峰谷簇分组，不改变最终退化逻辑。
+func dominantMode(fits []fitResult) string {
+	counts := make(map[string]int, 4)
+	for _, f := range fits {
+		w := int(f.N)
+		if w <= 0 {
+			w = 1
+		}
+		counts[f.Mode] += w
 	}
-	if f.Has[2] {
-		return f.Coef[2]
+	best, bestN := "", 0
+	for _, mode := range []string{"3p", "2p-input", "2p-cache", "2p"} {
+		if n := counts[mode]; n > bestN {
+			best, bestN = mode, n
+		}
 	}
-	return f.Effective
+	return best
 }
 
 // medianFit 对一组拟合逐档取中位数；某档在不足一半的拟合里出现时视为不可识别。

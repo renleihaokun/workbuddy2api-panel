@@ -39,7 +39,7 @@ import (
 )
 
 // appVersion 网关版本（fork 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.32.1-panel"
+const appVersion = "1.32.2-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -380,6 +380,9 @@ func main() {
 		} else {
 			log.Printf("[creditprice] 从请求归档回填 %d 个事件（自 %s，耗时 %v）",
 				n, from.Format("2006-01-02 15:04"), time.Since(start).Round(time.Millisecond))
+			if n >= 500_000 {
+				log.Printf("[creditprice] 回填达到 50 万条上限，更早的事件未回填（曲线仍会按新请求更新）")
+			}
 		}
 	}
 	creditPrice.Rollup(time.Now())

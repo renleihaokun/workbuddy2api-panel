@@ -44,8 +44,8 @@ func TestScanArchiveFiltersAndSkipsBadLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 1 || len(got) != 1 {
-		t.Fatalf("limit scan n=%d events=%+v, want 1", n, got)
+	if n != 1 || len(got) != 1 || got[0].RequestID != "d2" {
+		t.Fatalf("limit scan n=%d events=%+v, want newest d2 only", n, got)
 	}
 }
 

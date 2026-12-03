@@ -256,10 +256,11 @@ func (r *Recorder) ReadArchive(limit int, filter Filter) ([]Event, error) {
 	return r.archive.read(limit, filter)
 }
 
-// ScanArchive 按文件顺序流式扫描 [from,to] 内的归档事件，供一次性回填使用。
+// ScanArchive 流式扫描 [from,to] 内的归档事件，供一次性回填使用。
 //
-// 不修改归档、不阻塞写入；解析失败的行跳过。limit<=0 表示不限，否则最多
-// 回调 limit 条。返回实际回调的事件数。
+// 文件按时间倒序（最新优先）扫描：回填达到 limit 时应保留最近的请求，
+// 而不是把最近几天截掉。不修改归档、不阻塞写入；解析失败的行跳过。
+// limit<=0 表示不限，否则最多回调 limit 条。返回实际回调的事件数。
 func (r *Recorder) ScanArchive(from, to time.Time, limit int, fn func(Event)) (int, error) {
 	if r == nil || r.archive == nil || fn == nil || !r.archive.enabled() {
 		return 0, nil
@@ -273,11 +274,11 @@ func (r *Recorder) ScanArchive(from, to time.Time, limit int, fn func(Event)) (i
 		return 0, err
 	}
 	scanned := 0
-	for _, path := range files {
+	for i := len(files) - 1; i >= 0; i-- {
 		if limit > 0 && scanned >= limit {
 			break
 		}
-		if err := scanFile(path, from, to, func(e Event) {
+		if err := scanFile(files[i], from, to, func(e Event) {
 			if limit > 0 && scanned >= limit {
 				return
 			}

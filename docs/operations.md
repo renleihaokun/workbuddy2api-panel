@@ -12,7 +12,7 @@
 | 池状态 | `data/state.json` | 冷却、禁用、积分、粘性等持久状态 |
 | 配置 | `config.json` | 含 `api_key`、设备 token、Upstash 凭据 |
 | 用量 / 归档 | `data/` 其余文件 | 取决于是否需要保留历史与价格覆盖 |
-| 实测积分单价 | `data/credit-prices.json` | 可删；为空时启动会从 `request-logs` 回填最近 7 天，随后续请求重建 |
+| 实测积分单价 | `data/credit-prices.json` | 可删；为空时启动会从 `request-logs` 回填最近 `logging.request_retention_days`（默认 7 天），随后续请求重建 |
 | 二进制 / 部署脚本 | `wb2api`、`deploy-wb2api.sh` | 回滚时需要 |
 
 ### 最少备份命令

@@ -59,7 +59,8 @@ const code =
   between('function trimFixed(', 'function fmtMoney(') +
   between('function parseAPITime(', 'function fmtLocalDateTime(') +
   between('function usKpi(', 'const SAVE_ROWS') +
-  between('function cpKeyOf(', '/* renderUsageChart');
+  between('function cpKeyOf(', '/* renderUsageChart') +
+  between('function cpRateNote(', 'let modelsInFlight');
 const els = {};
 const $ = id => (els[id] || (els[id] = {
   innerHTML: '', textContent: '', value: '', title: '',
@@ -77,7 +78,8 @@ const ctx = {
   parsePointTime: p => Date.parse(p.t),
 };
 vm.createContext(ctx);
-vm.runInContext('let cpData=null, cpSelKey="", cpMetric="output", cpSort="samples", cpByKey={};\n' + code, ctx);
+vm.runInContext('let cpData=null, cpSelKey="", cpMetric="output", cpSort="samples", cpByKey={};\n' +
+  'function mdSplitId(id){const p=String(id||"").split("/");return {realm:p[0]||"cn",bare:p[1]||p[0]||""};}\n' + code, ctx);
 const out = {};
 const run = (key, fn) => { try { fn(); out[key] = true; } catch (e) { out[key] = String((e && e.stack) || e); } };
 const model = {
@@ -96,7 +98,7 @@ const low = {
 run('mainOk', () => ctx.renderCreditPrice({
   currency: 'credits', unit: 'per_1m_tokens',
   totals: { models: 2, priced: 2, samples: 103, requests: 123, coverage_pct: 83.7, changes_7d: 1 },
-  models: [model, low], series: [],
+  models: [model, low], series: [], series_truncated: 3,
   storage: { since: '2026-11-26T10', file_bytes: 1024 },
 }));
 out.body = els.cpBody.innerHTML;
@@ -125,6 +127,10 @@ out.prices = [ctx.fmtPrice(null), ctx.fmtPrice(0), ctx.fmtPrice(0.5), ctx.fmtPri
 out.metric = ctx.cpMetricLabel('cache');
 out.freeTag = ctx.cpConfidenceTag('low', 'free');
 out.oneTag = ctx.cpConfidenceTag('low', '1p');
+vm.runInContext('cpByKey = {"cn\\u0000deepseek": {effective:2.6,output:274,input:68,cache:1.3,samples:100,confidence:"high"}};', ctx);
+out.rateNote = ctx.cpRateNote({ id: 'cn/deepseek' });
+out.rateMiss = ctx.cpRateNote({ id: 'cn/unknown' });
+out.rateXSS = ctx.cpRateNote({ id: 'cn/deepseek"><img>' });
 process.stdout.write(JSON.stringify(out));`
 
 func TestCreditPriceFrontendNode(t *testing.T) {
@@ -170,8 +176,20 @@ func TestCreditPriceFrontendNode(t *testing.T) {
 	if !strings.Contains(got["oneTag"].(string), "低") {
 		t.Fatalf("1p 置信度标签=%v", got["oneTag"])
 	}
+	if !strings.Contains(got["rateNote"].(string), "实测 出 274") {
+		t.Fatalf("模型页实测价=%v", got["rateNote"])
+	}
+	if got["rateMiss"] != "" || got["rateXSS"] != "" {
+		t.Fatalf("未命中/注入模型名不应生成实测价: %v / %v", got["rateMiss"], got["rateXSS"])
+	}
 	if !strings.Contains(got["stats"].(string), "观测模型") {
 		t.Fatalf("KPI 缺观测模型: %s", got["stats"])
+	}
+	if !strings.Contains(got["note"].(string), "账本自") || !strings.Contains(got["note"].(string), "曲线截断") {
+		t.Fatalf("口径行缺账本起点/截断提示: %v", got["note"])
+	}
+	if !strings.Contains(got["chart"].(string), "曲线只返回") {
+		t.Fatalf("截断态文案缺失: %v", got["chart"])
 	}
 	if strings.Contains(got["errorChart"].(string), "<b>") {
 		t.Fatalf("错误信息未转义: %s", got["errorChart"])

@@ -3631,7 +3631,7 @@ function cpPriceCell(v) {
   if (v == null) return '<span class="muted">—</span>';
   return '<span title="积分 / 百万 token">' + esc(fmtPrice(v)) + '</span>';
 }
-/* cpChangeHtml：第一行较上期（优先输出价），第二行最近一次调价。 */
+/* cpChangeHtml：第一行较上期（优先有效价），第二行最近一次调价。 */
 function cpChangeHtml(m) {
   const ch = (m && m.change) || {};
   // 优先比有效价：上一次窗口可能只有谷时样本，基础价会从 136 跳到 274，
@@ -3703,15 +3703,17 @@ function renderCreditPrice(d) {
   const st = cpData.storage || {};
   const range = trangeLabel('usRange');
   const since = st.since ? String(st.since).replace('T', ' ') : '';
+  const trunc = Number(cpData.series_truncated || 0);
   const note = (range ? range + ' · ' : '') + models.length + ' 个模型' +
-    (since ? ' · 数据自 ' + since : '') +
+    (since ? ' · 账本自 ' + since : '') +
     (st.file_bytes ? ' · 文件 ' + (st.file_bytes / 1024).toFixed(1) + ' KB' : '') +
+    (trunc ? ' · 曲线截断 ' + trunc + ' 个模型' : '') +
     (st.error ? ' · 账本错误见日志' : '');
   $('cpNote').textContent = note;
   $('cpNote').title = note;
   $('cpFoot').textContent =
     '单位：积分 / 百万 token。输入=缓存未命中，缓存=命中，输出=completion；' +
-    '基础价按小时拟合后取高峰簇，剔除峰谷/时段折扣，有效价=区间实际扣除积分 ÷ Token。' +
+    '基础价按小时拟合后取主导模式的高峰簇，剔除峰谷/时段折扣，有效价=区间实际扣除积分 ÷ (prompt+completion)。' +
     '样本不足时只给有效价，缺失档位显示 —；倍率仅是上游标签，不参与计算。';
 
   const rows = cpRows();
@@ -3741,7 +3743,9 @@ function renderCreditPrice(d) {
     const confTip = mode + ' · 样本 ' + fmtTok(m.samples) + ' · 价格样本 ' + fmtTok(m.price_samples) +
       (m.r2 != null ? ' · R² ' + Number(m.r2).toFixed(3) : '') +
       ' · 置信度 ' + (m.confidence || 'none');
-    const hit = m.cache_hit_rate != null ? '命中率 ' + Number(m.cache_hit_rate).toFixed(1) + '%' : '无缓存观测';
+    const hit = m.cache_hit_rate != null
+      ? '命中率 ' + Number(m.cache_hit_rate).toFixed(1) + '%'
+      : (Number(m.cache_samples || 0) > 0 ? '缓存字段部分缺失' : '无缓存观测');
     return '<tr data-i="' + r.i + '" title="' + esc(confTip) + '">' +
       '<td class="mark" aria-hidden="true"></td>' +
       '<td><div class="cp-model"><span>' + esc(m.model || '—') + '</span>' +
@@ -3781,8 +3785,11 @@ function renderCpChart(m) {
   const pts = cpSeriesFor(m, cpMetric);
   const label = cpMetricLabel(cpMetric);
   if (!pts.length) {
-    host.innerHTML = '<div class="us-empty">该模型在区间内没有「' + esc(label) +
-      '」的可绘制点；样本不足或该档位无法分离时，请切到「有效价」。</div>';
+    const trunc = Number(cpData && cpData.series_truncated || 0);
+    host.innerHTML = trunc > 0
+      ? '<div class="us-empty">曲线只返回样本最多的部分模型，本模型未包含；表格里的价格仍然完整。</div>'
+      : '<div class="us-empty">该模型在区间内没有「' + esc(label) +
+        '」的可绘制点；样本不足或该档位无法分离时，请切到「有效价」。</div>';
     $('cpChartNote').textContent = '—';
     return;
   }
@@ -3806,7 +3813,7 @@ function renderCpChart(m) {
     out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
       '" text-anchor="end">' + esc(fmtPrice(axisMax * i / 4)) + '</text>';
   }
-  // 断档超过 2 个桶宽就断开，避免把一周没请求画成一条平滑上涨的线。
+  // 小时曲线断档 >3h、日曲线 >36h 就断开，避免把一周没请求画成一条平滑上涨的线。
   const gapLimit = (pts[0].scope === 'day' ? 36 : 3) * 3600 * 1000;
   const segs = [];
   let cur = [];
@@ -3883,8 +3890,9 @@ async function loadCreditPriceOnly() {
 }
 if ($('btnCp')) $('btnCp').onclick = loadCreditPriceOnly;
 if ($('cpSort')) $('cpSort').onchange = () => {
+  if (!cpData) return; // 错误态下不要用空对象覆盖「读取失败」
   cpSort = $('cpSort').value;
-  renderCreditPrice(cpData || {});
+  renderCreditPrice(cpData);
 };
 if ($('cpMetric')) $('cpMetric').onchange = () => {
   cpMetric = $('cpMetric').value;

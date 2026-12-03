@@ -95,6 +95,9 @@ func TestCreditPricesHandlerPreviousChange(t *testing.T) {
 	base := time.Now().Add(-6 * time.Hour).Truncate(time.Hour)
 	seed := uint64(2)
 	addCPHours(l, base, 2, [3]float64{100, 10, 400}, &seed)
+	addCPHours(l, base.Add(2*time.Hour), 1, [3]float64{100, 10, 400}, &seed)
+	// 边界小时：只应进当期（from=base+3h），不能同时进上一窗。
+	addCPHours(l, base.Add(3*time.Hour), 1, [3]float64{100, 10, 800}, &seed)
 	addCPHours(l, base.Add(4*time.Hour), 2, [3]float64{100, 10, 800}, &seed)
 	p := New(Config{Version: "test", APIKey: "k", CreditPrice: l, Pool: pool.New("")})
 

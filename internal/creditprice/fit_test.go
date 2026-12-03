@@ -107,12 +107,26 @@ func TestPickBaseUsesPeakCluster(t *testing.T) {
 	all.n = 800
 	all.sy = 1000
 	all.sx = [3]float64{1, 1, 0.1}
-	low := fitResult{Coef: [3]float64{50, 5, 200}, Has: [3]bool{true, true, true}, Mode: "3p", Confidence: "high", Valid: true}
-	high := fitResult{Coef: [3]float64{100, 10, 400}, Has: [3]bool{true, true, true}, Mode: "3p", Confidence: "high", Valid: true}
+	low := fitResult{Coef: [3]float64{50, 5, 200}, Has: [3]bool{true, true, true}, Mode: "3p", Confidence: "high", Valid: true, Effective: 1}
+	high := fitResult{Coef: [3]float64{100, 10, 400}, Has: [3]bool{true, true, true}, Mode: "3p", Confidence: "high", Valid: true, Effective: 3}
 	fits := []fitResult{low, low, low, low, high, high, high, high}
 	f := pickBase(fits, all)
 	if f.Coef[0] < 99 || f.Coef[2] < 399 {
 		t.Fatalf("pickBase=%+v, want peak values", f)
+	}
+}
+
+func TestPickBaseComparesAcrossModesByEffective(t *testing.T) {
+	all := normal{n: 800, sy: 100, sx: [3]float64{1, 0, 0.1}}
+	// 2p 小时只有输出价，数值天然偏高；旧实现按 Coef[2] 排序会把它误当峰时。
+	low2p := fitResult{Coef: [3]float64{0, 0, 400}, Has: [3]bool{false, false, true},
+		Mode: "2p", Confidence: "mid", Valid: true, Effective: 1}
+	high3p := fitResult{Coef: [3]float64{100, 10, 100}, Has: [3]bool{true, true, true},
+		Mode: "3p", Confidence: "high", Valid: true, Effective: 3}
+	fits := []fitResult{low2p, low2p, low2p, low2p, high3p, high3p, high3p, high3p}
+	f := pickBase(fits, all)
+	if f.Coef[0] < 99 || f.Coef[2] > 150 {
+		t.Fatalf("pickBase=%+v, want high-effective 3p cluster", f)
 	}
 }
 

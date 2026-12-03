@@ -35,11 +35,13 @@ func (p *Panel) creditPrices(w http.ResponseWriter, r *http.Request) {
 	if !from.IsZero() && to.After(from) {
 		span := to.Sub(from)
 		prevFrom = from.Add(-span)
-		prevTo = from
+		// Snapshot 的窗口是闭区间；上一窗到 from 前 1ns 结束，避免 from 那个
+		// 整点/整日桶同时计入当期和上期，把「较上期」系统性地往 0 拉。
+		prevTo = from.Add(-time.Nanosecond)
 		prev := p.cfg.CreditPrice.Snapshot(prevFrom, prevTo, creditprice.Options{IncludeSeries: false})
 		cur.AttachPrevious(&prev)
-		cur.PrevFrom = prevFrom
-		cur.PrevTo = prevTo
+		cur.PrevFrom = &prevFrom
+		cur.PrevTo = &prevTo
 	}
 
 	// 当前倍率只作对照列；价格本身以实测为准，不参与任何计算。
