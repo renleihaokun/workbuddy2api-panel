@@ -35,12 +35,26 @@ const (
 type Options struct {
 	// IncludeSeries 是否生成曲线和 last_change。上一个窗口做对比时可以关掉。
 	IncludeSeries bool
+	// SeriesMode 曲线粒度："auto"（默认，<=96h 小时点，否则日点）、"hour"、
+	// "day"。只在 IncludeSeries=true 时生效。
+	SeriesMode string
+	// ModelRealm/Model 只返回指定模型（面板块选一个模型看走势时用）。
+	// Model 为空表示不过滤。
+	ModelRealm string
+	Model      string
+	// IncludeProfile 返回选中模型的 7×24 时段表。列表请求不需要，避免把
+	// 每个模型 168 个格子都塞进响应。
+	IncludeProfile bool
+	// SkipAnalysis 跳过峰谷识别/时段表/now 计算（上一窗口对比只需要价格）。
+	SkipAnalysis bool
 	// Lookback 调价检测回看时长；<=0 回落 30 天。
 	Lookback time.Duration
 	// SeriesMaxModels 曲线最多返回的模型数；<=0 回落 50。
 	SeriesMaxModels int
 	// MaxSeriesPoints 单条曲线最多点数；<=0 回落 400。
 	MaxSeriesPoints int
+	// Now 计算「当前时段」用的时刻；零值回落 time.Now()。测试可注入。
+	Now time.Time
 }
 
 // Snapshot 一次查询的完整结果。
@@ -48,6 +62,13 @@ type Snapshot struct {
 	Currency  string    `json:"currency"`
 	Unit      string    `json:"unit"`
 	Generated time.Time `json:"generated"`
+
+	// TZ/TZOffset 账本小时桶与「现在」使用的服务端时区。前端按时段画热力图
+	// 时必须按同一时区解释，否则跨时区会整体错位。
+	TZ       string `json:"tz,omitempty"`
+	TZOffset int    `json:"tz_offset"`
+	NowHour  int    `json:"now_hour"`
+	NowDOW   int    `json:"now_dow"`
 
 	WindowFrom *time.Time `json:"window_from,omitempty"`
 	WindowTo   *time.Time `json:"window_to,omitempty"`
@@ -66,6 +87,7 @@ type Snapshot struct {
 type Totals struct {
 	Models      int     `json:"models"`
 	Priced      int     `json:"priced"`
+	Split       int     `json:"split_models"`
 	Samples     int64   `json:"samples"`
 	Requests    int64   `json:"requests"`
 	CoveragePct float64 `json:"coverage_pct"`
@@ -101,8 +123,86 @@ type Model struct {
 	FirstSeen *time.Time `json:"first_seen,omitempty"`
 	LastSeen  *time.Time `json:"last_seen,omitempty"`
 
+	// Credits/Tokens 本窗口真实扣除的积分与 token 总量（列表按扣费排序用）。
+	Credits float64 `json:"credits,omitempty"`
+	Tokens  int64   `json:"tokens,omitempty"`
+
+	// 时段价（峰/谷）。没识别出价差时 Levels/Peak/OffPeak 全为 nil。
+	Levels  *Levels   `json:"levels,omitempty"`
+	Peak    *Level    `json:"peak,omitempty"`
+	OffPeak *Level    `json:"off_peak,omitempty"`
+	Mix     *MixPrice `json:"mix,omitempty"`
+	Now     *NowPrice `json:"now,omitempty"`
+	// Profile 7×24 时段表，只在 Options.IncludeProfile 时返回。
+	Profile []ProfileCell `json:"profile,omitempty"`
+
 	Change     *Change     `json:"change,omitempty"`
 	LastChange *LastChange `json:"last_change,omitempty"`
+}
+
+// Levels 时段价差识别结果。Peak/Off 是识别所用主指标（Metric）的值。
+type Levels struct {
+	Detected bool       `json:"detected"`
+	Metric   string     `json:"metric,omitempty"`
+	Ratio    float64    `json:"ratio,omitempty"`
+	Peak     float64    `json:"peak,omitempty"`
+	Off      float64    `json:"off,omitempty"`
+	Fits     int        `json:"fits,omitempty"`
+	From     *time.Time `json:"from,omitempty"`
+	To       *time.Time `json:"to,omitempty"`
+}
+
+// Level 一个价档（峰时或谷时）的实测汇总。
+//
+// 三档系数来自该档内小时拟合的中位数；Samples/Tokens/Credits/Share 来自
+// 按小时自身价档归簇后的真实求和（不是拟合值）。
+type Level struct {
+	Input     *float64 `json:"input,omitempty"`
+	Cache     *float64 `json:"cache,omitempty"`
+	Output    *float64 `json:"output,omitempty"`
+	Effective *float64 `json:"effective,omitempty"`
+	Samples   int64    `json:"samples"`
+	Tokens    int64    `json:"tokens,omitempty"`
+	Credits   float64  `json:"credits,omitempty"`
+	// Share 该档 token 占已归类 token 的比例（0~1）。
+	Share      float64 `json:"share,omitempty"`
+	Mode       string  `json:"mode,omitempty"`
+	Confidence string  `json:"confidence,omitempty"`
+}
+
+// MixPrice 用本窗口 token 结构折算的「全在峰时 / 全在谷时」单价。
+type MixPrice struct {
+	Peak float64 `json:"peak"`
+	Off  float64 `json:"off"`
+}
+
+// NowPrice 当前「星期 + 小时」的价档。Fallback 非空表示当前格没有样本，
+// 用了邻近格兜底（hour=同星期最近小时，dow=同小时最近星期）。
+type NowPrice struct {
+	Tier      string   `json:"tier,omitempty"`
+	DOW       int      `json:"dow"`
+	Hour      int      `json:"hour"`
+	Input     *float64 `json:"input,omitempty"`
+	Cache     *float64 `json:"cache,omitempty"`
+	Output    *float64 `json:"output,omitempty"`
+	Effective *float64 `json:"effective,omitempty"`
+	Fallback  string   `json:"fallback,omitempty"`
+	RefHour   int      `json:"ref_hour,omitempty"`
+	RefDOW    int      `json:"ref_dow,omitempty"`
+}
+
+// ProfileCell 7×24 时段表的一格（星期 × 小时）。
+type ProfileCell struct {
+	DOW     int   `json:"dow"`
+	Hour    int   `json:"hour"`
+	Samples int64 `json:"n"`
+
+	Input     *float64 `json:"input,omitempty"`
+	Cache     *float64 `json:"cache,omitempty"`
+	Output    *float64 `json:"output,omitempty"`
+	Effective *float64 `json:"effective,omitempty"`
+	// Tier peak / off / free / ""（分不出档或样本不足）。
+	Tier string `json:"tier,omitempty"`
 }
 
 // Point 曲线上的一个点。
@@ -111,6 +211,11 @@ type Point struct {
 	Scope string `json:"scope"`
 	Model string `json:"model"`
 	Realm string `json:"realm"`
+	// Ts 桶起点（unix 毫秒）。前端按它画 x 轴，跨时区也不会把 "T10" 当成本地
+	// 10 点；旧字段 T 保留给脚本与历史调用方。
+	Ts int64 `json:"ts,omitempty"`
+	// Tier 该小时桶的价档（peak/off/free）；日桶为空（一天里可能混合）。
+	Tier string `json:"tier,omitempty"`
 
 	Input     *float64 `json:"input,omitempty"`
 	Cache     *float64 `json:"cache,omitempty"`
@@ -186,6 +291,13 @@ func (l *Ledger) Snapshot(from, to time.Time, opts Options) Snapshot {
 	if to.IsZero() {
 		to = time.Now()
 	}
+	// 「现在」按服务端本地时区解释：账本小时桶就是用 time.Local 落的，
+	// 时段表必须与它同一口径。
+	if opts.Now.IsZero() {
+		opts.Now = time.Now()
+	}
+	opts.Now = opts.Now.In(time.Local)
+	_, tzOffset := opts.Now.Zone()
 	if opts.Lookback <= 0 {
 		opts.Lookback = defaultLookback
 	}
@@ -242,6 +354,9 @@ func (l *Ledger) Snapshot(from, to time.Time, opts Options) Snapshot {
 			continue
 		}
 		key := targetKey{realm: b.Realm, model: b.Model}
+		if opts.Model != "" && (key.realm != opts.ModelRealm || key.model != opts.Model) {
+			continue
+		}
 		t := targets[key.key()]
 		if t == nil {
 			t = &targetAgg{look: lookByKey[key.key()]}
@@ -283,6 +398,10 @@ func (l *Ledger) Snapshot(from, to time.Time, opts Options) Snapshot {
 		Currency:   Currency,
 		Unit:       Unit,
 		Generated:  time.Now(),
+		TZ:         time.Local.String(),
+		TZOffset:   tzOffset,
+		NowHour:    opts.Now.Hour(),
+		NowDOW:     dowOf(opts.Now),
 		WindowFrom: timePtr(from),
 		WindowTo:   timePtr(to),
 		Models:     []Model{},
@@ -311,6 +430,9 @@ func (l *Ledger) Snapshot(from, to time.Time, opts Options) Snapshot {
 		if m.Effective != nil {
 			snap.Totals.Priced++
 		}
+		if m.Levels != nil && m.Levels.Detected {
+			snap.Totals.Split++
+		}
 		if m.LastChange != nil && !m.LastChange.At.Before(to.Add(-7*24*time.Hour)) {
 			snap.Totals.Changes7d++
 		}
@@ -319,7 +441,7 @@ func (l *Ledger) Snapshot(from, to time.Time, opts Options) Snapshot {
 	return snap
 }
 
-// buildModel 单个模型/域的价格、序列与调价。
+// buildModel 单个模型/域的价格、时段表、序列与调价。
 func buildModel(key targetKey, t *targetAgg, from, calcFrom, to time.Time, span time.Duration, opts Options) *modelBuild {
 	if t == nil || t.win.n == 0 {
 		// 只有失败尝试的模型也给一行，让面板能显示“无积分样本”。
@@ -373,7 +495,24 @@ func buildModel(key targetKey, t *targetAgg, from, calcFrom, to time.Time, span 
 		}
 		fits = append(fits, fitNormal(b.normal()))
 	}
+
+	// 峰谷识别用单独的、更长的窗口（最近 14 天）：基础价只需要最近 3 天，
+	// 但「几点贵」要看足够多天，才能把周末/工作日的差异识别出来。
+	levelFrom := to.Add(-levelWindow)
+	if levelFrom.Before(calcFrom) {
+		levelFrom = calcFrom
+	}
+	var la *levelAnalysis
+	if !opts.SkipAnalysis {
+		la = detectLevels(t.all, levelFrom, to)
+	}
+
 	base := pickBase(fits, priceN)
+	if la != nil {
+		// 识别到峰谷时，表里的基础价就是峰价（与旧「高峰簇」口径一致），
+		// 谷价单独放在 off_peak 里，不再被平均掉。
+		base = la.peakFit
+	}
 
 	eff, hasEff := t.win.effective()
 	if !hasEff {
@@ -395,6 +534,8 @@ func buildModel(key targetKey, t *targetAgg, from, calcFrom, to time.Time, span 
 		PriceTo:      timePtr(to),
 		FirstSeen:    timePtr(t.first),
 		LastSeen:     timePtr(t.last),
+		Credits:      round(t.win.sy, 2),
+		Tokens:       int64(math.Round(t.win.totalX() * 1e6)),
 	}
 	if m.Mode == "" || !base.Valid {
 		m.Mode = "1p"
@@ -436,6 +577,24 @@ func buildModel(key targetKey, t *targetAgg, from, calcFrom, to time.Time, span 
 		m.Confidence = lowerConfidence(m.Confidence)
 	}
 
+	if !opts.SkipAnalysis && la != nil {
+		m.Levels, m.Peak, m.OffPeak = la.levels()
+		m.Mix = mixPrices(la, t.win)
+	}
+	// 时段表只在「识别到峰谷」或「整体免费」时生成：没有价差的模型画
+	// 7×24 热力图只是噪声。now 跟着时段表走，列表用它显示「现在贵不贵」。
+	if !opts.SkipAnalysis && (la != nil || m.Mode == "free") {
+		profile := buildProfile(t.all, la)
+		if m.Mode == "free" {
+			m.Now = &NowPrice{Tier: "free", DOW: dowOf(opts.Now), Hour: opts.Now.Hour()}
+		} else {
+			m.Now = nowOf(profile, dowOf(opts.Now), opts.Now.Hour())
+		}
+		if opts.IncludeProfile {
+			m.Profile = profile
+		}
+	}
+
 	out := &modelBuild{price: m}
 	if !opts.IncludeSeries {
 		return out
@@ -444,8 +603,15 @@ func buildModel(key targetKey, t *targetAgg, from, calcFrom, to time.Time, span 
 	// 调价检测固定看最近 30 天；长窗口曲线则必须覆盖整个窗口，不能只看回看段。
 	dailyLook := buildDailyPoints(key, t.look, to.Add(-opts.Lookback), to)
 	out.price.LastChange = detectChange(dailyLook, changeThreshold)
-	if span <= hourlySeriesMax {
-		out.series = buildHourlyPoints(key, t.all, from, to)
+	hourly := span <= hourlySeriesMax
+	switch opts.SeriesMode {
+	case "hour":
+		hourly = true
+	case "day":
+		hourly = false
+	}
+	if hourly {
+		out.series = buildHourlyPoints(key, t.all, from, to, la)
 	} else {
 		dailyWindow := dailyLook
 		if span > opts.Lookback || len(t.all) != len(t.look) {
@@ -511,13 +677,18 @@ func buildDailyPoints(key targetKey, buckets []bucket, from, to time.Time) []Poi
 		if !ok {
 			continue
 		}
-		out = append(out, pointFromFit(day, "day", key, d.all, f, eff))
+		dayStart, err := time.ParseInLocation(dayLayout, day, time.Local)
+		if err != nil {
+			continue
+		}
+		out = append(out, pointFromFit(dayStart, day, "day", key, d.all, f, eff, ""))
 	}
 	return out
 }
 
-// buildHourlyPoints 短窗口逐小时出点（含峰谷波动）。
-func buildHourlyPoints(key targetKey, buckets []bucket, from, to time.Time) []Point {
+// buildHourlyPoints 短窗口逐小时出点（含峰谷波动）。tier 由峰谷识别结果决定，
+// 前端据此在曲线上画峰时底纹。
+func buildHourlyPoints(key targetKey, buckets []bucket, from, to time.Time, la *levelAnalysis) []Point {
 	out := make([]Point, 0, 72)
 	for i := range buckets {
 		b := &buckets[i]
@@ -537,16 +708,20 @@ func buildHourlyPoints(key targetKey, buckets []bucket, from, to time.Time) []Po
 		if !ok {
 			continue
 		}
-		out = append(out, pointFromFit(ts.Format(hourLayout), "hour", key, n, f, eff))
+		out = append(out, pointFromFit(ts, ts.Format(hourLayout), "hour", key, n, f, eff, la.tierOfFit(f)))
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].T < out[j].T })
 	return out
 }
 
-func pointFromFit(t, scope string, key targetKey, n normal, f fitResult, eff float64) Point {
+func pointFromFit(ts time.Time, t, scope string, key targetKey, n normal, f fitResult, eff float64, tier string) Point {
 	p := Point{
 		T: t, Scope: scope, Model: key.model, Realm: key.realm,
 		Samples: n.n, Mode: f.Mode, Confidence: f.Confidence,
+		Tier: tier,
+	}
+	if !ts.IsZero() {
+		p.Ts = ts.UnixMilli()
 	}
 	if f.Has[0] {
 		p.Input = ptr(round(f.Coef[0], 4))

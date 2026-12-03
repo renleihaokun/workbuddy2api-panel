@@ -33,6 +33,33 @@ func addCPHours(l *creditprice.Ledger, base time.Time, hours int, coef [3]float6
 	}
 }
 
+// addCPSchedule 生成「工作日 09–12、14–18 峰价，其余与周末谷价」的 7 天样本。
+// 日期固定从周一开始，方便断言 7×24 时段表。
+func addCPSchedule(l *creditprice.Ledger, base time.Time, seed *uint64) {
+	peak := [3]float64{68.57, 1.371, 274.4}
+	off := [3]float64{34.29, 0.686, 137.2}
+	for d := 0; d < 7; d++ {
+		for h := 0; h < 24; h++ {
+			coef := off
+			if d <= 4 && ((h >= 9 && h <= 11) || (h >= 14 && h <= 17)) {
+				coef = peak
+			}
+			for i := 0; i < 20; i++ {
+				miss := int64(100_000 + int(cpRand(seed)*900_000))
+				hit := int64(cpRand(seed) * 2_000_000)
+				out := int64(1_000 + int(cpRand(seed)*200_000))
+				credit := (float64(miss)*coef[0] + float64(hit)*coef[1] + float64(out)*coef[2]) / 1e6
+				l.Observe(creditprice.Sample{
+					Time: base.AddDate(0, 0, d).Add(time.Duration(h) * time.Hour), Realm: "cn", Model: "glm-test",
+					PromptTokens: miss + hit, CompletionTokens: out,
+					CacheHitTokens: hit, HasCacheTokens: true,
+					Credit: credit, HasCredit: true,
+				})
+			}
+		}
+	}
+}
+
 func getCreditPrices(t *testing.T, p *Panel, url string) map[string]any {
 	t.Helper()
 	req := httptest.NewRequest("GET", url, nil)
@@ -136,5 +163,66 @@ func TestCreditPricesUnwiredAndEmpty(t *testing.T) {
 	}
 	if len(out["models"].([]any)) != 0 {
 		t.Fatalf("empty models=%v", out["models"])
+	}
+}
+
+// TestCreditPricesSplitAndProfile 峰谷/时段表/单模型过滤三条新契约。
+func TestCreditPricesSplitAndProfile(t *testing.T) {
+	l := creditprice.New("")
+	base := time.Date(2026, 11, 30, 0, 0, 0, 0, time.Local) // 周一
+	seed := uint64(7)
+	addCPSchedule(l, base, &seed)
+	p := New(Config{Version: "test", APIKey: "k", CreditPrice: l, Pool: pool.New("")})
+
+	baseURL := fmt.Sprintf("/panel/api/credit_prices?from=%d&to=%d", base.Unix(), base.AddDate(0, 0, 7).Unix())
+	out := getCreditPrices(t, p, baseURL+"&series=none")
+	if out["tz"] == nil || out["now_hour"] == nil || out["now_dow"] == nil {
+		t.Fatalf("missing tz/now fields: %+v", out)
+	}
+	series, _ := out["series"].([]any)
+	if len(series) != 0 {
+		t.Fatalf("series=none returned %d points", len(series))
+	}
+	models := out["models"].([]any)
+	if len(models) != 1 {
+		t.Fatalf("models=%v", models)
+	}
+	m := models[0].(map[string]any)
+	lv, _ := m["levels"].(map[string]any)
+	if lv == nil || lv["detected"] != true {
+		t.Fatalf("levels=%+v, want detected", m["levels"])
+	}
+	if m["peak"] == nil || m["off_peak"] == nil {
+		t.Fatalf("peak/off_peak missing: %+v", m)
+	}
+	if m["mix"] == nil || m["now"] == nil {
+		t.Fatalf("mix/now missing: %+v", m)
+	}
+	if _, ok := m["profile"]; ok {
+		t.Fatalf("profile should be omitted without profile=1: %+v", m["profile"])
+	}
+	totals := out["totals"].(map[string]any)
+	if totals["split_models"].(float64) != 1 {
+		t.Fatalf("split_models=%v, want 1", totals["split_models"])
+	}
+
+	// 单模型 + profile=1 + 强制小时曲线。
+	one := getCreditPrices(t, p, baseURL+"&model=cn:glm-test&profile=1&series=hour")
+	if got := one["models"].([]any); len(got) != 1 {
+		t.Fatalf("filtered models=%d, want 1", len(got))
+	}
+	om := one["models"].([]any)[0].(map[string]any)
+	profile, _ := om["profile"].([]any)
+	if len(profile) != 168 {
+		t.Fatalf("profile cells=%d, want 168", len(profile))
+	}
+	if hs, _ := one["series"].([]any); len(hs) == 0 {
+		t.Fatal("series=hour returned no points for 7-day window")
+	}
+
+	// 不存在的域：空结果而不是别的模型。
+	none := getCreditPrices(t, p, baseURL+"&model=global:glm-test")
+	if got := none["models"].([]any); len(got) != 0 {
+		t.Fatalf("global filter models=%d, want 0", len(got))
 	}
 }
