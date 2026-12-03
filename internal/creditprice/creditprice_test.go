@@ -149,6 +149,23 @@ func TestStartStopRestart(t *testing.T) {
 	}
 }
 
+func TestConcurrentStopNoPanic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credit-prices.json")
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	l := New(path)
+	l.Start()
+	observeTriple(l, base, 1, [3]float64{100, 10, 400}, ptrU64(3))
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); l.Stop() }()
+	}
+	wg.Wait()
+	if got := New(path); got.Len() == 0 {
+		t.Fatal("并发 Stop 后账本没有落盘")
+	}
+}
+
 func ptrU64(v uint64) *uint64 { return &v }
 
 func TestLowSampleComponentsSuppressed(t *testing.T) {

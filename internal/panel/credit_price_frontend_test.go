@@ -118,6 +118,15 @@ run('chartOk', () => ctx.renderCreditPrice({
 }));
 out.chartSvg = els.cpChart.innerHTML;
 out.chartNote = els.cpChartNote.textContent;
+vm.runInContext('cpMetric="cache"', ctx);
+run('metricTruncOk', () => ctx.renderCreditPrice({
+  totals: { models: 1, priced: 1, samples: 100, requests: 120, coverage_pct: 83.3, changes_7d: 1 },
+  models: [model],
+  series: [{ t: '2026-11-30', scope: 'day', model: model.model, realm: 'cn', output: 274, effective: 2.4, samples: 30 }],
+  series_truncated: 3, storage: {},
+}));
+out.chartMetricTrunc = els.cpChart.innerHTML;
+vm.runInContext('cpMetric="output"', ctx);
 run('dirtyOk', () => ctx.renderCreditPrice({ models: [null, model], totals: null, series: null }));
 out.dirtyBody = els.cpBody.innerHTML;
 run('errorOk', () => ctx.renderCreditPrice({ __error: '<b>boom</b>' }));
@@ -154,7 +163,8 @@ func TestCreditPriceFrontendNode(t *testing.T) {
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("node 输出不是 JSON: %v\n%s", err, out)
 	}
-	if got["mainOk"] != true || got["dirtyOk"] != true || got["errorOk"] != true || got["chartOk"] != true {
+	if got["mainOk"] != true || got["dirtyOk"] != true || got["errorOk"] != true ||
+		got["chartOk"] != true || got["metricTruncOk"] != true {
 		t.Fatalf("渲染抛异常: %+v", got)
 	}
 	body, _ := got["body"].(string)
@@ -212,6 +222,10 @@ func TestCreditPriceFrontendNode(t *testing.T) {
 	}
 	if !strings.Contains(got["chartNote"].(string), "个点") {
 		t.Fatalf("曲线 note=%v", got["chartNote"])
+	}
+	if metricChart, _ := got["chartMetricTrunc"].(string); !strings.Contains(metricChart, "没有「缓存价」") ||
+		strings.Contains(metricChart, "曲线只返回") {
+		t.Fatalf("模型在 series 内但缺指标时不应归因截断: %s", metricChart)
 	}
 	prices, _ := got["prices"].([]any)
 	want := []string{"—", "0", "0.5", "68.6", "274.5", "1.2k"}

@@ -1095,7 +1095,7 @@ func aggregateScope(bucket time.Duration) (scope, layout string) {
 	return "hour", "2006-01-02T15"
 }
 
-// archiveFiles 列出归档目录下的 JSONL 文件名（完整路径，未排序）。
+// archiveFiles 列出归档目录下的 JSONL 文件（完整路径，按文件名升序 = 日期升序）。
 func archiveFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -1109,6 +1109,9 @@ func archiveFiles(dir string) ([]string, error) {
 		}
 		out = append(out, filepath.Join(dir, name))
 	}
+	// 显式排序，不依赖 os.ReadDir 当前“按文件名升序”的实现细节；
+	// ScanArchive 依赖这个顺序做“最新优先”。
+	sort.Strings(out)
 	return out, nil
 }
 

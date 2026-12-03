@@ -3713,7 +3713,7 @@ function renderCreditPrice(d) {
   $('cpNote').title = note;
   $('cpFoot').textContent =
     '单位：积分 / 百万 token。输入=缓存未命中，缓存=命中，输出=completion；' +
-    '基础价按小时拟合后取主导模式的高峰簇，剔除峰谷/时段折扣，有效价=区间实际扣除积分 ÷ (prompt+completion)。' +
+    '基础价按小时拟合后取高峰簇，剔除峰谷/时段折扣，有效价=区间实际扣除积分 ÷ (prompt+completion)。' +
     '样本不足时只给有效价，缺失档位显示 —；倍率仅是上游标签，不参与计算。';
 
   const rows = cpRows();
@@ -3786,7 +3786,11 @@ function renderCpChart(m) {
   const label = cpMetricLabel(cpMetric);
   if (!pts.length) {
     const trunc = Number(cpData && cpData.series_truncated || 0);
-    host.innerHTML = trunc > 0
+    // 模型可能已经在 series 里，只是当前指标没有点（缓存字段时有时无）；
+    // 只有「模型完全不在 series」才归因于截断。
+    const inSeries = (cpData && Array.isArray(cpData.series) ? cpData.series : []).some(p =>
+      p && p.model === m.model && String(p.realm || 'cn') === String(m.realm || 'cn'));
+    host.innerHTML = (trunc > 0 && !inSeries)
       ? '<div class="us-empty">曲线只返回样本最多的部分模型，本模型未包含；表格里的价格仍然完整。</div>'
       : '<div class="us-empty">该模型在区间内没有「' + esc(label) +
         '」的可绘制点；样本不足或该档位无法分离时，请切到「有效价」。</div>';

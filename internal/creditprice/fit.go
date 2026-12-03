@@ -612,20 +612,6 @@ func pickBase(fits []fitResult, all normal) fitResult {
 	if len(valid) == 0 {
 		return fitNormal(all)
 	}
-	// 同一窗口里 3p / 2p-input / 2p-cache 可能混着出现（缓存字段时有时无）。
-	// 先按主导模式分组，避免逐档中位数把不同模式的系数混在一起：比如 2p
-	// 只有输出价，和 3p 的输入/输出一起取中位数会得到不存在的组合。
-	if mode := dominantMode(valid); mode != "" {
-		same := valid[:0]
-		for _, f := range valid {
-			if f.Mode == mode {
-				same = append(same, f)
-			}
-		}
-		if len(same) >= 2 {
-			valid = same
-		}
-	}
 	// 只有一个小时点谈不上「峰谷」；用窗口聚合拟合更稳，也避免把单小时噪声
 	// 当成基础价。
 	if len(valid) == 1 {
@@ -647,31 +633,14 @@ func pickBase(fits []fitResult, all normal) fitResult {
 	return medianFit(valid[len(valid)-k:], all)
 }
 
-// fitScore 用有效价给同模式的小时排序。不能用 Coef[0]/Coef[2]：2p 小时
-// 只有输出价，数值天然是输入价的数倍，会把“模式不同”误判成“峰时价高”。
+// fitScore 用有效价给小时排序。不能用 Coef[0]/Coef[2]：2p 小时只有输出价，
+// 数值天然是输入价的数倍，会把“模式不同”误判成“峰时价高”。
 func fitScore(f fitResult) float64 { return f.Effective }
 
-// dominantMode 按小时样本数选主导档位模式；平票时优先信息更多的 3p，其次
-// 2p-input / 2p-cache / 2p。只用于峰谷簇分组，不改变最终退化逻辑。
-func dominantMode(fits []fitResult) string {
-	counts := make(map[string]int, 4)
-	for _, f := range fits {
-		w := int(f.N)
-		if w <= 0 {
-			w = 1
-		}
-		counts[f.Mode] += w
-	}
-	best, bestN := "", 0
-	for _, mode := range []string{"3p", "2p-input", "2p-cache", "2p"} {
-		if n := counts[mode]; n > bestN {
-			best, bestN = mode, n
-		}
-	}
-	return best
-}
-
-// medianFit 对一组拟合逐档取中位数；某档在不足一半的拟合里出现时视为不可识别。
+// medianFit 对一组拟合逐档取中位数。每档的“可识别”门槛单独按拥有该档的
+// 拟合数计算：缓存档可能只在一部分小时里出现（上游时有时无），不能因为
+// 全局一半的门槛把少数派模式的真实缓存价整档丢掉。至少需要 2 个样本才
+// 认为该档可信。
 func medianFit(fits []fitResult, all normal) fitResult {
 	if len(fits) == 0 {
 		return fitNormal(all)
@@ -679,7 +648,6 @@ func medianFit(fits []fitResult, all normal) fitResult {
 	var out fitResult
 	out.N = all.n
 	out.Valid = true
-	need := (len(fits) + 1) / 2
 	for i := 0; i < 3; i++ {
 		vals := make([]float64, 0, len(fits))
 		for _, f := range fits {
@@ -687,7 +655,16 @@ func medianFit(fits []fitResult, all normal) fitResult {
 				vals = append(vals, f.Coef[i])
 			}
 		}
-		if len(vals) >= need && len(vals) > 0 {
+		need := (len(vals) + 1) / 2
+		if need < 2 {
+			need = 2
+		}
+		// 再要求该档至少覆盖全部拟合的 10%，避免 2/72 这种极少数小时
+		// 把缓存档“显示出来”但其实是噪声。
+		if floor := (len(fits) + 9) / 10; floor > need {
+			need = floor
+		}
+		if len(vals) >= need {
 			sort.Float64s(vals)
 			out.Coef[i] = vals[len(vals)/2]
 			out.Has[i] = true

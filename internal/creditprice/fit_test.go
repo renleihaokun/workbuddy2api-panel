@@ -120,13 +120,28 @@ func TestPickBaseComparesAcrossModesByEffective(t *testing.T) {
 	all := normal{n: 800, sy: 100, sx: [3]float64{1, 0, 0.1}}
 	// 2p 小时只有输出价，数值天然偏高；旧实现按 Coef[2] 排序会把它误当峰时。
 	low2p := fitResult{Coef: [3]float64{0, 0, 400}, Has: [3]bool{false, false, true},
-		Mode: "2p", Confidence: "mid", Valid: true, Effective: 1}
+		Mode: "2p", Confidence: "mid", Valid: true, Effective: 0.5}
 	high3p := fitResult{Coef: [3]float64{100, 10, 100}, Has: [3]bool{true, true, true},
 		Mode: "3p", Confidence: "high", Valid: true, Effective: 3}
-	fits := []fitResult{low2p, low2p, low2p, low2p, high3p, high3p, high3p, high3p}
+	fits := []fitResult{low2p, low2p, low2p, low2p, low2p, low2p, high3p, high3p}
 	f := pickBase(fits, all)
 	if f.Coef[0] < 99 || f.Coef[2] > 150 {
 		t.Fatalf("pickBase=%+v, want high-effective 3p cluster", f)
+	}
+}
+
+func TestMedianFitKeepsMinorityComponent(t *testing.T) {
+	base := fitResult{Coef: [3]float64{100, 0, 400}, Has: [3]bool{true, false, true},
+		Mode: "2p-input", Confidence: "mid", Valid: true, Effective: 1}
+	full := fitResult{Coef: [3]float64{100, 10, 400}, Has: [3]bool{true, true, true},
+		Mode: "3p", Confidence: "high", Valid: true, Effective: 1}
+	fits := []fitResult{base, base, base, base, base, base, full, full}
+	f := medianFit(fits, normal{})
+	if !f.Has[0] || !f.Has[1] || !f.Has[2] {
+		t.Fatalf("medianFit=%+v, want cache component from minority 3p fits", f)
+	}
+	if math.Abs(f.Coef[1]-10) > 0.01 {
+		t.Fatalf("cache coef=%.3f, want 10", f.Coef[1])
 	}
 }
 

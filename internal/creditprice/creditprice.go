@@ -222,9 +222,12 @@ func (l *Ledger) Stop() {
 	l.mu.Lock()
 	running := l.running
 	stop, done := l.stop, l.done
+	once := l.stopOnce
 	l.mu.Unlock()
-	if running {
-		l.stopOnce.Do(func() { close(stop) })
+	if running && once != nil {
+		// 捕获 once 而不是锁外读 l.stopOnce：并发 Stop 时 A 可能已复位成
+		// 新的 Once，B 若读新 Once 会重复 close 旧 stop 通道。
+		once.Do(func() { close(stop) })
 		select {
 		case <-done:
 		case <-time.After(2 * time.Second):
