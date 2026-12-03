@@ -3634,11 +3634,14 @@ function cpPriceCell(v) {
 /* cpChangeHtml：第一行较上期（优先输出价），第二行最近一次调价。 */
 function cpChangeHtml(m) {
   const ch = (m && m.change) || {};
-  const head = ch.output != null ? ch.output : ch.input != null ? ch.input : ch.effective;
+  // 优先比有效价：上一次窗口可能只有谷时样本，基础价会从 136 跳到 274，
+  // 直接显示「输出价较上期 +101%」会把峰谷差误读成上游涨价。
+  const head = ch.effective != null ? ch.effective : ch.output != null ? ch.output : ch.input;
+  const headLabel = ch.effective != null ? '有效价环比 ' : '较上期 ';
   const parts = [];
   if (head != null) {
     const cls = Number(head) > 0 ? 'up' : (Number(head) < 0 ? 'down' : 'sub');
-    parts.push('<span class="' + cls + '">较上期 ' + fmtPctSigned(head) + '</span>');
+    parts.push('<span class="' + cls + '">' + headLabel + fmtPctSigned(head) + '</span>');
   }
   const lc = m && m.last_change;
   if (lc && lc.at) {

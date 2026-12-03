@@ -161,6 +161,9 @@ func TestCreditPriceFrontendNode(t *testing.T) {
 	if !strings.Contains(body, "仅有效价") {
 		t.Fatalf("低样本行没有标注仅有效价: %s", body)
 	}
+	if !strings.Contains(body, "有效价环比 -2%") || strings.Contains(body, "较上期 +12.3%") {
+		t.Fatalf("环比应优先用有效价而不是输出价: %s", body)
+	}
 	if !strings.Contains(got["freeTag"].(string), "免费") {
 		t.Fatalf("免费标签=%v", got["freeTag"])
 	}
