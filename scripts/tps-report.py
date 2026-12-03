@@ -2,6 +2,7 @@
 """按小时/日、上游模型、请求模型或账号汇总请求归档的 TPS。
 
 只读脚本：扫描 data/request-logs/*.jsonl，不写文件、不改数据。
+只统计 /v1/chat/completions 与 /v1/responses；默认只算 TTFB>0 的流式请求。
 TPS 口径与网关 internal/tokrate 一致：TTFB>0 且 total-ttfb>=min_gen_ms
 时用生成窗口，否则退回端到端耗时。
 
@@ -24,6 +25,8 @@ from collections import defaultdict
 
 LOCAL_TZ = dt.datetime.now().astimezone().tzinfo
 CHECKPOINT = re.compile(r"-\d{4,}$")
+# chat 补全与 /v1/responses 都复用 chatStat，会带 upstream_model；搜索路径没有。
+UPSTREAM_PATHS = {"/v1/chat/completions", "/v1/responses"}
 # Python 3.10 的 fromisoformat 不认 9 位纳秒和 Z；先归一化再解析。
 ISO_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})"
@@ -155,7 +158,7 @@ def load_events(args):
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if event.get("path") != "/v1/chat/completions":
+                if event.get("path") not in UPSTREAM_PATHS:
                     continue
                 if event.get("status") != 200 or not event.get("ok"):
                     continue
@@ -211,7 +214,7 @@ def main():
         if ttfb > 0:
             ttfb_by_group[key].append(ttfb)
 
-    scope = "请求（含非流式）" if args.include_sync else "流式请求（TTFB>0）"
+    scope = "请求（chat/responses，含非流式）" if args.include_sync else "流式请求（chat/responses，TTFB>0）"
     print("## TPS 报告")
     print()
     print(

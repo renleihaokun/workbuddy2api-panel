@@ -107,7 +107,7 @@ systemctl start workbuddy-panel
 - **反代劣化看板 → 上游模型与不一致**：
   - 「上游分布」看每个实际模型的请求、占比、平均 TPS、慢档（<90 tok/s）占比、平均 TTFB、最近一次；
   - 「请求 → 实际」只看不一致组合，含“占该请求模型”的比例、平均 TPS、慢档占比、平均 TTFB、最近一次；有不一致时默认打开这个 tab。
-- **口径**：标注率/不一致率只对 chat 归档统计，`/v1/responses` 与搜索流量不进分母；TPS 只统计 `TTFB>0` 的流式请求；`unknown` 是上游没报 `usage.quota.model`，不等于标准档。归一化会忽略 realm 前缀、`.`/`_`、checkpoint 后缀，`economy` 仍算不一致。
+- **口径**：标注率/不一致率只对 chat + responses 归档统计，搜索流量不进分母；TPS 只统计 `TTFB>0` 的流式请求；`unknown` 是上游没报 `usage.quota.model`，不等于标准档。归一化会忽略 realm 前缀、`.`/`_`、checkpoint 后缀，`economy` 仍算不一致。
 
 离线核对（只读，不写文件）：
 
@@ -118,7 +118,7 @@ python3 scripts/tps-report.py --dir data/request-logs \
   --from 2026-12-01 --mismatch --by pair
 ```
 
-脚本默认也只算 `TTFB>0` 的流式请求；要把非流式一并算进来加 `--include-sync`。
+脚本统计 chat + responses，默认只算 `TTFB>0` 的流式请求；要把非流式一并算进来加 `--include-sync`。
 
 判读：55–80 tok/s 的慢档通常对应 `deepseek-v4.1-flash-economy`；165–210 是标准档或未标注。若同一小时同网关下不同账号分别落在两档，优先怀疑上游分流，不要先改 `max_in_flight` / flush / nginx 缓冲。
 

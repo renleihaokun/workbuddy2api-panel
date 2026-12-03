@@ -5510,7 +5510,7 @@ function renderChannelUpstreams(d) {
       : '有标注 ' + fmtTok(labeled) + ' / ' + fmtTok(total) + '（' + fmtShare(labeled, total) + '）'
         + ' · economy ' + fmtTok(eco) + '（' + fmtShare(eco, total) + '）'
         + ' · 不一致 ' + fmtTok(mismatch) + '（' + fmtShare(mismatch, total) + '）'
-        + ' · chat 归档口径';
+        + ' · chat/responses 归档口径';
   }
 
   const head = $('dgUpHead');

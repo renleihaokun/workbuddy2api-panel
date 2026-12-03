@@ -63,8 +63,8 @@ Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.s
 
 - 请求归档新增 `upstream_model` / `upstream_provider`：来自 `usage.quota.model`（其次 `routing_info`），流式与非流式都采集；旧归档兼容，空值表示上游没报。
 - 请求记录内联显示“实际 …”，新增“只看模型不一致”筛选与 `upstream_model` / `model_mismatch=1` 查询参数；stdout 不一致行尾追加 `up=`。
-- 反代劣化看板新增「上游模型与不一致」：上游分布 + 请求 → 实际两个 tab，含请求/占比/平均 TPS/慢档占比/平均 TTFB/最近一次；上游标注率/不一致率只对 chat 归档统计。
-- 新增 `scripts/tps-report.py`：只读汇总 TPS，默认只算 TTFB>0 的流式请求，支持 `--mismatch` / `--by pair` / `--include-sync`。
+- 反代劣化看板新增「上游模型与不一致」：上游分布 + 请求 → 实际两个 tab，含请求/占比/平均 TPS/慢档占比/平均 TTFB/最近一次；上游标注率/不一致率只对 chat + responses 归档统计。
+- 新增 `scripts/tps-report.py`：只读汇总 chat + responses 的 TPS，默认只算 TTFB>0 的流式请求，支持 `--mismatch` / `--by pair` / `--include-sync`。
 - TPS 口径抽到 `internal/tokrate`，流水行、看板与脚本共用；`internal/modelid` 增加归一化（realm 前缀、标点、checkpoint 后缀不误判）。
 
 ## 文档同步

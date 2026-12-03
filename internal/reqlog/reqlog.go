@@ -812,9 +812,16 @@ type KindCount struct {
 // AggregateUpstreamUnknown 上游没有报告实际模型时的分桶键。
 const AggregateUpstreamUnknown = "unknown"
 
-// AggregateUpstreamPath 只有 chat 补全路径会产生 upstream_model；标注率/不一致率
-// 只对这部分请求做分母，避免被 /v1/responses、搜索等永远没有该字段的流量稀释。
-const AggregateUpstreamPath = "/v1/chat/completions"
+// AggregateUpstreamPath / AggregateResponsesPath 会产生 upstream_model：chat 补全
+// 与 /v1/responses 都复用 chatStat；搜索路径没有该字段，不进标注率分母。
+const (
+	AggregateUpstreamPath  = "/v1/chat/completions"
+	AggregateResponsesPath = "/v1/responses"
+)
+
+func isUpstreamPath(path string) bool {
+	return path == AggregateUpstreamPath || path == AggregateResponsesPath
+}
 
 // ModelMismatchAgg 一组「请求模型 → 实际模型」的不一致聚合。
 type ModelMismatchAgg struct {
@@ -860,8 +867,9 @@ const aggregateKindUnknown = "unknown"
 // 与 ReadArchive 的取舍：后者为「最近 N 条」而生（全量读+排序+截断），窗口聚合
 // 要的是全窗口计数，因此这里流式扫描、边读边累加，不保留事件本体。
 //
-// Requested / Upstreams / ModelMismatches 只统计 /v1/chat/completions
-// （responses/搜索没有 upstream_model）；Totals / Buckets / Realms 仍统计全量归档。
+// Requested / Upstreams / ModelMismatches 只统计会带 upstream_model 的
+// /v1/chat/completions 与 /v1/responses；搜索路径没有该字段。Totals / Buckets /
+// Realms 仍统计全量归档。
 func (r *Recorder) Aggregate(from, to time.Time, bucket time.Duration) (Aggregate, error) {
 	// 空切片而不是 nil：面板把 null 与「接口不可用」混在一起会显示成加载失败
 	// （与 ReadArchive 的空结果回 [] 同口径）。
@@ -902,7 +910,7 @@ func (r *Recorder) Aggregate(from, to time.Time, bucket time.Duration) (Aggregat
 				lastSeen = e.Time
 			}
 			total.add(e)
-			if e.Path == AggregateUpstreamPath {
+			if isUpstreamPath(e.Path) {
 				if e.Model != "" {
 					rq := agg.Requested[e.Model]
 					rq.add(e)

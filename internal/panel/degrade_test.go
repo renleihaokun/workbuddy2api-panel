@@ -500,8 +500,8 @@ func TestChannelHealthUpstreamsAndMismatches(t *testing.T) {
 		{Time: base.Add(2 * time.Minute), Path: reqlog.AggregateUpstreamPath, Outcome: reqlog.OutcomeSuccess, Model: "cn/deepseek-v4.1-flash",
 			UpstreamModel: "deepseek-v4-1-flash-261017"},
 		{Time: base.Add(3 * time.Minute), Path: reqlog.AggregateUpstreamPath, Outcome: reqlog.OutcomeSuccess, Model: "cn/glm-5.3"},
-		// 非 chat 路径：不能进上游标注率分母。
-		{Time: base.Add(4 * time.Minute), Path: "/v1/responses", Outcome: reqlog.OutcomeSuccess, Model: "cn/glm-5.3"},
+		// 搜索路径没有 upstream_model：不能进上游标注率分母。
+		{Time: base.Add(4 * time.Minute), Path: "/v1/search/messages", Outcome: reqlog.OutcomeSuccess, Model: "cn/glm-5.3"},
 	}
 	p := channelPanel(t, events, nil, nil)
 	from := base.Add(-time.Hour).Unix()

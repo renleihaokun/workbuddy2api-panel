@@ -200,8 +200,10 @@ func TestAggregateUpstreamsAndModelMismatches(t *testing.T) {
 			UpstreamModel: "deepseek-v4.1-flash-economy", CompletionTokens: 100, DurationMs: 3000, TTFBMs: 1000},
 		// 上游未报告：进 unknown，不是 mismatch。
 		{Time: base.Add(3 * time.Minute), RequestID: "d", Path: AggregateUpstreamPath, Outcome: OutcomeSuccess, Model: "cn/glm-5.3"},
-		// 非 chat 路径：计入总请求，但不进上游分布/标注率分母。
-		{Time: base.Add(4 * time.Minute), RequestID: "e", Path: "/v1/responses", Outcome: OutcomeSuccess, Model: "cn/glm-5.3"},
+		// responses 也走 chatStat，会计入上游分布/标注率分母。
+		{Time: base.Add(4 * time.Minute), RequestID: "e", Path: AggregateResponsesPath, Outcome: OutcomeSuccess, Model: "cn/glm-5.3"},
+		// 搜索路径没有 upstream_model：计入总请求，但不进上游分母。
+		{Time: base.Add(5 * time.Minute), RequestID: "f", Path: "/v1/search/messages", Outcome: OutcomeSuccess, Model: "cn/glm-5.3"},
 	}
 	writeArchive(t, dir, "requests-2026-12-03.jsonl", events)
 	r := New(Config{Dir: dir, Enabled: true})
@@ -222,17 +224,17 @@ func TestAggregateUpstreamsAndModelMismatches(t *testing.T) {
 	if diff(eco.AvgTPS, 75) > 0.01 || eco.SlowSamples != 1 || eco.TPSamples != 2 || diff(eco.SlowShare, 50) > 0.01 {
 		t.Errorf("economy totals=%+v want avg=75 slow=1/2 (50%%)", eco)
 	}
-	if got := agg.Upstreams[AggregateUpstreamUnknown].Requests; got != 1 {
-		t.Errorf("unknown requests=%d want 1", got)
+	if got := agg.Upstreams[AggregateUpstreamUnknown].Requests; got != 2 {
+		t.Errorf("unknown requests=%d want 2（chat + responses）", got)
 	}
-	if agg.Totals.Requests != 5 {
-		t.Errorf("totals=%d want 5（非 chat 仍计入总请求）", agg.Totals.Requests)
+	if agg.Totals.Requests != 6 {
+		t.Errorf("totals=%d want 6（搜索仍计入总请求）", agg.Totals.Requests)
 	}
 	if got := agg.Requested["cn/deepseek-v4.1-flash"].Requests; got != 3 {
 		t.Errorf("requested cn/deepseek requests=%d want 3", got)
 	}
-	if got := agg.Requested["cn/glm-5.3"].Requests; got != 1 {
-		t.Errorf("requested glm requests=%d want 1（responses 不进上游分母）", got)
+	if got := agg.Requested["cn/glm-5.3"].Requests; got != 2 {
+		t.Errorf("requested glm requests=%d want 2（responses 进、搜索不进）", got)
 	}
 	if len(agg.ModelMismatches) != 1 {
 		t.Fatalf("mismatches=%d want 1: %+v", len(agg.ModelMismatches), agg.ModelMismatches)

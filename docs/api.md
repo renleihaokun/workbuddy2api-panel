@@ -25,7 +25,7 @@
 ### 面板只读字段（1.31+）
 
 - `GET /panel/api/request_logs` 支持 `upstream_model` 与 `model_mismatch=1` 过滤；条目新增 `upstream_model` / `upstream_provider`（上游没报时省略）。
-- `GET /panel/api/channel_health` 新增 `upstreams` / `upstream_totals`（上游实际模型分布）与 `model_mismatches` / `model_mismatch_totals`（请求模型 → 实际模型不一致组合）；这两组只统计 chat 归档，字段语义见根 README 的「上游实际模型与请求不一致」。
+- `GET /panel/api/channel_health` 新增 `upstreams` / `upstream_totals`（上游实际模型分布）与 `model_mismatches` / `model_mismatch_totals`（请求模型 → 实际模型不一致组合）；这两组只统计 chat + responses 归档，字段语义见根 README 的「上游实际模型与请求不一致」。
 
 ### 明确不支持
 
