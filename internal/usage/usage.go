@@ -544,6 +544,9 @@ type Window struct {
 	To    time.Time
 }
 
+// Bounds 导出窗口边界，供面板其它接口（如实测积分价格）复用同一套口径。
+func (w Window) Bounds() (time.Time, time.Time) { return w.bounds() }
+
 // bounds 解析出实际生效的 [from, to]；零值表示该侧不设界。
 func (w Window) bounds() (time.Time, time.Time) {
 	if !w.From.IsZero() || !w.To.IsZero() {

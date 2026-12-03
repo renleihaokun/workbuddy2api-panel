@@ -22,6 +22,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/creditline"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/creditprice"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/losslog"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
@@ -38,7 +39,7 @@ import (
 )
 
 // appVersion 网关版本（fork 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.31.0-panel"
+const appVersion = "1.32.0-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -349,6 +350,43 @@ func main() {
 		log.Printf("[reqlog] 请求指标已启用；JSONL 归档已关闭")
 	}
 
+	// 实测积分单价账本：逐请求存充分统计量，面板据此反推输入/缓存/输出三档
+	// 积分单价。只做观测展示，不参与选号/计费/credit-floor；文件与 state 同目录，
+	// 不新增配置项。账本为空时从最近 N 天请求归档回填一次，首次上线立刻有曲线。
+	creditPricePath := stateSibling(cfg.StateFile, "credit-prices.json")
+	creditPrice := creditprice.New(creditPricePath)
+	if creditPrice.Len() == 0 {
+		days := cfg.Logging.RequestRetentionDays
+		if days <= 0 {
+			days = 7
+		}
+		from := time.Now().AddDate(0, 0, -days)
+		start := time.Now()
+		n, err := requestLog.ScanArchive(from, time.Time{}, 500_000, func(e reqlog.Event) {
+			if e.Model == "" {
+				return
+			}
+			hasCache := e.CacheKnown || e.CacheHitTokens > 0 || e.CacheMissTokens > 0
+			creditPrice.Observe(creditprice.Sample{
+				Time: e.Time, Realm: e.Realm, Model: e.Model,
+				PromptTokens: e.PromptTokens, CompletionTokens: e.CompletionTokens,
+				CacheHitTokens: e.CacheHitTokens, CacheMissTokens: e.CacheMissTokens,
+				HasCacheTokens: hasCache,
+				Credit:         e.Credit, HasCredit: e.HasCredit,
+			})
+		})
+		if err != nil {
+			log.Printf("[creditprice] 从请求归档回填失败（继续用现有账本）: %v", err)
+		} else {
+			log.Printf("[creditprice] 从请求归档回填 %d 个事件（自 %s，耗时 %v）",
+				n, from.Format("2006-01-02 15:04"), time.Since(start).Round(time.Millisecond))
+		}
+	}
+	creditPrice.Rollup(time.Now())
+	creditPrice.Start()
+	defer creditPrice.Stop()
+	log.Printf("[creditprice] 实测积分单价已启用: %s (%s)", creditPricePath, creditPrice.Describe())
+
 	// 积分历史：把每次真实查到的余额与上一次比对，变动即留痕（新账号首次只建
 	// 基线）。挂载在余额查询路径上（upstream 的余额观察者），签到 / 活跃上报 /
 	// 旅行 / 保活 / 面板手动刷新全覆盖——上游只在少数渠道落金额日志，比对余额
@@ -388,6 +426,7 @@ func main() {
 		Pool:        p,
 		Usage:       rec,
 		Pricing:     prices,
+		CreditPrice: creditPrice,
 		RequestLog:  requestLog,
 		Upstream:    up,
 		Scheduler:   sch,
@@ -442,6 +481,7 @@ func main() {
 		Panel:                 pn,
 		Live:                  live,
 		Usage:                 rec,
+		CreditPrice:           creditPrice,
 		RequestLog:            requestLog,
 		PromptMode:            cfg.Prompt.Mode,
 		PromptText:            cfg.PromptText,

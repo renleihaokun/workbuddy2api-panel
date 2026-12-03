@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/creditprice"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/prompt"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/redisstore"
@@ -397,10 +399,12 @@ func TestChatRecordsCreditForStreamAndSync(t *testing.T) {
 				return 200, sseCredit, true
 			})
 			rec := usage.New("")
+			cp := creditprice.New("")
 			h := NewHandler(Config{
-				Pool:     testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999}),
-				Upstream: up,
-				Usage:    rec,
+				Pool:        testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999}),
+				Upstream:    up,
+				Usage:       rec,
+				CreditPrice: cp,
 			})
 			body := `{"model":"glm-5.2","messages":[]}`
 			if stream {
@@ -418,6 +422,18 @@ func TestChatRecordsCreditForStreamAndSync(t *testing.T) {
 			if len(s.CreditByAccount) != 1 || s.CreditByAccount[0].Key != "u1" ||
 				len(s.CreditByModel) != 1 || s.CreditByModel[0].Key != "glm-5.2" {
 				t.Fatalf("credit dimensions = %+v / %+v", s.CreditByAccount, s.CreditByModel)
+			}
+			now := time.Now()
+			cpSnap := cp.Snapshot(now.Add(-time.Hour), now.Add(time.Hour), creditprice.Options{})
+			if len(cpSnap.Models) != 1 {
+				t.Fatalf("creditprice models=%+v, want 1", cpSnap.Models)
+			}
+			cm := cpSnap.Models[0]
+			if cm.Model != "glm-5.2" || cm.Realm != "cn" || cm.Samples != 1 {
+				t.Fatalf("creditprice model=%+v", cm)
+			}
+			if cm.Effective == nil || math.Abs(*cm.Effective-125000) > 1 {
+				t.Fatalf("creditprice effective=%v, want 125000", cm.Effective)
 			}
 		})
 	}

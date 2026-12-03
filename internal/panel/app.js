@@ -22,12 +22,16 @@ let refTimer = null;
 let mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'default' };
 let mdAll = [], mdProbes = {}, mdProbeByKey = {}, mdProbeOf = () => undefined;
 let mdLocks = [], mdRecent = [];
+/* 模型页「实测价」小字：key = realm + '\x00' + 裸模型名。 */
+let cpByKey = {};
 let mdVisible = 20; // 手机/平板首屏只渲染 20 个模型，避免 59 张大卡一次进 DOM
 let reqFilter = { q: '', outcome: '', mismatchOnly: false };
 let reqEntries = [];
 let reqVisible = 20; // 手机/平板首屏只渲染 20 条，避免 100 张卡一次进 DOM
 let usDim = 'account', usCreditDim = 'account', usSort = 'total';
 let usageData = null;
+/* 实测积分价格：cpSelKey 用 realm + 模型名做稳定选择键，刷新后不丢。 */
+let cpData = null, cpSelKey = '', cpMetric = 'output', cpSort = 'samples';
 let reqRangeState = null; // 请求记录的时间范围（用量页的见 trangeState）
 let pkSelectedUid = '';    // 积分构成：当前查看逐包明细的账号
 
@@ -1123,16 +1127,35 @@ function outCell(m, pr) {
 function rateCell(m) {
   const tipText = m.promo_note || (m.credits_reference ? '上游未下发实时倍率，显示 2026-11-05 官方快照参考价' : '');
   const tip = tipText ? ' title="' + esc(tipText) + '"' : '';
+  let html;
   if (m.promo_factor != null && m.promo_credits) {
     const base = m.credits ? ' <s class="price-was">' + esc(m.credits) + '</s>' : '';
     const label = m.promo_label ? ' <span class="tag ok">' + esc(m.promo_label) + '</span>' : '';
-    return '<span class="help"' + tip + '><b>' + esc(m.promo_credits) + '</b>' + label + base + '</span>';
-  }
-  if (m.promo_label) {
-    return '<span class="help"' + tip + '>' + (m.credits ? esc(m.credits) : '—') +
+    html = '<span class="help"' + tip + '><b>' + esc(m.promo_credits) + '</b>' + label + base + '</span>';
+  } else if (m.promo_label) {
+    html = '<span class="help"' + tip + '>' + (m.credits ? esc(m.credits) : '—') +
       ' <span class="tag warn">' + esc(m.promo_label) + '</span></span>';
+  } else {
+    html = m.credits ? '<span class="help"' + tip + '>' + esc(m.credits) + '</span>' : '—';
   }
-  return m.credits ? '<span class="help"' + tip + '>' + esc(m.credits) + '</span>' : '—';
+  return html + cpRateNote(m);
+}
+
+/* cpRateNote 模型页倍率下面那行实测价：直接对照「倍率 vs 真实积分单价」。
+   数据来自用量页同一个接口（最近 7 天），不打上游；没有样本就不显示。 */
+function cpRateNote(m) {
+  const s = mdSplitId(m && m.id || '');
+  const realm = String(m && m.realm || s.realm || 'cn');
+  const model = String(m && m.model || s.bare || '');
+  const p = cpByKey[realm + '\x00' + model];
+  if (!p || p.effective == null) return '';
+  const bits = [];
+  if (p.output != null) bits.push('出 ' + fmtPrice(p.output));
+  if (p.input != null) bits.push('入 ' + fmtPrice(p.input));
+  if (p.cache != null) bits.push('缓 ' + fmtPrice(p.cache));
+  const txt = bits.length ? '实测 ' + bits.join(' · ') + ' /1M' : '实测 有效 ' + fmtPrice(p.effective) + ' /1M';
+  const tip = '从真实 usage.credit 反推 · 样本 ' + fmtTok(p.samples) + ' · 置信度 ' + (p.confidence || 'none');
+  return '<div class="note" title="' + esc(tip) + '">' + esc(txt) + '</div>';
 }
 
 let modelsInFlight = null;
@@ -1146,16 +1169,21 @@ async function loadModels(force) {
   }
   modelsInFlight = (async () => {
     try {
-      const [d, pr, st, rm] = await Promise.all([
+      const [d, pr, st, rm, cp] = await Promise.all([
         force ? api('models/refresh', { method: 'POST' }) : api('models'),
         api('model_probes').catch(() => ({})),
         api('overview').catch(() => ({})),
         api('request_metrics').catch(() => ({})),
+        api('credit_prices?hours=168').catch(() => ({})),
       ]);
       mdAll = d.models || [];
       mdProbes = pr.probes || {};
       mdLocks = Array.isArray(st.model_locks) ? st.model_locks : [];
       mdRecent = Array.isArray(rm.recent) ? rm.recent : [];
+      cpByKey = {};
+      for (const row of ((cp && cp.models) || [])) {
+        if (row && row.model) cpByKey[String(row.realm || 'cn') + '\x00' + row.model] = row;
+      }
       if (!mdAll.length) {
         const msg = force ? '上游未返回模型' : '暂无缓存模型目录 · 可点击右上角「重新获取」拉取';
         tb.innerHTML = '<tr><td colspan="7"><div class="empty inline">' + msg + '</div></td></tr>';
@@ -3122,6 +3150,24 @@ function fmtCreditRatio(v, samples, tokens) {
   if (!Number.isFinite(n)) return '—';
   return trimFixed(n.toFixed(4)) + ' / 1M';
 }
+/* fmtPrice 积分/1M 单价格式：保留 3 位有效数字，避免 68.6000000001 这类噪声。 */
+function fmtPrice(v) {
+  if (v == null || v === '') return '—';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  if (n === 0) return '0';
+  if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
+  if (n >= 100) return trimFixed(n.toFixed(1));
+  if (n >= 10) return trimFixed(n.toFixed(2));
+  if (n >= 1) return trimFixed(n.toFixed(2));
+  return trimFixed(n.toFixed(3));
+}
+function fmtPctSigned(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  const s = n > 0 ? '+' : '';
+  return s + trimFixed(n.toFixed(1)) + '%';
+}
 function fmtModelRate(rate) {
   const s = String(rate || '').trim();
   return s ? 'x' + s : '—';
@@ -3555,6 +3601,311 @@ if ($('usSaveMore')) $('usSaveMore').onclick = () => {
   renderSaveStats(usageData || {}); // 只重渲染行，不重新请求接口
 };
 
+/* ══ 实际积分价格（creditprice）═══════════════════════════════════════
+   数据来自 /panel/api/credit_prices：每个模型三档积分单价 + 有效价 + 日/小时序列。
+   图只画一个指标（输出/输入/缓存/有效），避免输出价把缓存价压成一条平线；
+   表里三档全给，另有「较上期」和「最近调价」。 */
+
+function cpKeyOf(m) { return String(m && m.realm || 'cn') + '\x00' + String(m && m.model || ''); }
+function cpRealmLabel(m) { return String(m && m.realm || 'cn') === 'global' ? 'Global' : 'CN'; }
+function cpModelLabel(m) { return String(m && m.model || '—') + ' · ' + cpRealmLabel(m); }
+function cpMetricLabel(metric) {
+  return ({ output: '输出价', input: '输入价', cache: '缓存价', effective: '有效价' })[metric] || '输出价';
+}
+function cpModeLabel(mode) {
+  if (mode === '3p') return '三档拟合';
+  if (mode === '2p') return '两档拟合（输入/缓存未分离）';
+  if (mode === '2p-input') return '两档拟合（输入）';
+  if (mode === '2p-cache') return '两档拟合（缓存）';
+  if (mode === 'free') return '实测免费';
+  if (mode === '1p') return '仅有效价';
+  return '无积分样本';
+}
+function cpConfidenceTag(c) {
+  const map = { high: ['ok', '高'], mid: ['warn', '中'], low: ['mute', '低'], none: ['mute', '无'] };
+  const v = map[c] || map.none;
+  return '<span class="tag ' + v[0] + '">' + v[1] + '</span>';
+}
+function cpPriceCell(v) {
+  if (v == null) return '<span class="muted">—</span>';
+  return '<span title="积分 / 百万 token">' + esc(fmtPrice(v)) + '</span>';
+}
+/* cpChangeHtml：第一行较上期（优先输出价），第二行最近一次调价。 */
+function cpChangeHtml(m) {
+  const ch = (m && m.change) || {};
+  const head = ch.output != null ? ch.output : ch.input != null ? ch.input : ch.effective;
+  const parts = [];
+  if (head != null) {
+    const cls = Number(head) > 0 ? 'up' : (Number(head) < 0 ? 'down' : 'sub');
+    parts.push('<span class="' + cls + '">较上期 ' + fmtPctSigned(head) + '</span>');
+  }
+  const lc = m && m.last_change;
+  if (lc && lc.at) {
+    const ms = parseAPITime(lc.at);
+    const d = ms ? new Date(ms) : null;
+    const day = d ? String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') : '';
+    parts.push('<span class="sub">' + (day ? day + ' ' : '') + '调价 ' + fmtPctSigned(lc.pct) + '</span>');
+  }
+  if (!parts.length) return '<span class="muted">—</span>';
+  const tip = [];
+  if (ch.input != null) tip.push('输入 ' + fmtPctSigned(ch.input));
+  if (ch.cache != null) tip.push('缓存 ' + fmtPctSigned(ch.cache));
+  if (ch.output != null) tip.push('输出 ' + fmtPctSigned(ch.output));
+  if (ch.effective != null) tip.push('有效 ' + fmtPctSigned(ch.effective));
+  if (lc && lc.at) tip.push('最近调价 ' + String(lc.at).replace('T', ' ').slice(0, 16) + ' ' + fmtPctSigned(lc.pct));
+  return '<div class="cp-change" title="' + esc(tip.join(' · ')) + '">' + parts.join('') + '</div>';
+}
+function cpRows() {
+  const models = (cpData && Array.isArray(cpData.models)) ? cpData.models : [];
+  const rows = [];
+  models.forEach((m, i) => { if (m) rows.push({ m, i }); });
+  const num = v => { const n = Number(v); return Number.isFinite(n) ? n : -1; };
+  const val = r => cpSort === 'output' ? num(r.m.output)
+    : cpSort === 'effective' ? num(r.m.effective)
+    : num(r.m.samples);
+  rows.sort((a, b) => val(b) - val(a) || String(a.m.model).localeCompare(String(b.m.model)));
+  return rows;
+}
+function cpEmptyRow(msg) {
+  return '<tr><td colspan="10"><div class="empty inline">' + esc(msg) + '</div></td></tr>';
+}
+function cpErrorState(msg) {
+  $('cpStats').innerHTML = '';
+  $('cpNote').textContent = '读取失败';
+  $('cpModel').innerHTML = '';
+  $('cpChart').innerHTML = '<div class="us-empty">读取实际积分价格失败：' + esc(shortErr(msg || '未知错误')) + '</div>';
+  $('cpChartNote').textContent = '—';
+  $('cpLegend').textContent = cpMetricLabel(cpMetric);
+  $('cpBody').innerHTML = cpEmptyRow('读取实际积分价格失败');
+  $('cpFoot').textContent = '—';
+}
+
+function renderCreditPrice(d) {
+  if (!d || d.__error) {
+    cpData = null;
+    cpErrorState(d && d.__error ? d.__error : '接口不可用');
+    return;
+  }
+  cpData = d;
+  const t = cpData.totals || {};
+  const models = Array.isArray(cpData.models) ? cpData.models : [];
+  $('cpStats').innerHTML =
+    usKpi(fmtTok(t.models), '观测模型', 'c-accent', '本窗口有请求') +
+    usKpi(fmtTok(t.priced), '可定价', 'c-ok', '至少给出有效价') +
+    usKpi(String(t.changes_7d || 0), '近 7 天调价', Number(t.changes_7d) ? 'c-warn' : 'c-mute',
+      '日基础价变动 ≥5%') +
+    usKpi((Number(t.coverage_pct || 0)).toFixed(1) + '%', '样本覆盖', 'c-mute',
+      fmtTok(t.samples) + ' / ' + fmtTok(t.requests) + ' 次尝试');
+  const st = cpData.storage || {};
+  const range = trangeLabel('usRange');
+  const since = st.since ? String(st.since).replace('T', ' ') : '';
+  const note = (range ? range + ' · ' : '') + models.length + ' 个模型' +
+    (since ? ' · 数据自 ' + since : '') +
+    (st.file_bytes ? ' · 文件 ' + (st.file_bytes / 1024).toFixed(1) + ' KB' : '') +
+    (st.error ? ' · 账本错误见日志' : '');
+  $('cpNote').textContent = note;
+  $('cpNote').title = note;
+  $('cpFoot').textContent =
+    '单位：积分 / 百万 token。输入=缓存未命中，缓存=命中，输出=completion；' +
+    '基础价按小时拟合后取高峰簇，剔除峰谷/时段折扣，有效价=区间实际扣除积分 ÷ Token。' +
+    '样本不足时只给有效价，缺失档位显示 —；倍率仅是上游标签，不参与计算。';
+
+  const rows = cpRows();
+  if (!rows.length) {
+    $('cpModel').innerHTML = '';
+    $('cpBody').innerHTML = cpEmptyRow('本区间没有可统计的模型；需要带 usage.credit 的成功请求。');
+    $('cpChart').innerHTML = '<div class="us-empty">还没有价格样本。发起一次带 usage.credit 的对话后刷新，或扩大时间范围。</div>';
+    $('cpChartNote').textContent = '—';
+    $('cpLegend').textContent = cpMetricLabel(cpMetric);
+    return;
+  }
+  // 选择键优先保留；不在了就落到第一行。
+  let sel = rows.find(r => cpKeyOf(r.m) === cpSelKey);
+  if (!sel) {
+    sel = rows[0];
+    cpSelKey = cpKeyOf(sel.m);
+  }
+  $('cpModel').innerHTML = rows.map(r =>
+    '<option value="' + r.i + '"' + (r === sel ? ' selected' : '') + '>' + esc(cpModelLabel(r.m)) + '</option>'
+  ).join('');
+  $('cpMetric').value = cpMetric;
+  $('cpLegend').textContent = cpMetricLabel(cpMetric);
+
+  $('cpBody').innerHTML = rows.map(r => {
+    const m = r.m;
+    const mode = cpModeLabel(m.mode);
+    const confTip = mode + ' · 样本 ' + fmtTok(m.samples) + ' · 价格样本 ' + fmtTok(m.price_samples) +
+      (m.r2 != null ? ' · R² ' + Number(m.r2).toFixed(3) : '') +
+      ' · 置信度 ' + (m.confidence || 'none');
+    const hit = m.cache_hit_rate != null ? '命中率 ' + Number(m.cache_hit_rate).toFixed(1) + '%' : '无缓存观测';
+    return '<tr data-i="' + r.i + '" title="' + esc(confTip) + '">' +
+      '<td class="mark" aria-hidden="true"></td>' +
+      '<td><div class="cp-model"><span>' + esc(m.model || '—') + '</span>' +
+        '<span class="tag mute">' + cpRealmLabel(m) + '</span></div>' +
+        '<div class="note">' + esc(hit) + ' · 覆盖 ' + (Number(m.coverage_pct || 0)).toFixed(1) + '%</div></td>' +
+      '<td class="num">' + esc(fmtModelRate(m.rate)) + '</td>' +
+      '<td class="num">' + fmtTok(m.samples) + '<div class="note">请求 ' + fmtTok(m.requests) + '</div></td>' +
+      '<td class="num">' + cpPriceCell(m.input) + '</td>' +
+      '<td class="num">' + cpPriceCell(m.cache) + '</td>' +
+      '<td class="num">' + cpPriceCell(m.output) + '</td>' +
+      '<td class="num">' + cpPriceCell(m.effective) + '</td>' +
+      '<td title="' + esc(confTip) + '">' + cpConfidenceTag(m.confidence) + '</td>' +
+      '<td>' + cpChangeHtml(m) + '</td>' +
+      '</tr>';
+  }).join('');
+  renderCpChart(sel.m);
+}
+
+/* cpSeriesFor 取当前模型的曲线点，并按指标把缺失值丢掉。 */
+function cpSeriesFor(m, metric) {
+  const series = (cpData && Array.isArray(cpData.series)) ? cpData.series : [];
+  const out = [];
+  for (const p of series) {
+    if (!p || p.model !== m.model || String(p.realm || 'cn') !== String(m.realm || 'cn')) continue;
+    const v = metric === 'effective' ? p.effective : p[metric];
+    const t = parsePointTime({ t: p.t, scope: p.scope });
+    if (t === null || v == null || !Number.isFinite(Number(v))) continue;
+    out.push({ t, raw: p.t, scope: p.scope, v: Number(v), eff: p.effective, samples: p.samples, mode: p.mode });
+  }
+  return out;
+}
+
+function renderCpChart(m) {
+  const host = $('cpChart');
+  if (!host) return;
+  const pts = cpSeriesFor(m, cpMetric);
+  const label = cpMetricLabel(cpMetric);
+  if (!pts.length) {
+    host.innerHTML = '<div class="us-empty">该模型在区间内没有「' + esc(label) +
+      '」的可绘制点；样本不足或该档位无法分离时，请切到「有效价」。</div>';
+    $('cpChartNote').textContent = '—';
+    return;
+  }
+  const W = typeof chartWidth === 'function' ? chartWidth(host, 1200, 320, 1400) : 1200;
+  const H = 240, PL = 58, PR = 14, PT = 18, PB = 30;
+  const iw = W - PL - PR, ih = H - PT - PB, yBase = PT + ih;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const span = Math.max(1, t1 - t0);
+  const max = Math.max(0, ...pts.map(p => p.v));
+  const step = typeof niceStep === 'function' ? niceStep(max || 1, 4) : (max || 1);
+  const axisMax = Math.max(step * 4, max || 1);
+  const xOf = t => pts.length === 1 ? PL + iw / 2 : PL + (t - t0) / span * iw;
+  const yOf = v => yBase - ih * Math.max(0, Math.min(1, v / axisMax));
+
+  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' +
+    esc(cpModelLabel(m) + ' ' + label + '走势') + '" preserveAspectRatio="xMidYMid meet">';
+  for (let i = 0; i <= 4; i++) {
+    const y = yBase - ih * i / 4;
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+      '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
+      '" text-anchor="end">' + esc(fmtPrice(axisMax * i / 4)) + '</text>';
+  }
+  // 断档超过 2 个桶宽就断开，避免把一周没请求画成一条平滑上涨的线。
+  const gapLimit = (pts[0].scope === 'day' ? 36 : 3) * 3600 * 1000;
+  const segs = [];
+  let cur = [];
+  for (const p of pts) {
+    if (cur.length && p.t - cur[cur.length - 1].t > gapLimit) {
+      segs.push(cur);
+      cur = [];
+    }
+    cur.push(p);
+  }
+  if (cur.length) segs.push(cur);
+  for (const seg of segs) {
+    if (seg.length < 2) continue;
+    let area = 'M' + xOf(seg[0].t).toFixed(1) + ',' + yBase.toFixed(1);
+    for (const p of seg) area += ' L' + xOf(p.t).toFixed(1) + ',' + yOf(p.v).toFixed(1);
+    area += ' L' + xOf(seg[seg.length - 1].t).toFixed(1) + ',' + yBase.toFixed(1) + ' Z';
+    out += '<path class="cparea" d="' + area + '"/>';
+    out += '<polyline class="cpline" points="' +
+      seg.map(p => xOf(p.t).toFixed(1) + ',' + yOf(p.v).toFixed(1)).join(' ') + '"/>';
+  }
+  if (pts.length <= 60) {
+    for (const p of pts) {
+      out += '<g><title>' + esc(p.raw + '  ' + label + ' ' + fmtPrice(p.v) +
+        (p.eff != null ? ' · 有效 ' + fmtPrice(p.eff) : '') +
+        ' · 样本 ' + fmtTok(p.samples)) + '</title>' +
+        '<circle class="cpdot" cx="' + xOf(p.t).toFixed(1) + '" cy="' + yOf(p.v).toFixed(1) + '" r="2.6"/></g>';
+    }
+  }
+  // 最近调价：窗口内有就直接画一条虚线 + 标签。
+  const lc = m.last_change;
+  const lcAt = lc && lc.at ? parseAPITime(lc.at) : 0;
+  if (lcAt && lcAt >= t0 && lcAt <= t1) {
+    const x = xOf(lcAt);
+    out += '<line class="cpmark" x1="' + x.toFixed(1) + '" y1="' + PT + '" x2="' + x.toFixed(1) +
+      '" y2="' + yBase + '"/>';
+    const anchor = x > W - PR - 90 ? 'end' : 'start';
+    out += '<text class="cpmark-label" x="' + (anchor === 'end' ? x - 4 : x + 4).toFixed(1) +
+      '" y="' + (PT + 10) + '" text-anchor="' + anchor + '">调价 ' + esc(fmtPctSigned(lc.pct)) + '</text>';
+  }
+  out += '<line class="ax" x1="' + PL + '" y1="' + yBase + '" x2="' + (W - PR) +
+    '" y2="' + yBase + '"/>';
+  const TICKS = Math.min(W < 420 ? 2 : (W < 700 ? 3 : (W < 900 ? 5 : 6)), pts.length);
+  const used = new Set();
+  for (let k = 0; k < TICKS; k++) {
+    const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
+    let bi = 0, best = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const dd = Math.abs(pts[i].t - target);
+      if (dd < best) { best = dd; bi = i; }
+    }
+    if (used.has(bi)) continue;
+    used.add(bi);
+    const p = pts[bi];
+    const cx = xOf(p.t);
+    const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) +
+      '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' +
+      esc(fmtAxisTimeLabel(p.t, t0, t1, p.scope)) + '</text>';
+  }
+  out += '</svg>';
+  host.innerHTML = out;
+  const last = pts[pts.length - 1];
+  $('cpChartNote').textContent = pts.length + ' 个点 · ' + (last.scope === 'day' ? '按日' : '按小时') +
+    ' · 单位 积分/1M' + (lc && lc.at ? ' · 最近调价 ' + fmtPctSigned(lc.pct) : '');
+}
+
+async function loadCreditPriceOnly() {
+  const q = trangeQuery('usRange', true);
+  try {
+    renderCreditPrice(await api('credit_prices?' + q.toString()));
+  } catch (e) {
+    renderCreditPrice({ __error: e.message });
+  }
+}
+if ($('btnCp')) $('btnCp').onclick = loadCreditPriceOnly;
+if ($('cpSort')) $('cpSort').onchange = () => {
+  cpSort = $('cpSort').value;
+  renderCreditPrice(cpData || {});
+};
+if ($('cpMetric')) $('cpMetric').onchange = () => {
+  cpMetric = $('cpMetric').value;
+  if (cpData) {
+    const rows = cpRows();
+    const sel = rows.find(r => cpKeyOf(r.m) === cpSelKey) || rows[0];
+    if (sel) renderCpChart(sel.m);
+    $('cpLegend').textContent = cpMetricLabel(cpMetric);
+  }
+};
+if ($('cpModel')) $('cpModel').onchange = () => {
+  if (!cpData) return;
+  const m = (cpData.models || [])[Number($('cpModel').value)];
+  if (!m) return;
+  cpSelKey = cpKeyOf(m);
+  renderCpChart(m);
+};
+if ($('cpBody')) $('cpBody').addEventListener('click', ev => {
+  const tr = ev.target.closest('tr[data-i]');
+  if (!tr || !cpData) return;
+  const m = (cpData.models || [])[Number(tr.dataset.i)];
+  if (!m) return;
+  cpSelKey = cpKeyOf(m);
+  renderCreditPrice(cpData);
+});
+
 /* renderUsageChart 画堆叠柱状图。
  *
  * x 轴是**真实时间轴**，不是按序号等距。这一点很重要：数据里存在 1 小时的
@@ -3799,11 +4150,17 @@ async function loadUsage() {
   const q = trangeQuery('usRange', true);
   try {
     await warmUsageModelRates();
-    const d = await api('usage?' + q.toString());
+    // 价格接口失败不拖垮用量：单独 catch 成 __error，交给卡片显示。
+    const [d, cp] = await Promise.all([
+      api('usage?' + q.toString()),
+      api('credit_prices?' + q.toString()).catch(e => ({ __error: e.message })),
+    ]);
     renderUsage(d);
+    renderCreditPrice(cp);
   } catch (e) {
     // 失败时三块都要清干净：只改图表会留下上一次窗口的数字，看起来像"刷新成功"。
     usageData = null;
+    renderCreditPrice({ __error: e.message });
     $('usChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(shortErr(e.message)) + '</div>';
     $('usChartNote').textContent = '—';
     $('usStats').innerHTML = '';

@@ -307,6 +307,10 @@ func TestWindowBounds(t *testing.T) {
 	if !f60.Equal(want60) {
 		t.Fatalf("超限 Hours 未被夹到 60 天: %v want %v", f60, want60)
 	}
+	// 导出的 Bounds 必须与内部 bounds 同口径（面板实测价接口复用）。
+	if bf, bt := (Window{Hours: 24}).Bounds(); !bf.Equal(f) || !bt.Equal(to) {
+		t.Fatalf("Bounds = %v/%v, want %v/%v", bf, bt, f, to)
+	}
 }
 
 // 脏 scope（解析失败）不进任何口径，也不会让整次快照失败。

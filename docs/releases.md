@@ -59,7 +59,18 @@ Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.s
 
 ## 版本记录
 
-### 1.31.0（2026-12-03）
+### 1.32.0（2026-12-03）
+
+- 新增 `internal/creditprice`：从逐请求 `usage.credit` 反推每个模型的输入 / 缓存 / 输出
+  三档积分单价与有效价，单位「WorkBuddy 积分 / 百万 token」；三档用非负最小二乘，
+  样本不足自动退化为两档或只给有效价。
+- 用量页新增「实际积分价格」卡片：KPI、可切模型/指标的价格曲线、每模型价格表
+  （倍率对照、置信度、较上期、最近调价）；模型与档位页在倍率下补一行实测价。
+- 新账本 `data/credit-prices.json`：90 天小时桶 + 3 年日桶、30 秒防抖；首次启动从
+  最近 7 天请求归档回填。纯观测展示，不参与选号 / 计费 / credit-floor，无新增配置项。
+- 新增 `docs/credit-prices.md`；请求归档事件补 `cache_known`，新增 `reqlog.ScanArchive`。
+
+## 1.31.0（2026-12-03）
 
 - 请求归档新增 `upstream_model` / `upstream_provider`：来自 `usage.quota.model`（其次 `routing_info`），流式与非流式都采集；旧归档兼容，空值表示上游没报。
 - 请求记录内联显示“实际 …”，新增“只看模型不一致”筛选与 `upstream_model` / `model_mismatch=1` 查询参数；stdout 不一致行尾追加 `up=`。

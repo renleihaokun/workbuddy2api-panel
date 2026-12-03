@@ -81,6 +81,9 @@ type Event struct {
 	TotalTokens      int64     `json:"total_tokens,omitempty"`
 	Credit           float64   `json:"credit,omitempty"`
 	HasCredit        bool      `json:"credit_known"`
+	// CacheKnown 上游是否回了缓存维度。false 且 hit/miss 都为 0 表示“没报”，
+	// 不等于“整段未命中”；成本回填据此区分。
+	CacheKnown bool `json:"cache_known,omitempty"`
 	// CacheHitTokens / CacheMissTokens 上游前缀缓存命中/未命中 token（issue #92）。
 	// 上游未回该维度时两者皆零值省略；hit=0 + miss>0 即整段未命中。
 	CacheHitTokens  int64 `json:"cache_hit_tokens,omitempty"`
@@ -251,6 +254,40 @@ func (r *Recorder) ReadArchive(limit int, filter Filter) ([]Event, error) {
 		return nil, nil
 	}
 	return r.archive.read(limit, filter)
+}
+
+// ScanArchive 按文件顺序流式扫描 [from,to] 内的归档事件，供一次性回填使用。
+//
+// 不修改归档、不阻塞写入；解析失败的行跳过。limit<=0 表示不限，否则最多
+// 回调 limit 条。返回实际回调的事件数。
+func (r *Recorder) ScanArchive(from, to time.Time, limit int, fn func(Event)) (int, error) {
+	if r == nil || r.archive == nil || fn == nil || !r.archive.enabled() {
+		return 0, nil
+	}
+	dir := strings.TrimSpace(r.archive.cfg.Dir)
+	if dir == "" {
+		return 0, nil
+	}
+	files, err := archiveFiles(dir)
+	if err != nil {
+		return 0, err
+	}
+	scanned := 0
+	for _, path := range files {
+		if limit > 0 && scanned >= limit {
+			break
+		}
+		if err := scanFile(path, from, to, func(e Event) {
+			if limit > 0 && scanned >= limit {
+				return
+			}
+			fn(e)
+			scanned++
+		}); err != nil {
+			return scanned, err
+		}
+	}
+	return scanned, nil
 }
 
 // Close 刷盘并停止后台归档。

@@ -1221,6 +1221,22 @@ body[data-view="config"] #toasts { bottom: 84px; }
   .uschart-hd .sw-total { background: var(--accent); }
   .uschart-hd .sw-cn { background: var(--chart-2); }
   .uschart-hd .sw-gl { background: var(--chart-3); }
+  /* 实际积分价格：单指标折线 + 调价虚线；表宽一些，窄屏交给 .tbl-wrap 横向滚动 */
+  .uschart-body polyline.cpline { fill: none; stroke: var(--accent); stroke-width: 2.2;
+    stroke-linejoin: round; stroke-linecap: round; }
+  .uschart-body path.cparea { fill: var(--accent); opacity: .09; }
+  .uschart-body circle.cpdot { fill: var(--surface); stroke: var(--accent); stroke-width: 1.4; }
+  .uschart-body line.cpmark { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4 4; opacity: .75; }
+  .uschart-body text.cpmark-label { fill: var(--warn); font: var(--fs-kicker) var(--mono); }
+  .uschart-hd .sw-cp { background: var(--accent); }
+  .cp-tbl { min-width: 980px; }
+  .cp-tbl td { vertical-align: top; }
+  .cp-tbl .cp-model { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .cp-tbl .cp-model .tag { font-size: var(--fs-kicker); padding: 0 5px; }
+  .cp-change { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; }
+  .cp-change .up { color: var(--warn); }
+  .cp-change .down { color: var(--ok); }
+  .cp-change .sub { color: var(--ink-3); font-size: var(--fs-label); }
   /* 反代通道拦截事件堆叠柱：交互与 usbar 同款，类名分开便于分别断言 */
   .uschart-body rect.dbar { transition: opacity .12s; }
   .uschart-body rect.dbar:hover { opacity: .82; }
@@ -1878,6 +1894,67 @@ button.ghost.danger:hover:not(:disabled) {
           </div>
         </div>
         <div class="sav-foot" id="usSaveFoot">—</div>
+      </div>
+
+      <!-- 实际积分价格：从真实 usage.credit 反推每个模型的三档积分单价；
+           纯观测展示，不参与选号/计费。 -->
+      <div class="box cp">
+        <header class="cp-hd">
+          <h3>实际积分价格<span class="hint" title="从每次请求的 usage.credit 反推输入/缓存/输出积分单价；单位积分/百万 token。倍率只是上游标签，不参与计算。">从真实请求反推 · 积分/百万 token</span></h3>
+          <span class="grow"></span>
+          <label class="sel-note">排序
+            <select id="cpSort">
+              <option value="samples">样本多 → 少</option>
+              <option value="output">输出价高 → 低</option>
+              <option value="effective">有效价高 → 低</option>
+            </select>
+          </label>
+          <span class="note" id="cpNote">—</span>
+          <button class="xs" id="btnCp">刷新</button>
+        </header>
+        <div class="kpis k4" id="cpStats"></div>
+        <div class="pad">
+          <div class="uschart">
+            <div class="uschart-hd">
+              <span class="lb">价格走势</span>
+              <select id="cpModel" class="xs" aria-label="选择模型"></select>
+              <select id="cpMetric" class="xs" aria-label="选择价格指标">
+                <option value="output">输出价</option>
+                <option value="input">输入价</option>
+                <option value="cache">缓存价</option>
+                <option value="effective">有效价</option>
+              </select>
+              <span class="note" id="cpChartNote">—</span>
+              <span class="grow"></span>
+              <span class="legend"><i class="sw sw-cp"></i><span id="cpLegend">输出价</span></span>
+            </div>
+            <div id="cpChart" class="uschart-body"></div>
+          </div>
+        </div>
+        <!-- 多包一层：手机端 `.box:has(> .tbl-wrap)` 会把整张卡的边框/header 去掉，
+             但本卡还有 KPI 和曲线，不能按"纯表格卡"处理。 -->
+        <div class="cp-table-wrap">
+          <div class="tbl-wrap tall">
+            <table class="acc zebra cp-tbl">
+              <thead>
+                <tr>
+                  <th class="mark" aria-hidden="true"></th>
+                  <th>模型</th>
+                  <th class="num">倍率</th>
+                  <th class="num">样本</th>
+                  <th class="num">输入价</th>
+                  <th class="num">缓存价</th>
+                  <th class="num">输出价</th>
+                  <th class="num">有效价</th>
+                  <th>置信度</th>
+                  <th>变化</th>
+                </tr>
+              </thead>
+              <tbody id="cpBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="sav-foot" id="cpFoot">—</div>
       </div>
 
       <div class="box">

@@ -20,6 +20,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/batch"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/creditprice"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/httpauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
@@ -95,6 +96,10 @@ type Config struct {
 	// 在 recordAttempt 这一唯一汇聚点调用，因此流式/非流式、成功/失败都会计入，
 	// 且与 pool 的每账号累计器同源，两条口径不会漂移。
 	Usage *usage.Recorder
+
+	// CreditPrice 实测积分单价账本（可选；nil = 不记录）。
+	// 同样在 recordAttempt 调用，只做观测/展示，不参与选号、计费或 credit-floor。
+	CreditPrice *creditprice.Ledger
 
 	// RequestLog 请求指标与脱敏 JSONL 归档（可选；nil = 不记录）。
 	RequestLog *reqlog.Recorder
@@ -965,14 +970,35 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		h.cfg.Pool.RecordTokenUsage(uid, delta)
 
+		realm := "cn"
+		if a, ok := h.cfg.Pool.Status(uid); ok && a.Realm != "" {
+			realm = a.Realm
+		}
+
+		// 实测积分单价观测：与 usage 同源、同一汇聚点，但独立账本、独立文件。
+		// 只统计上游确实回了 credit 的样本；没有 credit 的尝试只计覆盖率。
+		if h.cfg.CreditPrice != nil && delta.Model != "" {
+			prompt := int64(0)
+			if delta.HasPromptTokens && delta.PromptTokens > 0 {
+				prompt = delta.PromptTokens
+			}
+			completion := int64(0)
+			if delta.HasCompletionTokens && delta.CompletionTokens > 0 {
+				completion = delta.CompletionTokens
+			}
+			h.cfg.CreditPrice.Observe(creditprice.Sample{
+				Time: time.Now(), Realm: realm, Model: delta.Model,
+				PromptTokens: prompt, CompletionTokens: completion,
+				CacheHitTokens: st.cacheHit, CacheMissTokens: st.cacheMiss,
+				HasCacheTokens: st.hasCache,
+				Credit:         credit, HasCredit: hasCredit,
+			})
+		}
+
 		// 用量时序记录。ok 以「上游是否给了 usage」判定：空 delta 意味着这次尝试
 		// 没拿到任何 token 统计（传输错误 / >=400 / 解析失败），计为失败尝试。
 		// 失败也计入请求数——否则重试放大在「用量」视图里看不见。
 		if h.cfg.Usage != nil {
-			realm := "cn"
-			if a, ok := h.cfg.Pool.Status(uid); ok && a.Realm != "" {
-				realm = a.Realm
-			}
 			h.cfg.Usage.Add(time.Now(), realm, uid, delta.Model, usage.Delta{
 				PromptTokens:     delta.PromptTokens,
 				HasPromptTokens:  delta.HasPromptTokens,

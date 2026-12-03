@@ -216,6 +216,24 @@
   .acc.req tr > td { grid-column: span 3; }   /* 兜底：上游将来加列也不至于错位 */
   .acc.req .clip, .acc.req .clip.ip, .acc.req .clip.rid { max-width: none; white-space: normal; overflow-wrap: anywhere; }
 
+  /* 实际积分价格（10 列）：模型整行，倍率/样本半行，四档单价各 3 格，
+     置信度/变化半行。.cp-tbl 的桌面 min-width 在卡片模式必须清掉。 */
+  .cp-tbl { min-width: 0; }
+  #cpBody tr > td:nth-child(2) { grid-column: 1 / -1; }
+  #cpBody tr > td:nth-child(3), #cpBody tr > td:nth-child(9) { grid-column: 1 / 7; }
+  #cpBody tr > td:nth-child(4), #cpBody tr > td:nth-child(10) { grid-column: 7 / 13; }
+  #cpBody tr > td:nth-child(5), #cpBody tr > td:nth-child(6),
+  #cpBody tr > td:nth-child(7), #cpBody tr > td:nth-child(8) { grid-column: span 3; }
+  #cpBody .cp-model { display: flex; flex-wrap: wrap; gap: 4px; }
+  #cpBody .note { margin-left: 5px; }
+  #cpBody .cp-change { align-items: flex-start; }
+  /* 卡片头窄屏三行：标题 / 口径说明整行 / 排序左 + 刷新右。
+     隐藏 .grow：它在换行后会把后面的元素整体推右，留下大块空白。 */
+  .cp-hd .grow { display: none; }
+  .cp-hd #cpNote { order: 3; flex: 0 0 100%; }
+  .cp-hd .sel-note { order: 4; }
+  .cp-hd #btnCp { order: 5; margin-left: auto; }
+
   /* 已省（账单区块）：桌面两列 → 窄屏单列；明细表卡片化——
      模型名整行，金额与占比各占半行，请求/token 各 3 格。 */
   .sav-body { grid-template-columns: 1fr; }

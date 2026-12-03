@@ -1040,7 +1040,7 @@ http://127.0.0.1:7863/panel/
 | 视图 | 功能 |
 |---|---|
 | **账号池** | 统计条（账号总数 / 可用 / 冷却中 / 已禁用 / 已暂停选号 / 积分剩余·总额 / 粘性会话）+ **积分到期提醒卡**（按最近到期批次估算、FEFO 口径；点「检查」拉逐包明细）+ 账号表：健康色条与状态标签（可用 / 限流冷却 / 积分冷却 / 熔断 / 连败降权 / 已禁用）、积分量条、成功·失败计数、在途、最近一次用量（次数 / token / 延迟 / 速率）、最近成功时间；单号操作 签到 / 余额 / 任务 / 暂停选号 / 恢复选号 / 解冻 / 禁用 / 移除；批量「全部签到」「旅行巡检」「活跃上报」「全部保活」；下方**模型锁池**表列出被上游按模型限流的模型（整池不可用 / 没号可用 / 部分限流）、可选与总数、锁定账号数、最早解锁与全池解锁倒计时、限流原因，无锁定时显示「所有模型均可选」 |
-| **用量** | 指标卡（请求数 / 总 token / prompt / completion / 失败尝试 / 平均延迟，含占比与吐字速率）+ **Token 时序图**（渐变堆叠柱、均值参考线、峰值标注、悬停看单桶明细）+ **用量明细**（按账号 / 按模型 / 按域切换，可按合计 Token / 请求数 / 失败数 / 平均延迟排序，含 prompt·completion 占比条与「官方价」列）+ **积分扣除历史**（按账号 / 按模型，折算「积分 / 1M Token」）+ **已省**（一张账单：左边大字金额 + 覆盖率细条，右边按模型列出 请求 / token / 折算金额 / 占比条，金额降序、未定价排末尾；牌价快照与模型数压成 header 一行小字，点「展开全部」看全量） |
+| **用量** | 指标卡（请求数 / 总 token / prompt / completion / 失败尝试 / 平均延迟，含占比与吐字速率）+ **Token 时序图**（渐变堆叠柱、均值参考线、峰值标注、悬停看单桶明细）+ **用量明细**（按账号 / 按模型 / 按域切换，可按合计 Token / 请求数 / 失败数 / 平均延迟排序，含 prompt·completion 占比条与「官方价」列）+ **积分扣除历史**（按账号 / 按模型，折算「积分 / 1M Token」）+ **实际积分价格**（按模型/域从真实 `usage.credit` 反推输入 / 缓存 / 输出三档单价与有效价，附可切模型/指标的价格变化曲线、置信度、较上期与最近调价；纯观测，不参与计费/选号） + **已省**（一张账单：左边大字金额 + 覆盖率细条，右边按模型列出 请求 / token / 折算金额 / 占比条，金额降序、未定价排末尾；牌价快照与模型数压成 header 一行小字，点「展开全部」看全量） |
 | **积分构成** | **剩余积分走势**（全池合计 + cn/global 分域折线，余额后台刷新/签到结束时采样；企业版不限量账号不计入合计）+ **积分到期分布**（按批次到期日聚合，颜色区分账号）+ **账号对比**（按来源归并的面额 / 余额 / 包数卡片与混合构成条）+ 逐包明细（按到期日排序，默认展开最近到期的 `panel.package_detail_limit` 个，其余与已用完的包折叠） |
 | **通道健康** | 上游拦截与出站改写：**6 张 KPI**（请求 / 失败率 / 11-128 拦截 / 搬移重试 / 出站改写 / 限流·容量，每张带单位与口径）+ **状态条**（通道正常/降级中徽标 + 提示词模式 + 上次降级 + 已学习指纹「本进程/历史」 + 跨域回退）+ **覆盖条**（窗口 + 事件/用量/归档各自的数据起点 + 服务端分桶时区）+ **双度量趋势图**（拦截事件堆叠柱：通道拒绝 / 限流·容量 / 流中断·超时 / 其他；出站改写双折线：归一 / 清洗；可切绝对量/每千请求，覆盖带标出「数据起点」）+ **失败率折线**（窗口定域、断档分段、均值/峰值）+ **事件分类表**（注册表标签 / 次数 / 每千请求 / 最近一次 / 说明，可按表头排序）+ **分域对比**（只比较 cn/global，标注带域标记覆盖率，不把历史全算「未标注」）。支持关 / 30 秒 / 60 秒 / 5 分钟自动刷新。事件计数来自网关决策点（**含被救回的请求**），失败率来自用量账本（90 天），分域来自请求归档 |
 | **任务中心** | 成长任务队列：一键扫描全部账号未完成待办（默认口径 + 小程序口径）→ 按账号排队执行（账号内串行，账号间可选并发 1-3），进度实时更新；另含开学季券码查询（活动已结束，仅历史券）。详见 [任务中心](#-任务中心面板新视图) |
@@ -1786,6 +1786,24 @@ sudo chown -R 10001:10001 ./auths ./data ./config.json
 - 模型没有官方牌价时**不计金额**，只在列表末尾标「未定价」、并计入覆盖率缺口；只有失败请求、没有任何 token 的模型不进明细表，只在页脚记「另有 N 个模型无 token 记录」；有未定价 token 时覆盖率最多显示 99.99%（不会四舍五入成 100%）；按模型明细就在同一块里（金额降序，默认显示前 6 个，点「展开全部」看全量），不用切到「用量明细」标签页。牌价的来源 `seed`（内置）/ `seed+file`（读到你的文件）与快照日期在区块 header 右侧。
 - 时间窗与页面其它数字一致（切区间会变），卡片副行另给「累计」（全部历史，不受窗口影响）。
 
+### 「实际积分价格」是怎么算的？和倍率、已省有什么区别？
+
+- **倍率**：上游下发的 `credits` 标签，只代表它自己的计费系数，不等于真实单价；峰谷、促销、缓存命中率都会让实际积分/Token 偏离倍率。
+- **已省**：厂商官方**人民币**牌价折算，回答「同样这些 token 走官方 API 要花多少钱」，不是 WorkBuddy 积分。
+- **实际积分价格**：从每次请求的 `usage.credit` 和 token 结构反推，币种是 **WorkBuddy 积分 / 百万 token**，回答「这个模型在 WorkBuddy 里实际每百万 token 扣多少积分」。
+
+口径：
+
+```
+credit ≈ 未命中输入 × 输入价 + 命中输入 × 缓存价 + 输出 × 输出价
+有效价 = Σcredit / Σtoken
+```
+
+- 三档用非负最小二乘拟合；样本不足时退化为「prompt+输出」两档，再不够就只给有效价，缺失档位显示 `—`，不编数字；价格样本少于 20 条时只展示有效价，避免低样本把最低收费摊成假单价。
+- 基础价按小时拟合后取高峰簇，剔除 DeepSeek 这类峰谷/时段折扣；有效价按你实际的 token 混合算，包含峰谷与促销。
+- 「较上期」对比前一个等长窗口；「最近调价」对日基础价做 5% 阈值 + 连续两点的变点检测，30 天回看。
+- 数据落 `data/credit-prices.json`（90 天小时桶 + 3 年日桶，可删）；首次启动会从最近 7 天请求归档回填。详见 [docs/credit-prices.md](docs/credit-prices.md)。
+
 ### 想给某个模型补牌价，但不知道官方价格？
 
 去该模型厂商官网的「API 定价」页抄三列：输入（缓存未命中）、输出、缓存命中（没有就留空）。按上一条的格式写进 `data/prices.json` → 刷新面板即生效。**不要填估值**：填错比留空更糟，留空至少会在覆盖率里显形。需要临时按你自己谈的价格算，也可以直接覆盖（覆盖优先于内置种子）。
@@ -1824,6 +1842,10 @@ sudo chown -R 10001:10001 ./auths ./data ./config.json
 | 请求归档的 `realm` / `err_kind` / `fallback` / `degraded` / `sys_as_user` | `internal/reqlog/reqlog.go` `Event`；写入 `internal/server/logging.go` `requestTrace.event` |
 | 归档窗口聚合（小时/日桶、错误分类、分域） | `internal/reqlog/reqlog.go` `Recorder.Aggregate` |
 | 剩余积分走势采样（1 分钟去抖、30 分钟落盘节流、上限 1.2 万点、落盘 `credit-trend.json`） | `internal/creditline/creditline.go`（`Snapshot` / `Ledger.Add` / `Ledger.Flush`）；触发 `internal/scheduler/scheduler.go`（`SetCreditTrendHook`） |
+| 实际积分单价从逐请求 `usage.credit` 反推三档，不按倍率折算 | `internal/creditprice/fit.go`（`fitNormal` / `fit3` / `fit2` / `pickBase`）；`internal/creditprice/query.go`（`Snapshot`） |
+| 实测价账本落 `credit-prices.json`，90 天小时桶 + 3 年日桶、30 秒防抖 | `internal/creditprice/creditprice.go`（`hourlyKeep` / `dailyKeep` / `flushInterval` / `Rollup`） |
+| 首次启动从请求归档回填最近 N 天实测价 | `internal/reqlog/reqlog.go` `ScanArchive`；`cmd/server/main.go` 账本为空时回填 |
+| 实际积分价格纯展示，不参与选号/计费/credit-floor | `internal/creditprice` 包注释；`internal/server/handler.go` `recordAttempt` 仅调用 `Observe`；`internal/pool` 无改动 |
 | 面板「通道健康」/「积分走势」接口 | `internal/panel/degrade.go` `channelHealth`、`internal/panel/credittrend.go` `creditTrend`；路由 `internal/panel/panel.go` `routes` |
 | 反代通道事件计数（11-128 / 搬移 / 改写 / 限流 / 流中断…，与请求终态无关） | `internal/channelstat`（`kind.go` 注册表 + `Inc` / `Series` / `Rollup`）；埋点 `internal/server/handler.go`（`noteEvent` / `noteKind`）、`internal/server/channel.go`（`channelAdapt`）、`internal/upstream/payload.go`（`PrepareBodyOptStats`）、`internal/upstream/global_models.go`、`internal/server/logging.go`（缓存未命中） |
 | 降级「上次触发」与「累计学习次数」跨重启保留 | `internal/channelstat`（`MarkDegrade` / `AddLearned`）；接线 `internal/server/handler.go`（`rememberSystem`） |

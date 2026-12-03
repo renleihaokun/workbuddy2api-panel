@@ -27,6 +27,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/creditline"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/creditprice"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/httpauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
@@ -65,6 +66,9 @@ type Config struct {
 
 	// Usage 逐请求用量记录器（nil = 用量接口返回 501）。
 	Usage *usage.Recorder
+	// CreditPrice 实测积分单价账本（nil = credit_prices 接口返回 501）。
+	// 只读展示：写入由 server 的 recordAttempt 完成，不参与选号/计费/credit-floor。
+	CreditPrice *creditprice.Ledger
 	// Pricing 官方牌价表（面板「已省」折算数据源，nil = 折算未启用，接口照常 200）。
 	// 只做展示：改价只影响面板数字，不参与选号/积分/credit-floor 任何决策。
 	Pricing *pricing.Store
@@ -399,6 +403,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/packages/refresh", p.withAuth(p.packagesRefresh))
 	p.mux.HandleFunc("GET /panel/api/usage", p.withAuth(p.usage))
 	p.mux.HandleFunc("POST /panel/api/usage/save", p.withAuth(p.usageSave))
+	p.mux.HandleFunc("GET /panel/api/credit_prices", p.withAuth(p.creditPrices))
 	p.mux.HandleFunc("GET /panel/api/model_probes", p.withAuth(p.modelProbes))
 	p.mux.HandleFunc("GET /panel/api/config", p.withAuth(p.getConfig))
 	p.mux.HandleFunc("POST /panel/api/config", p.withAuth(p.saveConfig))
@@ -1506,17 +1511,14 @@ func (p *Panel) nicknamesMeta() map[string]any {
 // helpers
 // ---------------------------------------------------------------------------
 
-// usage 返回逐请求用量聚合。统计窗口三选一：
+// parseUsageWindow 把 from/to/hours 解析成统一窗口。用量与实测积分价格共用，
+// 避免两个接口对「今天 / 近 3 天 / 全部历史」的口径漂移。窗口三选一：
 //   - from/to（unix 秒）：显式区间，用于「今天」与「自定义」——区间由浏览器按
 //     本地时区算好再发，服务端时区与浏览器不一致时「今天」才不会被算错；
-//   - hours：滚动窗口（默认 72，上限 1440=60 天），卡片汇总/按域/按账号/按模型/
-//     时序**全部**按该窗口统计；显式 hours=0 表示全部历史（含 90 天前折叠出的日桶）；
+//   - hours：滚动窗口（默认 72，上限 1440=60 天）；显式 hours=0 表示全部历史
+//     （含 90 天前折叠出的日桶）；
 //   - 都不给：等同于 hours=72（保持旧调用方行为）。
-func (p *Panel) usage(w http.ResponseWriter, r *http.Request) {
-	if p.cfg.Usage == nil {
-		writeErr(w, http.StatusNotImplemented, "usage recorder not available")
-		return
-	}
+func parseUsageWindow(r *http.Request) usage.Window {
 	q := r.URL.Query()
 	win := usage.Window{}
 	win.From = parseTimeParam(q.Get("from"))
@@ -1532,6 +1534,16 @@ func (p *Panel) usage(w http.ResponseWriter, r *http.Request) {
 			win.Hours = 1440
 		}
 	}
+	return win
+}
+
+// usage 返回逐请求用量聚合；统计窗口见 parseUsageWindow。
+func (p *Panel) usage(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.Usage == nil {
+		writeErr(w, http.StatusNotImplemented, "usage recorder not available")
+		return
+	}
+	win := parseUsageWindow(r)
 	// 昵称仅用于展示，取自池快照（不含任何凭证）。
 	nicks := p.nicknames()
 	var currentRate func(realm, model string) string
