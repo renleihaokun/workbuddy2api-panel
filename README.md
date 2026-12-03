@@ -1040,11 +1040,11 @@ http://127.0.0.1:7863/panel/
 | 视图 | 功能 |
 |---|---|
 | **账号池** | 统计条（账号总数 / 可用 / 冷却中 / 已禁用 / 已暂停选号 / 积分剩余·总额 / 粘性会话）+ **积分到期提醒卡**（按最近到期批次估算、FEFO 口径；点「检查」拉逐包明细）+ 账号表：健康色条与状态标签（可用 / 限流冷却 / 积分冷却 / 熔断 / 连败降权 / 已禁用）、积分量条、成功·失败计数、在途、最近一次用量（次数 / token / 延迟 / 速率）、最近成功时间；单号操作 签到 / 余额 / 任务 / 暂停选号 / 恢复选号 / 解冻 / 禁用 / 移除；批量「全部签到」「旅行巡检」「活跃上报」「全部保活」；下方**模型锁池**表列出被上游按模型限流的模型（整池不可用 / 没号可用 / 部分限流）、可选与总数、锁定账号数、最早解锁与全池解锁倒计时、限流原因，无锁定时显示「所有模型均可选」 |
-| **用量** | 指标卡（请求数 / 总 token / prompt / completion / 失败尝试 / 平均延迟，含占比与吐字速率）+ **Token 时序图**（渐变堆叠柱、均值参考线、峰值标注、悬停看单桶明细）+ **用量明细**（按账号 / 按模型 / 按域切换，可按合计 Token / 请求数 / 失败数 / 平均延迟排序，含 prompt·completion 占比条与「官方价」列）+ **积分扣除历史**（按账号 / 按模型，折算「积分 / 1M Token」）+ **实际积分价格**（按模型/域从真实 `usage.credit` 反推输入 / 缓存 / 输出三档单价与有效价，附可切模型/指标的价格变化曲线、置信度、较上期与最近调价；纯观测，不参与计费/选号） + **已省**（一张账单：左边大字金额 + 覆盖率细条，右边按模型列出 请求 / token / 折算金额 / 占比条，金额降序、未定价排末尾；牌价快照与模型数压成 header 一行小字，点「展开全部」看全量） |
+| **用量** | 指标卡（请求数 / 总 token / prompt / completion / 失败尝试 / 平均延迟，含占比与吐字速率）+ **Token 时序图**（渐变堆叠柱、均值参考线、峰值标注、悬停看单桶明细）+ **用量明细**（按账号 / 按模型 / 按域切换，可按合计 Token / 请求数 / 失败数 / 平均延迟排序，含 prompt·completion 占比条与「官方价」列）+ **积分扣除历史**（按账号 / 按模型，折算「积分 / 1M Token」）+ **已省**（一张账单：左边大字金额 + 覆盖率细条，右边按模型列出 请求 / token / 折算金额 / 占比条，金额降序、未定价排末尾；牌价快照与模型数压成 header 一行小字，点「展开全部」看全量）。积分单价 / 峰谷 / 走势已移到「模型与价格」页，这里只留一行跳转提示 |
 | **积分构成** | **剩余积分走势**（全池合计 + cn/global 分域折线，余额后台刷新/签到结束时采样；企业版不限量账号不计入合计）+ **积分到期分布**（按批次到期日聚合，颜色区分账号）+ **账号对比**（按来源归并的面额 / 余额 / 包数卡片与混合构成条）+ 逐包明细（按到期日排序，默认展开最近到期的 `panel.package_detail_limit` 个，其余与已用完的包折叠） |
 | **通道健康** | 上游拦截与出站改写：**6 张 KPI**（请求 / 失败率 / 11-128 拦截 / 搬移重试 / 出站改写 / 限流·容量，每张带单位与口径）+ **状态条**（通道正常/降级中徽标 + 提示词模式 + 上次降级 + 已学习指纹「本进程/历史」 + 跨域回退）+ **覆盖条**（窗口 + 事件/用量/归档各自的数据起点 + 服务端分桶时区）+ **双度量趋势图**（拦截事件堆叠柱：通道拒绝 / 限流·容量 / 流中断·超时 / 其他；出站改写双折线：归一 / 清洗；可切绝对量/每千请求，覆盖带标出「数据起点」）+ **失败率折线**（窗口定域、断档分段、均值/峰值）+ **事件分类表**（注册表标签 / 次数 / 每千请求 / 最近一次 / 说明，可按表头排序）+ **分域对比**（只比较 cn/global，标注带域标记覆盖率，不把历史全算「未标注」）。支持关 / 30 秒 / 60 秒 / 5 分钟自动刷新。事件计数来自网关决策点（**含被救回的请求**），失败率来自用量账本（90 天），分域来自请求归档 |
 | **任务中心** | 成长任务队列：一键扫描全部账号未完成待办（默认口径 + 小程序口径）→ 按账号排队执行（账号内串行，账号间可选并发 1-3），进度实时更新；另含开学季券码查询（活动已结束，仅历史券）。详见 [任务中心](#-任务中心面板新视图) |
-| **模型与档位** | 读取共享缓存快照（零切页探测，点「重新获取」显式刷新）：每模型的积分倍率（含限时免费 / 夜间折扣等**生效价**与划线牌价）、默认思考档、支持的档位（含「off（可关）」）、上下文长度与最大输出；存在探测数据时最大输出列显示**实测上限与钳制告警**（见「探测模型真实输出上限」）。支持**按条件查询**：关键词（ID / 名称 / 描述 / 厂商 / 标签，空格分词 AND）、域（CN / Global）、能力（工具 / 视觉 / 思考 / 默认）、思考档位、价格（折扣 / 限时免费 / 打折），以及按倍率 / 上下文 / 最大输出 / ID 排序 |
+| **模型与价格** | **主从页**：左列模型列表（sticky、可独立滚动；每行给倍率、谷/峰价或输出价、有效价、区间扣费），右列详情。目录来自共享缓存（零切页探测，点「重新获取」显式刷新），价格来自逐请求 `usage.credit` 反推，两边按「域 + 模型」合并，账本里有、目录里已下架的模型补一行「目录外」。详情固定顺序：**模型卡**（生效倍率 + 划线牌价 + 促销标签；上下文 / 最大输出（有探测数据时叠实测上限与钳制告警）/ 默认档 / 支持档位 / 能力 / 模型 ID）→ **现在**（当前星期+小时的峰/谷档、三档价、比峰时低多少、下次切换）→ **峰时 vs 谷时**（输入/缓存/输出的谷价、峰价、峰谷比 + 同一份 token 结构的谷/实际/峰折算 + token 占比）→ **7×24 热力图**（星期 × 小时，颜色=峰/谷/免费/无样本，点格子看该小时样本）→ **价格走势**（单指标折线，峰段底纹、峰/谷参考线、调价虚线、断档断开）→ **口径与样本**（样本 / 覆盖率 / 命中率 / 拟合模式 / R² / 价格与峰谷窗口 / 首末观测）。支持按关键词（ID / 名称 / 描述 / 厂商 / 标签，空格分词 AND）、域、能力、思考档位、价格（有峰谷 / 有价格 / 免费 / 折扣 / 未定价）筛选，按倍率 / 区间扣费 / 输出价 / 有效价 / 上下文 / 最大输出 / ID 排序；窄屏（≤1180）切成列表 ⇄ 详情，详情顶部通栏返回条 |
 | **配置** | 在线编辑 config.json：服务（监听地址 / API 密钥 / 单账号明细条数）、定时任务（签到 / 保活 / 旅行 / 活跃 / 成长 / 补领清扫 时点与开关 + 余额刷新间隔；夜猫子时点与开关仅 `config.json`）、账号池与流量治理、上游与高级（超时 / 出站 UA / 提示词模式 / 指纹脱敏 / system→user 兜底 / 粘性路由）、日志（调用来源记录开关） |
 | **运行日志** | **请求记录表**（时间 / 结果 / 模型 / 账号 / **来源 IP** / **User-Agent** / 耗时 / Token / 积分 / 请求 ID），支持按 IP·UA·模型·账号·请求 ID 与结果筛选、读取条数、时间范围；下方 **运行日志** 按「任务 / 对话 / 系统」分频道，可开关自动滚动；新增 **积分历史**（每次真实查到余额与上次比对，变动即留痕） |
 
@@ -1316,7 +1316,7 @@ python3 scripts/tps-report.py --dir data/request-logs \
 
 | 分组 | 端点 |
 |---|---|
-| 只读 | `GET overview` · `GET usage`（`hours` 或 `from`/`to`；响应含 `saved_yuan` / `priced_tokens` / `unpriced_tokens` 与 `pricing{enabled,source,updated,coverage_pct,lifetime_saved_yuan,...}`）· `GET packages`（只读缓存）· `GET models`（只读缓存）· `GET model_probes` · `GET logs` · `GET request_metrics` · `GET request_logs`（`limit` / `outcome` / `account` / `model` / `upstream_model` / `model_mismatch=1` / `client_ip` / `user_agent` / `from` / `to`；条目含 `upstream_model` / `upstream_provider`）· `GET credit_history`（`limit` / `uid`）· `GET credit_trend`（`from` / `to`；走势采样点 + 实时 `current`）· `GET channel_health`（`from` / `to`；`requests` 失败率序列 + `events` 事件序列（每点带 `groups`）+ `groups` 堆叠组元数据 + `kinds` 事件表（`label/group/unit/hint/per_1k/last_at`）+ `state`（未接线为 `null`）+ `sources` 各源 `from/to/since` + `tz` + `realms` 分域 + `realm_labeled/realm_total` + `upstreams` / `upstream_totals` 上游模型分布 + `model_mismatches` / `model_mismatch_totals` 请求→实际不一致）· `GET config` · `GET tasks/scan`（只读缓存）· `GET tasks/queue` · `GET school/vouchers`（只读缓存） |
+| 只读 | `GET overview` · `GET usage`（`hours` 或 `from`/`to`；响应含 `saved_yuan` / `priced_tokens` / `unpriced_tokens` 与 `pricing{enabled,source,updated,coverage_pct,lifetime_saved_yuan,...}`） · `GET credit_prices`（同 `hours` / `from`/`to`；`series=none|auto|hour|day`、`model=cn:xxx`、`profile=1`；响应含逐模型三档价 / 峰谷 / 混合价 / 现在 / 7×24 时段表与 `tz` / `tz_offset` / `now_hour` / `now_dow`）· `GET packages`（只读缓存）· `GET models`（只读缓存）· `GET model_probes` · `GET logs` · `GET request_metrics` · `GET request_logs`（`limit` / `outcome` / `account` / `model` / `upstream_model` / `model_mismatch=1` / `client_ip` / `user_agent` / `from` / `to`；条目含 `upstream_model` / `upstream_provider`）· `GET credit_history`（`limit` / `uid`）· `GET credit_trend`（`from` / `to`；走势采样点 + 实时 `current`）· `GET channel_health`（`from` / `to`；`requests` 失败率序列 + `events` 事件序列（每点带 `groups`）+ `groups` 堆叠组元数据 + `kinds` 事件表（`label/group/unit/hint/per_1k/last_at`）+ `state`（未接线为 `null`）+ `sources` 各源 `from/to/since` + `tz` + `realms` 分域 + `realm_labeled/realm_total` + `upstreams` / `upstream_totals` 上游模型分布 + `model_mismatches` / `model_mismatch_totals` 请求→实际不一致）· `GET config` · `GET tasks/scan`（只读缓存）· `GET tasks/queue` · `GET school/vouchers`（只读缓存） |
 | 账号运维 | `POST accounts/{uid}/checkin` · `balance` · `revive` · `disable` · `pause` · `resume` · `refresh`（手动刷一次 token，回包带 `needs_relogin` / `access_usable`）· `relogin/start`（给该 uid 发一张扫码码；扫回来必须同 uid、就地改写、成功后自动解禁）· `remove`（凭证看起来仍有效时需 `?force=1`）；`POST checkin_all` · `travel_all` · `activity_all` · `keepalive_all` · `balance_all`（异步单飞）· `nicknames/sync`（低频手动同步昵称）· `packages/refresh`（异步扫描积分包明细）· `models/refresh`（防抖重探目录） |
 | 补偿 | `GET compensation`（只读内存补偿缓存，零上游请求）；`POST compensation/scan`（显式触发异步单飞扫描）；`POST accounts/{uid}/compensation`（单号领）；`POST compensation_all`（全量串行隔峰领，返回 `summary{claimed,skipped,errored,credit}`——**先看 `errored` 再看 `claimed`**，否则会把「全部查询失败」说成「没有待领补偿」） |
 | 任务 | `GET accounts/{uid}/tasks`；`POST accounts/{uid}/tasks/accept` · `accept_all` · `claim` · `auto` · `auto_all`；`POST tasks/scan_all`（异步单飞扫描）· `tasks/run_queue` · `school/vouchers/refresh`（异步查询券码） |
@@ -1590,7 +1590,7 @@ CLI UA 34 / 0；global 桌面 28 / 0、IDE 13 / 1、CLI 28 / 0；企业端点在
 
 上游 `/v3/config` 里的 `max_output_tokens` 是**声称值**，普遍虚高：实测 16 个 CN 模型中 8 个被
 **静默钳制**（请求 `max_tokens` 更大也不报错，输出到真实上限即截断），最狠的声称 1M 实际 32K。
-「模型与档位」视图因此支持在最大输出列叠加**实测标注**：
+「模型与价格」视图因此支持在最大输出列叠加**实测标注**：
 
 - 🔴 `32K ⚠ 钳制 12×` —— 实测被截断于 32K，声称值的 1/12（`finish=length` 判据，可信）
 - 🟢 `48K ✓ / 64K ↑` —— 实测与声称一致 / 实际比声称更大
@@ -1615,9 +1615,9 @@ python3 scripts/probe_max_tokens.py   --base http://127.0.0.1:7863/v1 --key sk-x
 模型不受影响。探测判据（两种停止的区分 / 提示词量级匹配 / 并行与时间预算）的设计细节
 见脚本头部注释。
 
-### 模型与档位数据维护
+### 模型与价格数据维护
 
-`/v1/models` 与面板「模型与档位」的兜底数据来自三处，**远端永远优先**：
+`/v1/models` 与面板「模型与价格」的兜底数据来自三处，**远端永远优先**：
 
 | 数据 | 文件 | 来源与口径 |
 |---|---|---|
@@ -1786,7 +1786,7 @@ sudo chown -R 10001:10001 ./auths ./data ./config.json
 - 模型没有官方牌价时**不计金额**，只在列表末尾标「未定价」、并计入覆盖率缺口；只有失败请求、没有任何 token 的模型不进明细表，只在页脚记「另有 N 个模型无 token 记录」；有未定价 token 时覆盖率最多显示 99.99%（不会四舍五入成 100%）；按模型明细就在同一块里（金额降序，默认显示前 6 个，点「展开全部」看全量），不用切到「用量明细」标签页。牌价的来源 `seed`（内置）/ `seed+file`（读到你的文件）与快照日期在区块 header 右侧。
 - 时间窗与页面其它数字一致（切区间会变），卡片副行另给「累计」（全部历史，不受窗口影响）。
 
-### 「实际积分价格」是怎么算的？和倍率、已省有什么区别？
+### 「实际积分价格」和峰谷是怎么算的？和倍率、已省有什么区别？
 
 - **倍率**：上游下发的 `credits` 标签，只代表它自己的计费系数，不等于真实单价；峰谷、促销、缓存命中率都会让实际积分/Token 偏离倍率。
 - **已省**：厂商官方**人民币**牌价折算，回答「同样这些 token 走官方 API 要花多少钱」，不是 WorkBuddy 积分。
@@ -1799,8 +1799,10 @@ credit ≈ 未命中输入 × 输入价 + 命中输入 × 缓存价 + 输出 × 
 有效价 = Σcredit / Σtoken
 ```
 
-- 三档用非负最小二乘拟合；样本不足时退化为「prompt+输出」两档，再不够就只给有效价，缺失档位显示 `—`，不编数字；价格样本少于 20 条时只展示有效价，避免低样本把最低收费摊成假单价。
-- 基础价按小时拟合后取高峰簇，剔除 DeepSeek 这类峰谷/时段折扣；按有效价排序，避免 3p/2p 模式不同被误判成峰谷；分档中位数逐档独立计算，少数派模式仍能提供它独有的缓存档；同一窗口免费+付费混合时免费小时不参与高峰簇。有效价按你实际的 token 混合算，包含峰谷与促销（分母是 prompt+completion）。
+- 三档用非负最小二乘拟合；样本不足时退化为「prompt+输出」两档，再不够就只给有效价，缺失档位显示 `—`，不编数字；价格样本少于 20 条时只展示有效价。
+- **峰谷/时段价**：取最近 14 天内每个小时桶单独拟合，按输出价的对数做 2-means 聚成两档；要求倍数 ≥1.15、两簇之间有断层（`min(峰)/max(谷) ≥ 1.08`）、每簇 ≥2 个拟合且各占 ≥10%，跨度 ≥36h 时还要求两档在时间上交错出现（否则是一次性调价，不是峰谷）。过门槛才给「峰时价 / 谷时价」，否则只显示单一价格。
+- **7×24 时段表**：按「星期 × 小时」而不是「一天 24 小时」聚合——DeepSeek 的谷价覆盖整个周末，只按小时平均会让周六上午也显示峰时。表里每个格子标峰/谷/免费/无样本；「现在」取真实的星期+小时，缺样本时按同星期最近小时或同小时最近星期兜底并在界面标注。
+- 列表里的「输出价」在识别到峰谷时等于**峰价**，谷价单独展示；有效价按你实际的 token 混合算（含峰谷与促销，分母是 prompt+completion），所以它通常介于峰谷之间。
 - 「较上期」优先对比前一个等长窗口的有效价（上一次窗口可能只有谷时样本，直接比输出价会把峰谷差误读成涨价），两窗在 `from` 处半开；悬停可看分档；「最近调价」对日基础价做 5% 阈值 + 连续两点的变点检测，30 天回看。
 - 缓存命中率只用缓存维度已上报的样本，和用量卡片同口径；没上报的样本仍按全未命中参与价格拟合，但不进命中率分母。
 - 数据落 `data/credit-prices.json`（90 天小时桶 + 3 年日桶，可删）；首次启动会从 `logging.request_retention_days`（默认 7 天）请求归档回填，最新文件优先。详见 [docs/credit-prices.md](docs/credit-prices.md)。
@@ -1844,6 +1846,7 @@ credit ≈ 未命中输入 × 输入价 + 命中输入 × 缓存价 + 输出 × 
 | 归档窗口聚合（小时/日桶、错误分类、分域） | `internal/reqlog/reqlog.go` `Recorder.Aggregate` |
 | 剩余积分走势采样（1 分钟去抖、30 分钟落盘节流、上限 1.2 万点、落盘 `credit-trend.json`） | `internal/creditline/creditline.go`（`Snapshot` / `Ledger.Add` / `Ledger.Flush`）；触发 `internal/scheduler/scheduler.go`（`SetCreditTrendHook`） |
 | 实际积分单价从逐请求 `usage.credit` 反推三档，不按倍率折算 | `internal/creditprice/fit.go`（`fitNormal` / `fit3` / `fit2` / `pickBase`）；`internal/creditprice/query.go`（`Snapshot`） |
+| 峰谷识别（对数 2-means + 四道门槛）与 7×24 时段表 | `internal/creditprice/levels.go`（`detectLevels` / `levelAnalysis`）；`internal/creditprice/profile.go`（`buildProfile` / `nowOf`）；`internal/creditprice/query.go`（`buildModel`） |
 | 实测价账本落 `credit-prices.json`，90 天小时桶 + 3 年日桶、30 秒防抖 | `internal/creditprice/creditprice.go`（`hourlyKeep` / `dailyKeep` / `flushInterval` / `Rollup`） |
 | 首次启动从请求归档回填最近 N 天实测价 | `internal/reqlog/reqlog.go` `ScanArchive`；`cmd/server/main.go` 账本为空时回填 |
 | 实际积分价格纯展示，不参与选号/计费/credit-floor | `internal/creditprice` 包注释；`internal/server/handler.go` `recordAttempt` 仅调用 `Observe`；`internal/pool` 无改动 |

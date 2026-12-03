@@ -1,0 +1,399 @@
+package panel
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+// TestModelPriceFrontendWiring 模型价格页的静态契约：
+// 主从容器、热力图/峰谷/现在条的关键 id 与函数必须在；旧的「实际积分价格」
+// 卡片与 cp* 代码必须彻底消失（价格只有这一个入口）。
+func TestModelPriceFrontendWiring(t *testing.T) {
+	html, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := string(html)
+	for _, must := range []string{
+		`id="view-models"`, `id="mdSum"`, `id="mdList"`, `id="mdDetail"`,
+		`id="mdDetailBody"`, `id="mdBack"`, `id="mdRange"`, `id="mdRealmTabs"`,
+		`模型与价格`, `.mdv-split`, `.mdv-heat-cell`, `polyline.mdline`,
+	} {
+		if !strings.Contains(h, must) {
+			t.Fatalf("index.html 缺 %q（模型与价格页）", must)
+		}
+	}
+	for _, gone := range []string{`id="cpBody"`, `id="cpChart"`, `class="cp-tbl"`, `实际积分价格`} {
+		if strings.Contains(h, gone) {
+			t.Fatalf("index.html 仍残留旧价格卡片 %q（应已移到模型与价格页）", gone)
+		}
+	}
+	js, err := os.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := string(js)
+	for _, must := range []string{
+		"function mdApply(", "function mdRenderList(", "function mdRenderDetail(",
+		"function mdHeatHtml(", "function mdRenderChart(", "function mdLoadSeries(",
+		"function mdNowHtml(", "function mdPriceTableHtml(", "credit_prices?",
+	} {
+		if !strings.Contains(j, must) {
+			t.Fatalf("app.js 缺 %q", must)
+		}
+	}
+	for _, gone := range []string{"function renderCreditPrice(", "function renderCpChart(", "function cpRateNote("} {
+		if strings.Contains(j, gone) {
+			t.Fatalf("app.js 仍残留旧价格实现 %q", gone)
+		}
+	}
+}
+
+// TestCSSModelPriceLayout 主从页的布局契约：桌面两栏 + 左列 sticky；
+// 窄屏（≤1180）切成列表⇄详情，且手机样式表里真的有这条断点。
+func TestCSSModelPriceLayout(t *testing.T) {
+	html := panelReadIndex(t)
+	split := panelCSSRule(t, html, ".mdv-split")
+	if !strings.Contains(split, "grid-template-columns") {
+		t.Fatalf(".mdv-split 不是两栏网格：%s", split)
+	}
+	listBox := panelCSSRule(t, html, ".mdv-list-box")
+	if !strings.Contains(listBox, "position: sticky") || !strings.Contains(listBox, "--tbl-max-h") && !strings.Contains(listBox, "max-height") {
+		t.Fatalf(".mdv-list-box 必须是 sticky + 有高度上限：%s", listBox)
+	}
+	mobile, err := os.ReadFile("mobile.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := string(mobile)
+	for _, must := range []string{
+		"@media (max-width: 1180px)",
+		".mdv.mdv-open .mdv-list-box { display: none; }",
+		".mdv.mdv-open .mdv-detail { display: block; }",
+		".mdv-heat-cell",
+	} {
+		if !strings.Contains(m, must) {
+			t.Fatalf("mobile.css 缺 %q（窄屏列表⇄详情切换）", must)
+		}
+	}
+}
+
+const modelPriceNodeScript = `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+
+function mkEl(id) {
+  const set = new Set();
+  return {
+    id: id, innerHTML: '', textContent: '', title: '', value: '', className: '', hidden: false,
+    dataset: {}, children: [], clientWidth: 0,
+    classList: {
+      add(c) { set.add(c); }, remove(c) { set.delete(c); },
+      toggle(c, on) { if (on === undefined) on = !set.has(c); if (on) set.add(c); else set.delete(c); return on; },
+      contains(c) { return set.has(c); }
+    },
+    querySelector() { return null; }, querySelectorAll() { return []; },
+    addEventListener() {}, removeEventListener() {}, focus() {}, remove() {},
+    setAttribute() {}, removeAttribute() {}, getAttribute() { return null; },
+    appendChild() {}, contains() { return false; }
+  };
+}
+const els = {};
+const documentStub = {
+  getElementById(id) { return els[id] || (els[id] = mkEl(id)); },
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+  createElement() { return mkEl('created'); },
+  addEventListener() {}, removeEventListener() {}, cookie: '',
+  documentElement: mkEl('html'),
+  body: mkEl('body'),
+  head: mkEl('head')
+};
+
+function jsonRes(d) {
+  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(d) });
+}
+function pending() { return new Promise(() => {}); }
+
+const peak = { input: 68.57, cache: 1.371, output: 274.103, effective: 3.621, samples: 7282, share: 0.343, mode: '3p', confidence: 'high' };
+const off = { input: 34.007, cache: 0.681, output: 136.097, effective: 1.744, samples: 14050, share: 0.657, mode: '3p', confidence: 'high' };
+const mainRow = {
+  model: 'deepseek-v4.1-flash', realm: 'cn', rate: '0.11', samples: 22035, requests: 22080,
+  coverage_pct: 99.8, cache_samples: 21900, cache_hit_rate: 97.1, mode: '3p', confidence: 'high', r2: 0.997,
+  input: 68.57, cache: 1.371, output: 274.4, effective: 2.403, price_samples: 22035,
+  price_from: '2026-11-30T20:00:00+08:00', price_to: '2026-12-03T20:00:00+08:00',
+  first_seen: '2026-11-26T17:00:00+08:00', last_seen: '2026-12-03T19:59:00+08:00',
+  credits: 12108.41, tokens: 5038906757,
+  levels: { detected: true, metric: 'output', ratio: 2.01, peak: 274.103, off: 136.097, fits: 96,
+    from: '2026-11-19T20:00:00+08:00', to: '2026-12-03T20:00:00+08:00' },
+  peak: peak, off_peak: off, mix: { peak: 3.58, off: 1.777 },
+  now: { tier: 'off', dow: 3, hour: 19, input: 34.007, cache: 0.681, output: 136.097, effective: 1.744 },
+  change: { effective: -2 },
+  last_change: { at: '2026-11-30T00:00:00+08:00', pct: -50, metric: 'output' }
+};
+
+// 7×24 时段表：工作日 9–12、14–18 峰，其余与周末谷。
+function mkProfile() {
+  const cells = [];
+  for (let d = 0; d < 7; d++) {
+    for (let h = 0; h < 24; h++) {
+      const isPeak = d <= 4 && ((h >= 9 && h <= 11) || (h >= 14 && h <= 17));
+      cells.push({
+        dow: d, hour: h, n: 100 + d * 10 + h,
+        input: isPeak ? 68.57 : 34.007, cache: isPeak ? 1.371 : 0.681,
+        output: isPeak ? 274.103 : 136.097, effective: isPeak ? 3.62 : 1.74,
+        tier: isPeak ? 'peak' : 'off'
+      });
+    }
+  }
+  return cells;
+}
+const profile = mkProfile();
+const detailRow = Object.assign({}, mainRow, { profile: profile });
+
+const series = [];
+const t0 = Date.parse('2026-11-27T00:00:00+08:00');
+for (let i = 0; i < 168; i++) {
+  const d = new Date(t0 + i * 3600000);
+  const raw = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + 'T' + String(d.getHours()).padStart(2, '0');
+  const isPeak = i % 24 >= 9 && i % 24 <= 11 || i % 24 >= 14 && i % 24 <= 17;
+  series.push({ t: raw, ts: t0 + i * 3600000, scope: 'hour', model: 'deepseek-v4.1-flash', realm: 'cn',
+    output: isPeak ? 274.1 : 136.1, input: isPeak ? 68.6 : 34.0, cache: isPeak ? 1.37 : 0.68,
+    effective: isPeak ? 3.6 : 1.7, samples: 100, tier: isPeak ? 'peak' : 'off', mode: '3p' });
+}
+
+const priceList = {
+  currency: 'credits', unit: 'per_1m_tokens', generated: '2026-12-03T19:24:00+08:00',
+  tz: 'Asia/Shanghai', tz_offset: 28800, now_hour: 19, now_dow: 3,
+  window_from: '2026-11-26T20:00:00+08:00', window_to: '2026-12-03T20:00:00+08:00',
+  totals: { models: 4, priced: 3, split_models: 1, samples: 22087, requests: 22135, coverage_pct: 99.8, changes_7d: 1 },
+  models: [mainRow,
+    { model: 'glm-5.2', realm: 'cn', mode: 'none', confidence: 'none', samples: 0, requests: 3 },
+    { model: 'legacy-model', realm: 'cn', mode: '1p', confidence: 'low', samples: 12, requests: 12, effective: 12.3 },
+    { model: 'hy4free', realm: 'cn', mode: 'free', confidence: 'high', samples: 40, requests: 40, effective: 0, output: 0 }],
+  series: [], storage: { since: '2026-11-26T17', file_bytes: 53248 }
+};
+const catalog = {
+  ok: true, cached: true, fetched_at: '2026-12-03T19:00:00+08:00', hidden_count: 2,
+  models: [
+    { id: 'cn:deepseek-v4.1-flash', realm: 'cn', model: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash',
+      vendor: 'DeepSeek', description: '快速版', credits: '0.11', supported_efforts: ['high', 'xhigh'],
+      default_effort: 'high', supports_reasoning: true, supports_tool_call: true, supports_images: true,
+      context_length: 1000000, max_output_tokens: 128000, tags: ['工具'] },
+    { id: 'cn:glm-5.2', realm: 'cn', model: 'glm-5.2', name: 'GLM-5.2', vendor: 'Zhipu',
+      credits: '0.79', promo_factor: 0.5, promo_credits: '0.40', promo_label: '夜间折扣',
+      supported_efforts: ['high', 'xhigh'], default_effort: 'high', supports_reasoning: true,
+      context_length: 1000000, max_output_tokens: 131000 },
+    { id: 'cn:<img src=x>', realm: 'cn', model: '<img src=x>', name: '<img src=x onerror=alert(1)>',
+      supports_tool_call: true },
+    { id: 'cn:hy4free', realm: 'cn', model: 'hy4free', name: 'Hy4 Free', credits: '0' }
+  ]
+};
+
+const sandbox = {
+  console: console, JSON: JSON, Math: Math, Date: Date, Number: Number, String: String, Boolean: Boolean,
+  Object: Object, Array: Array, Promise: Promise, Map: Map, Set: Set, RegExp: RegExp, Error: Error,
+  TypeError: TypeError, isNaN: isNaN, parseInt: parseInt, parseFloat: parseFloat,
+  encodeURIComponent: encodeURIComponent, decodeURIComponent: decodeURIComponent,
+  URL: URL, URLSearchParams: URLSearchParams, Symbol: Symbol, Proxy: Proxy, Reflect: Reflect,
+  setTimeout: setTimeout, clearTimeout: clearTimeout, setInterval: function () { return 0; }, clearInterval: function () {},
+  addEventListener: function () {}, removeEventListener: function () {}, scrollTo: function () {},
+  localStorage: { getItem: function () { return null; }, setItem: function () {}, removeItem: function () {} },
+  matchMedia: function () { return { matches: false, addEventListener: function () {}, addListener: function () {} }; },
+  document: documentStub,
+  history: { pushState: function () {}, replaceState: function () {} },
+  location: { hash: '' },
+  navigator: { clipboard: { writeText: function () { return Promise.resolve(); } } },
+  MutationObserver: function () { this.observe = function () {}; this.disconnect = function () {}; this.takeRecords = function () { return []; }; },
+  fetch: function (url) {
+    const u = String(url);
+    if (u.indexOf('credit_prices?') >= 0 && u.indexOf('series=none') >= 0) return jsonRes(priceList);
+    if (u.indexOf('credit_prices?') >= 0 && u.indexOf('deepseek-v4.1-flash') >= 0) return jsonRes({ models: [detailRow], series: series });
+    if (u.indexOf('credit_prices?') >= 0) return jsonRes({ models: [], series: [] });
+    return pending();
+  }
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+sandbox.__catalog = catalog;
+sandbox.__price = priceList;
+vm.createContext(sandbox);
+vm.runInContext(src, sandbox, { filename: 'app.js' });
+
+const out = {};
+const key = 'cn\u0000deepseek-v4.1-flash';
+(async function () {
+  try {
+    vm.runInContext('mdApply(__catalog, "", {data: __price}, {}, {}, {})', sandbox);
+    out.list = els.mdList.innerHTML;
+    out.sum = els.mdSum.textContent;
+    out.count = els.mdCount.textContent;
+    out.foot = els.mdListFoot.textContent;
+    out.tz = sandbox.mdTzOffsetLabel();
+
+    vm.runInContext('mdSelectKey(' + JSON.stringify(key) + ', true)', sandbox);
+    out.openCls = els['view-models'].classList.contains('mdv-open');
+    out.detail0 = els.mdDetailBody.innerHTML;
+    await new Promise(function (r) { setTimeout(r, 60); });
+    out.detail = els.mdDetailBody.innerHTML;
+    out.chart = els.mdChart ? els.mdChart.innerHTML : '';
+    out.chartNote = els.mdChartNote ? els.mdChartNote.textContent : '';
+    out.seriesLoaded = vm.runInContext('!!(mdSeries && mdSeries.profile)', sandbox);
+    out.seriesProfile = vm.runInContext('(mdSeries && mdSeries.profile) ? mdSeries.profile.length : 0', sandbox);
+    out.heatInfo = sandbox.mdHeatInfoHtml(sandbox.mdSelectedModel(), 0, 9);
+    out.todayRanges = sandbox.mdTodayRanges(sandbox.mdSelectedModel());
+
+    // 切指标：缓存价，图表 aria-label 与数据点随之变化。
+    vm.runInContext('mdMetric = "cache"; mdRenderChart(mdSelectedModel());', sandbox);
+    out.chartCache = els.mdChart.innerHTML;
+    vm.runInContext('mdMetric = "output"; mdRenderChart(mdSelectedModel());', sandbox);
+
+    // 无样本模型
+    vm.runInContext('mdSelectKey("cn" + String.fromCharCode(0) + "glm-5.2", true)', sandbox);
+    out.detailNoSample = els.mdDetailBody.innerHTML;
+
+    // 目录外模型（账本里还有价格，目录已下架）
+    vm.runInContext('mdSelectKey("cn" + String.fromCharCode(0) + "legacy-model", true)', sandbox);
+    out.detailPxOnly = els.mdDetailBody.innerHTML;
+
+    // 免费模型
+    vm.runInContext('mdSelectKey("cn" + String.fromCharCode(0) + "hy4free", true)', sandbox);
+    out.detailFree = els.mdDetailBody.innerHTML;
+
+    // 价格接口失败：目录仍可用，摘要如实写失败
+    vm.runInContext('mdApply(__catalog, "", {error: "<b>boom</b>"}, {}, {}, {})', sandbox);
+    out.errSum = els.mdSum.textContent;
+    out.errList = els.mdList.innerHTML;
+
+    out.splitMatch = sandbox.mdMatch({ id: 'cn:deepseek-v4.1-flash', px: mainRow }, { promo: 'split' });
+    out.noneMatch = sandbox.mdMatch({ id: 'cn:glm-5.2' }, { promo: 'none' });
+    out.pricedMatch = sandbox.mdMatch({ id: 'cn:glm-5.2' }, { promo: 'priced' });
+    out.sortSpend = sandbox.mdSortList([{ model: 'a', px: { credits: 1 } }, { model: 'b', px: { credits: 9 } }, { model: 'c' }], { sort: 'spend' }).map(function (m) { return m.model; });
+    out.sortPrice = sandbox.mdSortList([{ model: 'a', px: { output: 300 } }, { model: 'b', px: { output: 100 } }, { model: 'c' }], { sort: 'priceout' }).map(function (m) { return m.model; });
+    out.ratio = sandbox.mdRatioText(2.01);
+    out.priceFmt = sandbox.fmtPrice(136.097);
+    out.escaped = els.mdList.innerHTML.indexOf('&lt;img') >= 0 && els.mdList.innerHTML.indexOf('<img src') < 0;
+    console.log(JSON.stringify(out));
+    process.exit(0);
+  } catch (e) {
+    console.log('HARNESS FAIL: ' + ((e && e.stack) || e));
+    process.exit(1);
+  }
+})();`
+
+func TestModelPriceFrontendNode(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; model price frontend test skipped")
+	}
+	f, err := os.CreateTemp(t.TempDir(), "model-price-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(modelPriceNodeScript); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("model price frontend node test failed: %v\n%s", err, out)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("node 输出不是 JSON: %v\n%s", err, out)
+	}
+	str := func(k string) string { s, _ := got[k].(string); return s }
+	for _, k := range []string{"list", "detail", "chart", "detailNoSample", "detailPxOnly", "detailFree", "errList", "chartCache"} {
+		v := str(k)
+		if strings.Contains(v, "NaN") || strings.Contains(v, "undefined") {
+			t.Fatalf("%s 出现 NaN/undefined：%s", k, v)
+		}
+	}
+	list := str("list")
+	for _, want := range []string{"deepseek-v4.1-flash", "glm-5.2", "legacy-model", "谷 136.1", "峰 274.1", "×2.01", "无样本"} {
+		if !strings.Contains(list, want) {
+			t.Fatalf("列表缺 %q：%s", want, list)
+		}
+	}
+	if !got["escaped"].(bool) {
+		t.Fatalf("模型名未转义：%s", list)
+	}
+	sum := str("sum")
+	for _, want := range []string{"4 个有价格", "1 个有峰谷", "账本自 2026-11-26"} {
+		if !strings.Contains(sum, want) {
+			t.Fatalf("摘要缺 %q：%s", want, sum)
+		}
+	}
+	if got["openCls"] != true {
+		t.Fatal("点模型后没有标记 mdv-open（窄屏列表⇄详情切换）")
+	}
+	detail := str("detail")
+	for _, want := range []string{"现在 · 谷时", "输出价", "峰时 vs 谷时", "×2.01", "同一份 token 结构折算", "下次切换", "时段价差（星期 × 小时）"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("详情缺 %q：%s", want, detail)
+		}
+	}
+	if n := strings.Count(detail, "mdv-heat-cell"); n != 168 {
+		t.Fatalf("热力图格子=%d，应为 168（7×24）", n)
+	}
+	if strings.Contains(detail, "峰时 token 占 34%") == false {
+		t.Fatalf("详情缺峰时占比：%s", detail)
+	}
+	if got["seriesProfile"].(float64) != 168 {
+		t.Fatalf("profile 格子=%v，应为 168", got["seriesProfile"])
+	}
+	chart := str("chart")
+	for _, want := range []string{"<svg", "class=\"mdline\"", "lvl-peak", "lvl-off", "peakband", "调价 -50%"} {
+		if !strings.Contains(chart, want) {
+			t.Fatalf("走势图缺 %q：%s", want, chart)
+		}
+	}
+	if note := str("chartNote"); !strings.Contains(note, "个点") || !strings.Contains(note, "按小时") {
+		t.Fatalf("走势 note=%q", note)
+	}
+	if !strings.Contains(str("chartCache"), "缓存价") {
+		t.Fatalf("切到缓存价后 aria-label 未更新：%s", str("chartCache"))
+	}
+	if info := str("heatInfo"); !strings.Contains(info, "周一 09:00") || !strings.Contains(info, "峰时") || !strings.Contains(info, "输出 274") {
+		t.Fatalf("格子读出条=%q", info)
+	}
+	if r := str("todayRanges"); !strings.Contains(r, "今天峰时 09–12、14–18") {
+		t.Fatalf("今天时段摘要=%q", r)
+	}
+	if d := str("detailNoSample"); !strings.Contains(d, "没有带 usage.credit 的样本") {
+		t.Fatalf("无样本模型详情=%s", d)
+	}
+	if d := str("detailPxOnly"); !strings.Contains(d, "目录外") {
+		t.Fatalf("目录外模型详情=%s", d)
+	}
+	if d := str("detailFree"); !strings.Contains(d, "实测免费") {
+		t.Fatalf("免费模型详情=%s", d)
+	}
+	if s := str("errSum"); !strings.Contains(s, "价格读取失败") {
+		t.Fatalf("价格失败摘要=%q", s)
+	}
+	if !strings.Contains(str("errList"), "deepseek-v4.1-flash") {
+		t.Fatalf("价格失败时目录应仍可用：%s", str("errList"))
+	}
+	if got["splitMatch"] != true || got["noneMatch"] != true || got["pricedMatch"] != false {
+		t.Fatalf("价格筛选 split=%v none=%v priced=%v", got["splitMatch"], got["noneMatch"], got["pricedMatch"])
+	}
+	if spend, _ := got["sortSpend"].([]any); len(spend) != 3 || spend[0] != "b" || spend[2] != "c" {
+		t.Fatalf("按扣费排序=%v（缺价格的应排最后）", got["sortSpend"])
+	}
+	if pr, _ := got["sortPrice"].([]any); len(pr) != 3 || pr[0] != "b" || pr[2] != "c" {
+		t.Fatalf("按输出价排序=%v（缺价格的应排最后）", got["sortPrice"])
+	}
+	if got["ratio"] != "2.01" {
+		t.Fatalf("ratio=%v", got["ratio"])
+	}
+	if got["tz"] != "UTC+08:00" {
+		t.Fatalf("tz=%v", got["tz"])
+	}
+	if got["priceFmt"] != "136.1" {
+		t.Fatalf("fmtPrice(136.097)=%v，应为 136.1", got["priceFmt"])
+	}
+}

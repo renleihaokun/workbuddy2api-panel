@@ -645,19 +645,6 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 .acc.md { min-width: 700px; }
 .acc.md th, .acc.md td { padding: 9px var(--pad-cell-x); }
 .who { min-width: 118px; width: 170px; max-width: 170px; }
-/* 模型表列宽预算（v5）：模型名是这一页的主键，必须吃最多宽度。
-   旧布局是 auto 布局，「积分倍率」拿到 205px 装 x0.33，把 59 个模型名裁掉最多
-   122px（cn/minimax-m3.1-f…），行高还被换行顶到 117px。改为固定布局后余量全给
-   模型列（1440 下 170 → 514px），实测行高 117 → 64px。任务弹窗的 #taskTable
-   也是 .acc.md，口径不同，单独给预算，别串味（见 #taskTable 段落）。 */
-.acc.md.md-table { table-layout: fixed; }
-.acc.md.md-table .who { width: auto; max-width: none; }
-.acc.md.md-table th:nth-child(2) { width: auto; }     /* 模型（吃余量） */
-.acc.md.md-table th:nth-child(3) { width: 96px; }     /* 积分倍率 */
-.acc.md.md-table th:nth-child(4) { width: 104px; }    /* 默认档 */
-.acc.md.md-table th:nth-child(5) { width: 240px; }    /* 支持的思考档位 */
-.acc.md.md-table th:nth-child(6) { width: 96px; }     /* 上下文长度 */
-.acc.md.md-table th:nth-child(7) { width: 88px; }     /* 最大输出 */
 .who .nm { font-weight: 550; }
 /* 账号名与 realm 徽标同排：省略号只吃名字（.nm-text），徽标 flex:none 永不被挤压。
    长邮箱名曾把「国际版」标识顶出可视区（2026-11-06 修复）。 */
@@ -1221,22 +1208,167 @@ body[data-view="config"] #toasts { bottom: 84px; }
   .uschart-hd .sw-total { background: var(--accent); }
   .uschart-hd .sw-cn { background: var(--chart-2); }
   .uschart-hd .sw-gl { background: var(--chart-3); }
-  /* 实际积分价格：单指标折线 + 调价虚线；表宽一些，窄屏交给 .tbl-wrap 横向滚动 */
-  .uschart-body polyline.cpline { fill: none; stroke: var(--accent); stroke-width: 2.2;
+  /* 模型与价格：峰谷曲线（峰段底纹 + 峰/谷虚线参考线 + 单指标折线） */
+  .uschart-body polyline.mdline { fill: none; stroke: var(--accent); stroke-width: 2.2;
     stroke-linejoin: round; stroke-linecap: round; }
-  .uschart-body path.cparea { fill: var(--accent); opacity: .09; }
-  .uschart-body circle.cpdot { fill: var(--surface); stroke: var(--accent); stroke-width: 1.4; }
-  .uschart-body line.cpmark { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4 4; opacity: .75; }
-  .uschart-body text.cpmark-label { fill: var(--warn); font: var(--fs-kicker) var(--mono); }
-  .uschart-hd .sw-cp { background: var(--accent); }
-  .cp-tbl { min-width: 980px; }
-  .cp-tbl td { vertical-align: top; }
-  .cp-tbl .cp-model { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-  .cp-tbl .cp-model .tag { font-size: var(--fs-kicker); padding: 0 5px; }
-  .cp-change { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; }
-  .cp-change .up { color: var(--warn); }
-  .cp-change .down { color: var(--ok); }
-  .cp-change .sub { color: var(--ink-3); font-size: var(--fs-label); }
+  .uschart-body path.mdarea { fill: var(--accent); opacity: .08; }
+  .uschart-body circle.mddot { fill: var(--surface); stroke: var(--accent); stroke-width: 1.4; }
+  .uschart-body rect.peakband { fill: var(--warn); opacity: .075; }
+  .uschart-body rect.mdhit { fill: transparent; }
+  .uschart-body rect.mdhit:hover { fill: var(--accent); opacity: .06; }
+  .uschart-body line.lvl { stroke-width: 1; stroke-dasharray: 5 4; opacity: .8; }
+  .uschart-body line.lvl-peak { stroke: var(--warn); }
+  .uschart-body line.lvl-off { stroke: var(--accent); }
+  .uschart-body text.lvl-label { font: var(--fs-kicker) var(--mono); paint-order: stroke;
+    stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+  .uschart-body text.lvl-peak { fill: var(--warn); }
+  .uschart-body text.lvl-off { fill: var(--accent); }
+  .uschart-body line.mdmark { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4 4; opacity: .75; }
+  .uschart-body text.mdmark-label { fill: var(--warn); font: var(--fs-kicker) var(--mono);
+    paint-order: stroke; stroke: var(--surface); stroke-width: 3px; }
+  .uschart-hd .sw-md { background: var(--accent); }
+  .uschart-hd .sw-peak { background: var(--warn); opacity: .55; }
+
+  /* ── 模型与价格（v6 主从页）─────────────────────────────────────────
+     左列模型列表 sticky 独立滚动，右列详情随页面滚动；≤1180px 在 mobile.css
+     切成「列表 ⇄ 详情」两级，避免桌面窄档把两栏挤成两条细柱。 */
+  .mdv-head { margin-bottom: var(--gap-box); }
+  .mdv-head .box-sub { padding-top: 0; }
+  .mdv-realms { flex: none; }
+  .mdv-realms button { height: 24px; }
+  .mdv-split { display: grid; grid-template-columns: 348px minmax(0, 1fr); gap: var(--gap-box); align-items: start; }
+  .mdv-list-box { margin-bottom: 0; position: sticky; top: 74px;
+    max-height: calc(100vh - 92px); display: flex; flex-direction: column; }
+  .mdv-list-hd { display: flex; align-items: baseline; gap: 8px; padding: 10px var(--pad-x) 8px;
+    border-bottom: 1px solid var(--line-soft); }
+  .mdv-list-title { font-size: var(--fs-label); color: var(--ink-3); font-weight: 600; }
+  .mdv-list-hd .note { margin-left: auto; }
+  .mdv-list { list-style: none; margin: 0; padding: var(--sp-2); overflow: auto; min-height: 120px; }
+  .mdv-list > li { margin: 0; }
+  .mdv-list > li + li { margin-top: 2px; }
+  .mdv-item { display: block; width: 100%; height: auto; min-height: 0; padding: 9px 10px;
+    text-align: left; border: 1px solid transparent; border-radius: var(--r-md);
+    background: transparent; color: var(--ink); }
+  .mdv-item:hover:not(:disabled) { background: var(--surface-2); border-color: var(--line-soft); }
+  .mdv-item.on { background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+    box-shadow: inset 2px 0 0 var(--accent); }
+  .mdv-item-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .mdv-item-id { font-family: var(--mono); font-size: var(--fs-table); font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .mdv-item-top .tag { flex: none; font-size: var(--fs-kicker); padding: 0 5px; }
+  .mdv-item-spend { margin-left: auto; flex: none; color: var(--ink-3);
+    font-size: var(--fs-label); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .mdv-item-bot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    margin-top: 4px; font-size: var(--fs-label); color: var(--ink-3); }
+  .mdv-item-bot .eff { margin-left: auto; color: var(--ink-2);
+    font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .mdv-chip { display: inline-flex; align-items: center; padding: 0 5px;
+    border-radius: var(--r-xs); border: 1px solid var(--line-soft); background: var(--surface-2);
+    color: var(--ink-2); font-size: var(--fs-kicker); line-height: 16px; white-space: nowrap; }
+  .mdv-chip.peak { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--warn) 22%, transparent); }
+  .mdv-chip.off { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--accent) 22%, transparent); }
+  .mdv-chip.free { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--ok) 22%, transparent); }
+  .mdv-chip.ratio { font-family: var(--mono); }
+  .mdv-list-foot { padding: 8px var(--pad-x) 10px; border-top: 1px solid var(--line-soft); }
+  .mdv-detail { min-width: 0; }
+  .mdv-back { display: none; margin-bottom: 10px; }
+  .mdv-empty { padding: 26px var(--pad-x); color: var(--ink-3); text-align: center; }
+  .mdv-moved { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: -6px 0 14px; }
+
+  /* 详情：模型概览 */
+  .mdv-model-hd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .mdv-model-id { font-family: var(--mono); font-size: var(--fs-title); font-weight: 650; }
+  .mdv-model-sub { display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+    color: var(--ink-3); font-size: var(--fs-label); }
+  .mdv-model-sub .who-desc { min-width: 0; overflow-wrap: anywhere; }
+  .mdv-kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px 18px; margin-top: 12px; }
+  .mdv-kv > div { min-width: 0; }
+  .mdv-kv .k { display: block; color: var(--ink-3); font-size: var(--fs-label); }
+  .mdv-kv .v { display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+    font-size: var(--fs-table); min-height: 20px; }
+  .mdv-kv .v.mono { font-family: var(--mono); font-size: var(--fs-label); overflow-wrap: anywhere; }
+  .mdv-effort-note { margin-top: 10px; }
+
+  /* 详情：现在条 / 峰谷表 / 7×24 热力图 */
+  .mdv-price-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .mdv-price-l { padding: 0 var(--pad-x) 4px; min-width: 0; }
+  .mdv-price-r { padding: 0 var(--pad-x) 10px; border-left: 1px solid var(--line-soft); min-width: 0; }
+  .mdv-now { display: flex; gap: 10px; padding: 12px 12px 11px; margin: 12px 0 10px;
+    border: 1px solid var(--line-soft); border-radius: var(--r-lg); background: var(--surface-2); }
+  .mdv-now-rail { width: 3px; border-radius: 2px; flex: none; background: var(--ink-3); }
+  .mdv-now.tier-peak .mdv-now-rail { background: var(--warn); }
+  .mdv-now.tier-off .mdv-now-rail { background: var(--accent); }
+  .mdv-now.tier-free .mdv-now-rail { background: var(--ok); }
+  .mdv-now-body { min-width: 0; flex: 1; }
+  .mdv-now-hd { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+    font-size: var(--fs-label); color: var(--ink-3); }
+  .mdv-now-hd b { color: var(--ink); font-size: var(--fs-table); }
+  .mdv-now-hd .tag { flex: none; }
+  .mdv-now-num { display: flex; align-items: baseline; gap: 7px; margin-top: 5px; flex-wrap: wrap; }
+  .mdv-now-num .lb { color: var(--ink-3); font-size: var(--fs-label); }
+  .mdv-now-num b { font: 650 var(--fs-num)/1.05 var(--font-num);
+    font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+  .mdv-now-num .unit { color: var(--ink-3); font-size: var(--fs-label); }
+  .mdv-now-sub { margin-top: 4px; font-size: var(--fs-label); color: var(--ink-2);
+    font-variant-numeric: tabular-nums; }
+  .mdv-now-next { margin-top: 3px; font-size: var(--fs-label); color: var(--ink-3); }
+  .mdv-price-hd { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 4px 0 0; }
+  .mdv-price-hd .lb { font-size: var(--fs-label); color: var(--ink-3); }
+  .mdv-tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-table); }
+  .mdv-tbl th { text-align: left; color: var(--ink-3); font-weight: 500;
+    font-size: var(--fs-label); padding: 6px 8px; border-bottom: 1px solid var(--line-soft); }
+  .mdv-tbl td { padding: 7px 8px; border-bottom: 1px solid var(--line-soft); }
+  .mdv-tbl tr:last-child td { border-bottom: none; }
+  .mdv-tbl .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .mdv-tbl .ratio { font-family: var(--mono); color: var(--ink-2); }
+  .mdv-mix { margin-top: 8px; font-size: var(--fs-label); color: var(--ink-2);
+    font-variant-numeric: tabular-nums; }
+  .mdv-mix b { color: var(--ink); }
+  .mdv-heat { padding: 10px var(--pad-x) 14px; border-top: 1px solid var(--line-soft); margin-top: 6px; }
+  .mdv-heat-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+    font-size: var(--fs-label); color: var(--ink-3); margin-bottom: 6px; }
+  .mdv-heat-grid { display: grid; grid-template-columns: 26px repeat(24, minmax(0, 1fr)); gap: 2px; }
+  .mdv-heat-day { font-size: var(--fs-kicker); color: var(--ink-3); text-align: right;
+    padding-right: 4px; align-self: center; }
+  .mdv-heat-day.today { color: var(--ink); font-weight: 700; }
+  .mdv-heat-cell { height: 24px; padding: 0; min-height: 0; border-radius: 3px;
+    border: 1px solid transparent; background: var(--line-soft); }
+  .mdv-heat-cell:hover:not(:disabled) { filter: brightness(1.12); transform: none; }
+  .mdv-heat-cell.tier-peak { background: color-mix(in srgb, var(--warn) 30%, var(--surface));
+    border-color: color-mix(in srgb, var(--warn) 22%, transparent); }
+  .mdv-heat-cell.tier-off { background: color-mix(in srgb, var(--accent) 26%, var(--surface));
+    border-color: color-mix(in srgb, var(--accent) 18%, transparent); }
+  .mdv-heat-cell.tier-free { background: color-mix(in srgb, var(--ok) 26%, var(--surface));
+    border-color: color-mix(in srgb, var(--ok) 18%, transparent); }
+  .mdv-heat-cell.now { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .mdv-heat-hour { font-size: var(--fs-kicker); color: var(--ink-3); line-height: 1; }
+  .mdv-heat-x { margin-top: 3px; }
+  .mdv-heat-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px;
+    font-size: var(--fs-kicker); color: var(--ink-3); }
+  .mdv-heat-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .mdv-heat-legend i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .mdv-heat-info { margin-top: 8px; min-height: 30px; font-size: var(--fs-label);
+    color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .mdv-price-foot { padding: 9px var(--pad-x) 11px; border-top: 1px solid var(--line-soft);
+    font-size: var(--fs-label); color: var(--ink-3); line-height: 1.6; }
+  .mdv-price-foot b { color: var(--ink-2); }
+
+  /* 详情：走势图头 + 口径折叠 */
+  .mdv-chart-hd { flex-wrap: wrap; }
+  .mdv-metrics button { height: 24px; }
+  .mdv-chart-body { padding: 8px 10px 4px; }
+  .mdv-meta summary { padding: 12px var(--pad-x); cursor: pointer;
+    color: var(--ink-2); font-size: var(--fs-table); }
+  .mdv-meta[open] summary { border-bottom: 1px solid var(--line-soft); }
+  @media (max-width: 900px) {
+    .mdv-price-grid { grid-template-columns: 1fr; }
+    .mdv-price-r { border-left: none; border-top: 1px solid var(--line-soft); padding-top: 10px; }
+  }
   /* 反代通道拦截事件堆叠柱：交互与 usbar 同款，类名分开便于分别断言 */
   .uschart-body rect.dbar { transition: opacity .12s; }
   .uschart-body rect.dbar:hover { opacity: .82; }
@@ -1422,7 +1554,6 @@ body[data-view="config"] #toasts { bottom: 84px; }
      限高 + 表头吸顶：滚动区域内始终能看到列名。 */
   .req-wrap { max-height: 460px; overflow: auto; }
   .req-more-wrap { display: none; }
-  .md-more-wrap { display: none; }
   .req-wrap thead th { position: sticky; top: 0; background: var(--surface-2); z-index: 1; }
   .clip { display: block; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .clip.ip { max-width: 150px; font-family: var(--mono); font-size: var(--fs-ctl); }
@@ -1572,7 +1703,7 @@ button.ghost.danger:hover:not(:disabled) {
         任务中心</a></li>
       <li><a href="#models" data-view="models">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 14 5v6L8 14.2 2 11V5z"/><path d="M2 5l6 3.2L14 5M8 8.2v6"/></svg>
-        模型与档位</a></li>
+        模型与价格</a></li>
       <li class="nav-sec" aria-hidden="true">系统</li>
       <li><a href="#config" data-view="config">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v1.9M8 12.5v1.9M1.6 8h1.9M12.5 8h1.9M3.5 3.5l1.3 1.3M11.2 11.2l1.3 1.3M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3"/></svg>
@@ -1723,22 +1854,24 @@ button.ghost.danger:hover:not(:disabled) {
       </div>
     </section>
 
-    <!-- 模型与档位 -->
-    <section class="view" id="view-models" hidden>
-      <div class="box">
+    <!-- 模型与价格：左列模型目录 + 实测价，右列详情（能力/档位/现在价/峰谷/走势） -->
+    <section class="view mdv" id="view-models" hidden>
+      <div class="box mdv-head">
         <header>
-          <h3>模型能力 <span class="hint" title="max_tokens 已修复并正常透传；官方返回的最大输出仅为参考，不保证完全正确。">输出上限参考上游目录</span></h3>
+          <h3>模型与价格<span class="hint">目录能力 · 思考档位 · 实测积分单价</span></h3>
           <span class="grow"></span>
-          <span class="note" id="mdNote">共享缓存快照</span>
-          <button class="xs" id="btnModels">重新获取</button>
+          <span class="trange" id="mdRange"></span>
+          <button class="xs" id="btnMdReload" title="重新读取价格账本与目录缓存（不打上游）">刷新</button>
+          <button class="xs" id="btnModels" title="向上游重新拉取模型目录（60 秒冷却）">重新获取</button>
         </header>
+        <div class="box-sub" id="mdSum">正在读取模型目录与价格账本…</div>
         <div class="fbar" id="mdFilter">
           <input id="mdQ" type="search" placeholder="搜索模型 ID / 名称 / 描述 / 厂商" aria-label="搜索模型">
-          <select id="mdRealm" aria-label="按域筛选">
-            <option value="">全部域</option>
-            <option value="cn">国内版 CN</option>
-            <option value="global">国际版 Global</option>
-          </select>
+          <span class="vtabs mdv-realms" id="mdRealmTabs" role="group" aria-label="按域筛选">
+            <button type="button" data-realm="" class="on">全部<span class="cnt" id="mdCntAll"></span></button>
+            <button type="button" data-realm="cn">CN<span class="cnt" id="mdCntCn"></span></button>
+            <button type="button" data-realm="global">Global<span class="cnt" id="mdCntGl"></span></button>
+          </span>
           <select id="mdCap" aria-label="按能力筛选">
             <option value="">全部能力</option>
             <option value="tool">支持工具调用</option>
@@ -1757,12 +1890,17 @@ button.ghost.danger:hover:not(:disabled) {
           </select>
           <select id="mdPromo" aria-label="按价格筛选">
             <option value="">全部价格</option>
-            <option value="promo">有折扣 / 限时免费</option>
+            <option value="split">有峰谷价差</option>
+            <option value="priced">有实测价</option>
             <option value="free">限时免费</option>
             <option value="discount">打折（非免费）</option>
+            <option value="none">无积分样本</option>
           </select>
           <select id="mdSort" aria-label="排序方式">
-            <option value="default">上游默认顺序</option>
+            <option value="default">推荐（目录顺序）</option>
+            <option value="spend">区间扣费 高 → 低</option>
+            <option value="priceout">输出价 低 → 高</option>
+            <option value="priceeff">有效价 低 → 高</option>
             <option value="rate">积分倍率 低 → 高</option>
             <option value="context">上下文长度 大 → 小</option>
             <option value="output">最大输出 大 → 小</option>
@@ -1770,13 +1908,21 @@ button.ghost.danger:hover:not(:disabled) {
           </select>
           <span class="fbar-end"><span class="note" id="mdCount"></span><button class="xs ghost" id="mdReset" title="清空全部筛选条件">重置</button></span>
         </div>
-        <div class="tbl-wrap tall">
-        <table class="acc md md-table zebra">
-          <thead><tr><th class="mark" aria-hidden="true"></th><th>模型</th><th class="num">积分倍率</th><th>默认档</th><th>支持的思考档位</th><th class="num">上下文长度</th><th class="num">最大输出</th></tr></thead>
-          <tbody id="mdBody"></tbody>
-        </table>
+      </div>
+
+      <div class="mdv-split" id="mdSplit">
+        <div class="box mdv-list-box">
+          <div class="mdv-list-hd">
+            <span class="mdv-list-title">模型</span>
+            <span class="note" id="mdListNote">—</span>
+          </div>
+          <ul class="mdv-list" id="mdList" aria-label="模型列表"></ul>
+          <div class="mdv-list-foot note" id="mdListFoot">—</div>
         </div>
-        <div class="md-more-wrap"><button class="xs" id="btnMdMore" hidden>显示更多</button></div>
+        <div class="mdv-detail" id="mdDetail">
+          <button type="button" class="xs ghost mdv-back" id="mdBack">← 模型列表</button>
+          <div id="mdDetailBody"><div class="mdv-empty">正在读取模型目录…</div></div>
+        </div>
       </div>
     </section>
 
@@ -1896,65 +2042,11 @@ button.ghost.danger:hover:not(:disabled) {
         <div class="sav-foot" id="usSaveFoot">—</div>
       </div>
 
-      <!-- 实际积分价格：从真实 usage.credit 反推每个模型的三档积分单价；
-           纯观测展示，不参与选号/计费。 -->
-      <div class="box cp">
-        <header class="cp-hd">
-          <h3>实际积分价格<span class="hint" title="从每次请求的 usage.credit 反推输入/缓存/输出积分单价；单位积分/百万 token。倍率只是上游标签，不参与计算。">从真实请求反推 · 积分/百万 token</span></h3>
-          <span class="grow"></span>
-          <label class="sel-note">排序
-            <select id="cpSort">
-              <option value="samples">样本多 → 少</option>
-              <option value="output">输出价高 → 低</option>
-              <option value="effective">有效价高 → 低</option>
-            </select>
-          </label>
-          <span class="note" id="cpNote">—</span>
-          <button class="xs" id="btnCp">刷新</button>
-        </header>
-        <div class="kpis k4" id="cpStats"></div>
-        <div class="pad">
-          <div class="uschart">
-            <div class="uschart-hd">
-              <span class="lb">价格走势</span>
-              <select id="cpModel" class="xs" aria-label="选择模型"></select>
-              <select id="cpMetric" class="xs" aria-label="选择价格指标">
-                <option value="output">输出价</option>
-                <option value="input">输入价</option>
-                <option value="cache">缓存价</option>
-                <option value="effective">有效价</option>
-              </select>
-              <span class="note" id="cpChartNote">—</span>
-              <span class="grow"></span>
-              <span class="legend"><i class="sw sw-cp"></i><span id="cpLegend">输出价</span></span>
-            </div>
-            <div id="cpChart" class="uschart-body"></div>
-          </div>
-        </div>
-        <!-- 多包一层：手机端 `.box:has(> .tbl-wrap)` 会把整张卡的边框/header 去掉，
-             但本卡还有 KPI 和曲线，不能按"纯表格卡"处理。 -->
-        <div class="cp-table-wrap">
-          <div class="tbl-wrap tall">
-            <table class="acc zebra cp-tbl">
-              <thead>
-                <tr>
-                  <th class="mark" aria-hidden="true"></th>
-                  <th>模型</th>
-                  <th class="num">倍率</th>
-                  <th class="num">样本</th>
-                  <th class="num">输入价</th>
-                  <th class="num">缓存价</th>
-                  <th class="num">输出价</th>
-                  <th class="num">有效价</th>
-                  <th>置信度</th>
-                  <th>变化</th>
-                </tr>
-              </thead>
-              <tbody id="cpBody"></tbody>
-            </table>
-          </div>
-        </div>
-        <div class="sav-foot" id="cpFoot">—</div>
+      <!-- 积分单价（峰谷/综合/走势）已移到「模型与价格」页：用量页只保留
+           token 与积分消耗统计，避免两个页面各自维护一套模型列表。 -->
+      <div class="mdv-moved">
+        <span class="note">积分单价、峰谷时段与价格走势已移到「模型与价格」页。</span>
+        <button type="button" class="xs ghost" data-goto="models">查看模型与价格 →</button>
       </div>
 
       <div class="box">

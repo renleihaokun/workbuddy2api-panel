@@ -485,7 +485,7 @@ func TestAppJSModelFilter(t *testing.T) {
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const start = src.indexOf('function mdRateValue');
-const end = src.indexOf('function mdRowHtml');
+const end = src.indexOf('function mdItemHtml');
 if (start < 0 || end < 0) throw new Error('model filter helpers not found');
 const ctx = { Number, String, Array, Object, isFinite, parseFloat };
 vm.createContext(ctx);
@@ -566,7 +566,7 @@ const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 // 切片起点用 mdSplitId：可用性判定依赖它解析 cn:/cn/ 两种写法，必须一起进沙箱。
 const start = src.indexOf('function mdSplitId');
-const end = src.indexOf('function mdRowHtml');
+const end = src.indexOf('function mdItemHtml');
 if (start < 0 || end < 0) throw new Error('model availability helpers not found');
 const ctx = { esc: s => String(s) };
 vm.createContext(ctx);
@@ -2143,8 +2143,8 @@ func TestAppJSModelIDSeparators(t *testing.T) {
 	script := `const fs = require("fs");
 const vm = require("vm");
 const src = fs.readFileSync(process.argv[2], "utf8");
-const start = src.indexOf("function mdSplitId");
-const end = src.indexOf("function mdRowHtml");
+const start = src.indexOf("function mdRateValue");
+const end = src.indexOf("function mdItemHtml");
 if (start < 0 || end < 0) throw new Error("model id helpers not found");
 const ctx = { String, Number, Array, Object, Date, isFinite, parseFloat };
 vm.createContext(ctx);

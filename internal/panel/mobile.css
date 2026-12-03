@@ -191,20 +191,6 @@
   #mlBody tr > td:nth-child(6), #mlBody tr > td:nth-child(7) { grid-column: span 6; }
   #mlBody tr > td:nth-child(8) { grid-column: 1 / 13; }
 
-  /* 模型卡：① 模型 ID + 名称 + 能力标签 ② 倍率/默认档/上下文/输出 ③ 支持档位 */
-  #mdBody tr > .who { grid-column: 1 / 13; display: flex; flex-wrap: wrap; gap: 0 6px; }
-  /* 模型 ID 与展示名同一行，能力标签（默认/工具/视觉）独占第二行 → 标题区两行。
-     注意不能给 .id 用 flex:0 0 auto：长模型名会拒绝收缩，整页横向溢出。 */
-  #mdBody tr > .who .nm { flex: 0 1 auto; }
-  #mdBody tr > .who .id { flex: 0 1 auto; }
-  #mdBody tr > .who .id:has(.tag) { flex: 1 1 100%; }
-  #mdBody tr > td:nth-child(3), #mdBody tr > td:nth-child(4),
-  #mdBody tr > td:nth-child(6), #mdBody tr > td:nth-child(7) { grid-column: span 3; }
-  #mdBody tr > .efs { grid-column: 1 / 13; order: 2; min-width: 0; flex-wrap: wrap; gap: 3px; }
-  /* 模型 ID 是主键：允许两行，不再截成无法区分的 cn/deepseek-v4-fl... */
-  #mdBody .who .mid { white-space: normal; overflow-wrap: anywhere; }
-  .md-more-wrap { display: block; padding: 10px 12px 2px; text-align: center; }
-
   /* 用量明细 / 积分扣除（.acc.zebra）：列由 JS 按维度动态生成（账号/模型/域列数不同），
      不能写死 nth-child。第一个可见列（名称）整行，其余指标每格 3/12 自动流式排布。
      上游 .acc.zebra 的斑马纹特异性比 .acc tr 高，卡片模式下必须压掉，否则卡片底色不统一。
@@ -215,18 +201,6 @@
   .acc.req { min-width: 0; }
   .acc.req tr > td { grid-column: span 3; }   /* 兜底：上游将来加列也不至于错位 */
   .acc.req .clip, .acc.req .clip.ip, .acc.req .clip.rid { max-width: none; white-space: normal; overflow-wrap: anywhere; }
-
-  /* 实际积分价格（10 列）：模型整行，倍率/样本半行，四档单价各 3 格，
-     置信度/变化半行。.cp-tbl 的桌面 min-width 在卡片模式必须清掉。 */
-  .cp-tbl { min-width: 0; }
-  #cpBody tr > td:nth-child(2) { grid-column: 1 / -1; }
-  #cpBody tr > td:nth-child(3), #cpBody tr > td:nth-child(9) { grid-column: 1 / 7; }
-  #cpBody tr > td:nth-child(4), #cpBody tr > td:nth-child(10) { grid-column: 7 / 13; }
-  #cpBody tr > td:nth-child(5), #cpBody tr > td:nth-child(6),
-  #cpBody tr > td:nth-child(7), #cpBody tr > td:nth-child(8) { grid-column: span 3; }
-  #cpBody .cp-model { display: flex; flex-wrap: wrap; gap: 4px; }
-  #cpBody .note { margin-left: 5px; }
-  #cpBody .cp-change { align-items: flex-start; }
   /* 卡片头窄屏三行：标题 / 口径说明整行 / 排序左 + 刷新右。
      隐藏 .grow：它在换行后会把后面的元素整体推右，留下大块空白。 */
   .cp-hd .grow { display: none; }
@@ -482,4 +456,44 @@
   @media (max-width: 1000px) {
     input, select, textarea { font-size: 16px; }
   }
+}
+
+/* ── 模型与价格（≤1180px）──────────────────────────────────────────────
+   主从两栏至少要 ~1180px 才不挤：再窄就切成「列表 ⇄ 详情」两级，点模型进
+   详情、返回按钮回列表（Esc 同效）。1000px 以下沿用同一套切换，只再收紧
+   格子尺寸与间距。 */
+@media (max-width: 1180px) {
+  .mdv-split { display: block; }
+  .mdv-list-box { position: static; max-height: none; }
+  .mdv-detail { display: none; }
+  .mdv.mdv-open .mdv-list-box { display: none; }
+  .mdv.mdv-open .mdv-detail { display: block; }
+  /* 详情很长（模型卡 + 价格 + 热力图 + 走势），返回按钮吸在顶栏下面：
+     滚到任何位置都能一步回列表，而不是先滚回页首。做成通栏小条而不是浮动
+     胶囊——内容从下面滚过时不会被文字穿透。 */
+  .mdv-detail .mdv-back { display: flex; position: sticky; top: 58px; z-index: 6; width: 100%;
+    justify-content: flex-start; height: 34px; margin: 0 0 10px; padding: 0 10px;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 0 0 var(--r-md) var(--r-md); box-shadow: var(--sh-1); }
+  .mdv-item { padding: 11px 10px; }
+}
+
+@media (max-width: 1000px) {
+  .mdv-head > header { align-items: flex-start; }
+  .mdv-head .trange { flex: 1 1 100%; }
+  .mdv-list { padding: 8px; }
+  .mdv-price-grid { grid-template-columns: 1fr; }
+  .mdv-price-r { border-left: none; border-top: 1px solid var(--line-soft); padding-top: 10px; }
+  .mdv-heat-grid { grid-template-columns: 22px repeat(24, minmax(0, 1fr)); }
+  .mdv-heat-cell { height: 18px; border-radius: 2px; }
+}
+
+@media (max-width: 700px) {
+  .mdv-head .box-sub { font-size: 11px; line-height: 1.5; }
+  .mdv-heat-grid { grid-template-columns: 24px repeat(24, minmax(0, 1fr)); gap: 1px; }
+  .mdv-heat-day { font-size: 10.5px; padding-right: 2px; }
+  .mdv-heat-hour { font-size: 10.5px; }
+  .mdv-heat-cell { height: 14px; }
+  .mdv-kv { grid-template-columns: 1fr 1fr; }
+  .mdv-tbl th, .mdv-tbl td { padding: 6px 4px; }
 }

@@ -20,18 +20,32 @@ let reloginUID = null;
 let refTimer = null;
 /* 视图级筛选状态（模块级声明放在文件顶部，避免顶层 go() 早于声明执行时踩 TDZ）。 */
 let mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'default' };
-let mdAll = [], mdProbes = {}, mdProbeByKey = {}, mdProbeOf = () => undefined;
+let mdCatalog = [], mdAll = [], mdProbes = {}, mdProbeByKey = {}, mdProbeOf = () => undefined;
 let mdLocks = [], mdRecent = [];
-/* 模型页「实测价」小字：key = realm + '\x00' + 裸模型名。 */
-let cpByKey = {};
-let mdVisible = 20; // 手机/平板首屏只渲染 20 个模型，避免 59 张大卡一次进 DOM
+let mdCatalogError = '', mdCatalogMeta = null;
+/* 模型价格页状态：价格账本快照 + 左列选中项 + 当前走势指标 + 单模型曲线缓存。 */
+let mdPrice = {
+  models: [], byKey: new Map(), totals: null, storage: null, tz: '', tzOffset: 0,
+  nowHour: 0, nowDow: 0, generated: '', windowFrom: '', windowTo: '', seriesTruncated: 0,
+  error: '', loaded: false,
+};
+let mdSelKey = '';
+let mdMetric = 'output';
+let mdSeries = null;              // { key, loading, error, points, profile }
+const mdSeriesCache = new Map();  // 「窗口 + 模型」→ { points, profile }
+let mdSeriesSeq = 0;
+let mdSearchTimer = null;
+let mdChartTimer = null;
+let mdListScroll = 0;
+let mdLoadedAt = 0;
+const LS_MD_SEL = 'wb2api.mdsel.v1';
+const MD_WIDE_MQ = matchMedia('(min-width: 1181px)');
+try { mdSelKey = localStorage.getItem(LS_MD_SEL) || ''; } catch (e) { mdSelKey = ''; }
 let reqFilter = { q: '', outcome: '', mismatchOnly: false };
 let reqEntries = [];
 let reqVisible = 20; // 手机/平板首屏只渲染 20 条，避免 100 张卡一次进 DOM
 let usDim = 'account', usCreditDim = 'account', usSort = 'total';
 let usageData = null;
-/* 实测积分价格：cpSelKey 用 realm + 模型名做稳定选择键，刷新后不丢。 */
-let cpData = null, cpSelKey = '', cpMetric = 'output', cpSort = 'samples';
 let reqRangeState = null; // 请求记录的时间范围（用量页的见 trangeState）
 let pkSelectedUid = '';    // 积分构成：当前查看逐包明细的账号
 
@@ -584,7 +598,7 @@ let lastPackagesAt = 0;
 let expFetching = false;                       // 到期卡片在途标记（防重复打上游）
 const EXP_FRESH_MS = 2 * 60 * 1000;            // 缓存新鲜窗口：2 分钟内复用
 
-const TITLES = { accounts: '账号池', usage: '用量', packages: '积分构成', channel: '通道健康', taskscenter: '任务中心', models: '模型与档位', config: '配置', logs: '运行日志' };
+const TITLES = { accounts: '账号池', usage: '用量', packages: '积分构成', channel: '通道健康', taskscenter: '任务中心', models: '模型与价格', config: '配置', logs: '运行日志' };
 function viewFromHash() {
   const hash = (location.hash || '#accounts').slice(1);
   return hash in TITLES ? hash : 'accounts';
@@ -605,7 +619,7 @@ function go(v) {
   document.body.dataset.view = v;
   $('ttl').textContent = TITLES[v];
   document.title = TITLES[v] + ' · WorkBuddy2API';
-  if (v === 'models' && !$('mdBody').children.length) loadModels();
+  if (v === 'models') mdOnEnter();
   if (v === 'config') loadConfig();
   if (v === 'logs') loadLogs();
   if (v === 'usage') loadUsage();
@@ -639,6 +653,16 @@ function syncFromHistory() {
 }
 addEventListener('popstate', syncFromHistory);
 addEventListener('hashchange', syncFromHistory);
+/* 跨视图跳转（用量页「查看模型与价格 →」这类引导按钮）：与导航项同一套
+   go + pushState，后退键仍能回到原视图。 */
+document.querySelectorAll('[data-goto]').forEach(el => {
+  el.onclick = () => {
+    const next = el.dataset.goto;
+    if (!next || next === view) return;
+    go(next);
+    history.pushState({ view: next }, '', '#' + next);
+  };
+});
 /* 首次进入延到本轮脚本求值之后再 go()。
    原因：go() 会同步触发视图的数据加载（loadUsage/loadLogs/loadPackages…），而这些
    函数读到的模块级 let/const（usageRateWarmAt、PK_* 等）在文件后半段才初始化——
@@ -1088,10 +1112,70 @@ bindBatchActionBtn('btnKeepaliveAll', 'keepalive_all', '保活中…', '全部�
 bindBatchActionBtn('btnTravelAll', 'travel_all', '巡检中…', '旅行巡检', '旅行巡检已开始（串行防探测），结果见日志', '上一轮旅行巡检仍在执行，本次已跳过');
 bindBatchActionBtn('btnActivityAll', 'activity_all', '上报中…', '活跃上报', '活跃上报已开始（串行防探测），结果见日志', '上一轮活跃上报仍在执行，本次已跳过');
 
-/* ── 模型 ─────────────────────────────────────────────────────────── */
-/* 实测上限标注：scripts/probe_max_tokens.py --panel-out 写入探测结果，
-   /panel/api/model_probes 只读透传。探测键带域前缀（cn:glm-5.2），模型表
-   显示裸名，按「精确命中或 :后缀」关联。无数据时本列退回上游声称值。 */
+/* ── 模型与价格（v6 主从页）─────────────────────────────────────────────
+   一个页面同时回答三个问题：
+     1) 这个模型现在多少钱（峰时/谷时、当前时段）；
+     2) 星期 × 小时里什么时候贵（7×24 时段表）；
+     3) 这段时间价格怎么走、我实际花了多少。
+   目录来自 /panel/api/models（共享缓存，切页不打上游）；价格来自
+   /panel/api/credit_prices（逐请求 usage.credit 反推）。切模型/切指标只重绘，
+   只有切模型时才补一次单模型曲线请求（带 seq 防竞态、按窗口+模型缓存）。 */
+
+function mdKeyOf(realm, model) { return String(realm || 'cn') + '\x00' + String(model || ''); }
+function mdKeyFromModel(m) { return mdKeyOf(mdModelRealm(m), mdModelBare(m)); }
+/* DOM data-key 不能带 \x00：换成 realm|model，模型名里不会出现竖线。 */
+function mdDataKey(key) { const i = String(key).indexOf('\x00'); return i < 0 ? String(key) : key.slice(0, i) + '|' + key.slice(i + 1); }
+function mdFromDataKey(s) { const i = String(s).indexOf('|'); return i < 0 ? String(s) : s.slice(0, i) + '\x00' + s.slice(i + 1); }
+function mdPad2(n) { return String(n).padStart(2, '0'); }
+function mdMetricLabel(metric) {
+  return ({ output: '输出价', input: '输入价', cache: '缓存价', effective: '有效价' })[metric] || '输出价';
+}
+function mdRatioText(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  return trimFixed(n.toFixed(2));
+}
+/* mdCreditShort 区间扣费：列表里用紧凑写法（12.1k / 1.45M），完整值进 title。 */
+function mdCreditShort(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '—';
+  if (v >= 1e6) return trimFixed((v / 1e6).toFixed(2)) + 'M';
+  if (v >= 1e3) return trimFixed((v / 1e3).toFixed(1)) + 'k';
+  return trimFixed(v.toFixed(2));
+}
+/* mdRatePart 倍率统一显示成 ×0.11：列表里没有列头，裸数字会被误读成价格。 */
+function mdRatePart(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return '—';
+  return '×' + s.replace(/^[x×]\s*/i, '');
+}
+function mdTimeText(v) {
+  const s = String(v || '').replace('T', ' ');
+  return s ? s.slice(0, 16) : '—';
+}
+function mdTzOffsetLabel() {
+  const mins = Math.round(Number(mdPrice.tzOffset || 0) / 60);
+  if (!Number.isFinite(mins) || mins === 0) return 'UTC';
+  const a = Math.abs(mins);
+  return 'UTC' + (mins > 0 ? '+' : '-') + mdPad2(Math.floor(a / 60)) + ':' + mdPad2(a % 60);
+}
+function mdTzLabel() {
+  const name = String(mdPrice.tz || '');
+  return (name && name !== 'Local' ? name + ' ' : '') + mdTzOffsetLabel();
+}
+function mdNowClockText() {
+  const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  const g = String(mdPrice.generated || '');
+  const hm = g.length >= 16 ? g.slice(11, 16) : '';
+  const dow = Number(mdPrice.nowDow) || 0;
+  const hour = Number(mdPrice.nowHour) || 0;
+  return mdTzLabel() + ' · ' + days[dow] + ' ' + (hm || (mdPad2(hour) + ':00'));
+}
+function mdTierLabel(t) { return t === 'peak' ? '峰时' : t === 'off' ? '谷时' : t === 'free' ? '免费' : '未知'; }
+
+/* ── 实测上限标注（保留旧页面的契约）──────────────────────────────────
+   scripts/probe_max_tokens.py --panel-out 写入探测结果，/panel/api/model_probes
+   只读透传。无数据时退回上游声称值。 */
 function fmtK(n) { n = Number(n || 0); return n >= 1000 ? Math.round(n / 1000) + 'K' : String(n); }
 function probeDays(ts) {
   if (!ts) return null;
@@ -1099,8 +1183,8 @@ function probeDays(ts) {
   const d = (Date.now() - t.getTime()) / 86400000;
   return isNaN(d) ? null : Math.floor(d);
 }
-function outCell(m, pr) {
-  if (!pr) return '<td class="num">' + (m.max_output_tokens ? fmtK(m.max_output_tokens) : '—') + '</td>';
+function mdOutBadge(m, pr) {
+  if (!pr) return esc(m.max_output_tokens ? fmtK(m.max_output_tokens) : '—');
   const tip = '声称 ' + (pr.claimed ? fmtK(pr.claimed) : '?') + ' · 实测 ' + (pr.measured ? fmtK(pr.measured) : '?') +
     (pr.note ? ' · ' + pr.note : '') + (pr.tested_at ? ' · 探测于 ' + pr.tested_at : '');
   const days = probeDays(pr.tested_at);
@@ -1109,18 +1193,16 @@ function outCell(m, pr) {
     if (pr.claimed && pr.measured < pr.claimed) {
       const x = pr.claimed / pr.measured;
       const xs = (x >= 10 ? Math.round(x) : Math.round(x * 10) / 10) + '×';
-      return '<td class="num" title="' + esc(tip) + '"><span class="txt-warn fw-600">' +
-        fmtK(pr.measured) + ' ⚠</span><div class="note">钳制 ' + xs + stale + '</div></td>';
+      return '<span class="txt-warn fw-600" title="' + esc(tip) + '">' + fmtK(pr.measured) + ' ⚠</span><span class="note">钳制 ' + xs + esc(stale) + '</span>';
     }
-    return '<td class="num" title="' + esc(tip) + '"><span class="txt-ok">' + fmtK(pr.measured) +
-      (pr.claimed && pr.measured > pr.claimed ? ' ↑' : ' ✓') + '</span></td>';
+    return '<span class="txt-ok" title="' + esc(tip) + '">' + fmtK(pr.measured) + (pr.claimed && pr.measured > pr.claimed ? ' ↑' : ' ✓') + '</span>';
   }
   if (pr.verdict === 'at_least' && pr.measured)
-    return '<td class="num" title="' + esc(tip) + '"><span class="muted">≥' + fmtK(pr.measured) + '</span></td>';
-  return '<td class="num" title="' + esc(tip) + '"><span class="muted">?</span><div class="note">未测出' + stale + '</div></td>';
+    return '<span class="muted" title="' + esc(tip) + '">≥' + fmtK(pr.measured) + '</span>';
+  return '<span class="muted" title="' + esc(tip) + '">?</span><span class="note">未测出' + esc(stale) + '</span>';
 }
 
-/* rateCell 倍率列：牌价 vs 生效价。上游 credits 是牌价（转正后基准倍率），
+/* rateCell 倍率：牌价 vs 生效价。上游 credits 是牌价（转正后基准倍率），
    modelPromotions 给当前生效折扣（限时免费 factor=0 / 夜间五折 0.5 等）——
    WorkBuddy 客户端显示的正是生效价。有折扣：生效价大字 + 标签 + 划线牌价，
    悬停带时段说明；无 factor 只有标签（错峰类）：牌价 + 标签。 */
@@ -1129,101 +1211,130 @@ function rateCell(m) {
   const tip = tipText ? ' title="' + esc(tipText) + '"' : '';
   let html;
   if (m.promo_factor != null && m.promo_credits) {
-    const base = m.credits ? ' <s class="price-was">' + esc(m.credits) + '</s>' : '';
+    const base = (m.credits && String(m.credits) !== String(m.promo_credits))
+      ? ' <s class="price-was">' + esc(mdRatePart(m.credits)) + '</s>' : '';
     const label = m.promo_label ? ' <span class="tag ok">' + esc(m.promo_label) + '</span>' : '';
-    html = '<span class="help"' + tip + '><b>' + esc(m.promo_credits) + '</b>' + label + base + '</span>';
+    html = '<span class="help"' + tip + '><b>' + esc(mdRatePart(m.promo_credits)) + '</b>' + label + base + '</span>';
   } else if (m.promo_label) {
-    html = '<span class="help"' + tip + '>' + (m.credits ? esc(m.credits) : '—') +
+    html = '<span class="help"' + tip + '>' + (m.credits ? esc(mdRatePart(m.credits)) : '—') +
       ' <span class="tag warn">' + esc(m.promo_label) + '</span></span>';
   } else {
-    html = m.credits ? '<span class="help"' + tip + '>' + esc(m.credits) + '</span>' : '—';
+    html = m.credits ? '<span class="help"' + tip + '>' + esc(mdRatePart(m.credits)) + '</span>' : '—';
   }
-  return html + cpRateNote(m);
+  return html;
 }
 
-/* cpRateNote 模型页倍率下面那行实测价：直接对照「倍率 vs 真实积分单价」。
-   数据来自用量页同一个接口（最近 7 天），不打上游；没有样本就不显示。 */
-function cpRateNote(m) {
-  const s = mdSplitId(m && m.id || '');
-  const realm = String(m && m.realm || s.realm || 'cn');
-  const model = String(m && m.model || s.bare || '');
-  const p = cpByKey[realm + '\x00' + model];
-  if (!p || p.effective == null) return '';
-  const bits = [];
-  if (p.output != null) bits.push('出 ' + fmtPrice(p.output));
-  if (p.input != null) bits.push('入 ' + fmtPrice(p.input));
-  if (p.cache != null) bits.push('缓 ' + fmtPrice(p.cache));
-  const txt = bits.length ? '实测 ' + bits.join(' · ') + ' /1M' : '实测 有效 ' + fmtPrice(p.effective) + ' /1M';
-  const tip = '从真实 usage.credit 反推 · 样本 ' + fmtTok(p.samples) + ' · 置信度 ' + (p.confidence || 'none');
-  return '<div class="note" title="' + esc(tip) + '">' + esc(txt) + '</div>';
-}
-
+/* ── 模型目录（共享缓存快照）─────────────────────────────────────────── */
 let modelsInFlight = null;
 async function loadModels(force) {
   if (modelsInFlight) { await modelsInFlight; return; }
-  const tb = $('mdBody');
-  const btn = $('btnModels');
-  const done = force ? setBusy(btn, '获取中…') : null;
-  if (!mdAll.length || force) {
-    tb.innerHTML = '<tr><td colspan="7"><div class="empty inline">' + (force ? '正在向上游查询…' : '正在读取目录缓存…') + '</div></td></tr>';
+  const btn = $('btnMdReload');
+  const done = btn ? setBusy(btn, '刷新中…') : null;
+  if (!mdAll.length && $('mdDetailBody')) {
+    $('mdDetailBody').innerHTML = '<div class="mdv-empty">正在读取模型目录与价格账本…</div>';
   }
   modelsInFlight = (async () => {
+    const q = trangeQuery('mdRange', true);
+    const priceP = api('credit_prices?' + q.toString() + '&series=none')
+      .then(d => ({ data: d }))
+      .catch(e => ({ error: e.message }));
+    const probesP = api('model_probes').catch(() => ({ probes: {} }));
+    const overviewP = api('overview').catch(() => ({}));
+    const metricsP = api('request_metrics').catch(() => ({ recent: [] }));
+
+    let catalog = null, catalogErr = '';
     try {
-      const [d, pr, st, rm, cp] = await Promise.all([
-        force ? api('models/refresh', { method: 'POST' }) : api('models'),
-        api('model_probes').catch(() => ({})),
-        api('overview').catch(() => ({})),
-        api('request_metrics').catch(() => ({})),
-        api('credit_prices?hours=168').catch(() => ({})),
-      ]);
-      mdAll = d.models || [];
-      mdProbes = pr.probes || {};
-      mdLocks = Array.isArray(st.model_locks) ? st.model_locks : [];
-      mdRecent = Array.isArray(rm.recent) ? rm.recent : [];
-      cpByKey = {};
-      for (const row of ((cp && cp.models) || [])) {
-        if (row && row.model) cpByKey[String(row.realm || 'cn') + '\x00' + row.model] = row;
-      }
-      if (!mdAll.length) {
-        const msg = force ? '上游未返回模型' : '暂无缓存模型目录 · 可点击右上角「重新获取」拉取';
-        tb.innerHTML = '<tr><td colspan="7"><div class="empty inline">' + msg + '</div></td></tr>';
-        $('mdCount').textContent = '';
-        $('mdNote').textContent = force ? '上游未返回模型' : '缓存为空（点「重新获取」拉取）';
-        return;
-      }
-      mdProbeByKey = {};
-      for (const [k, v] of Object.entries(mdProbes)) {
-        const s = mdSplitId(k);
-        mdProbeByKey[s.realm + ':' + s.bare] = v;
-      }
-      mdProbeOf = m => mdProbeByKey[mdProbeKey(m)] || mdProbes[mdModelBare(m)] || undefined;
-      const hit = mdAll.filter(m => mdProbeOf(m)).length;
-      const hiddenN = Number(d.hidden_count) || 0;
-      const age = parseAPITime(d.fetched_at) ? ' · 更新于 ' + ago(d.fetched_at) : '';
-      $('mdNote').textContent = mdAll.length + ' 个模型 · 共享缓存快照' + age
-        + (hit ? ' · ' + hit + ' 个有实测上限' : '')
-        + (hiddenN ? ' · 已按 models.hidden 隐藏 ' + hiddenN + ' 个' : '');
-      mdVisible = 20;
-      renderModels();
+      catalog = force ? await api('models/refresh', { method: 'POST' }) : await api('models');
     } catch (e) {
-      mdAll = [];
-      tb.innerHTML = '<tr><td colspan="7"><div class="empty inline">' + esc(shortErr(e.message)) + '</div></td></tr>';
-      $('mdCount').textContent = '';
-      $('mdNote').textContent = '查询失败';
+      catalogErr = e.message || '读取模型目录失败';
+      // 「重新获取」打上游失败时仍退回共享缓存，别把整页清空。
+      try { catalog = await api('models'); } catch (e2) { /* 缓存也不可用 */ }
     }
+    const [price, probes, overview, metrics] = await Promise.all([priceP, probesP, overviewP, metricsP]);
+    mdApply(catalog, catalogErr, price, probes, overview, metrics);
   })();
   try {
     await modelsInFlight;
   } finally {
     modelsInFlight = null;
-    if (done) done('重新获取');
+    if (done) done('刷新');
   }
 }
 
-/* ── 模型筛选（按条件查询）───────────────────────────────────────────
-   模型目录一次拉全（几十条），筛选与排序全部在前端完成：改条件零延迟，且不会
-   因为调一次筛选就打一次上游——/panel/api/models 是直连上游的实时查询，很贵。
-   条件之间是 AND；每个条件为空即不参与判定。 */
+function mdApply(catalog, catalogErr, price, probes, overview, metrics) {
+  if (catalog && Array.isArray(catalog.models)) {
+    mdCatalog = catalog.models;
+    mdCatalogMeta = {
+      fetchedAt: parseAPITime(catalog.fetched_at),
+      hidden: Number(catalog.hidden_count) || 0,
+      cached: catalog.cached !== false,
+    };
+  }
+  mdCatalogError = catalogErr || '';
+  mdProbes = (probes && probes.probes) || {};
+  mdLocks = (overview && Array.isArray(overview.model_locks)) ? overview.model_locks : [];
+  mdRecent = (metrics && Array.isArray(metrics.recent)) ? metrics.recent : [];
+  mdProbeByKey = {};
+  for (const [k, v] of Object.entries(mdProbes || {})) {
+    const s = mdSplitId(k);
+    mdProbeByKey[s.realm + ':' + s.bare] = v;
+  }
+  mdProbeOf = m => mdProbeByKey[mdProbeKey(m)] || mdProbes[mdModelBare(m)] || undefined;
+
+  if (price && price.data && !price.error) {
+    const d = price.data;
+    const by = new Map();
+    for (const row of (d.models || [])) {
+      if (row && row.model) by.set(mdKeyOf(row.realm, row.model), row);
+    }
+    mdPrice = {
+      models: d.models || [], byKey: by, totals: d.totals || null, storage: d.storage || null,
+      tz: d.tz || '', tzOffset: Number(d.tz_offset) || 0,
+      nowHour: Number(d.now_hour) || 0, nowDow: Number(d.now_dow) || 0,
+      generated: d.generated || '', windowFrom: d.window_from || '', windowTo: d.window_to || '',
+      seriesTruncated: Number(d.series_truncated) || 0,
+      error: '', loaded: true,
+    };
+  } else {
+    mdPrice = Object.assign(mdEmptyPrice(), { error: (price && price.error) || '接口不可用', loaded: true });
+  }
+  mdRebuildModels();
+  mdSyncSelection();
+  mdRenderAll();
+  mdLoadedAt = Date.now();
+}
+
+function mdEmptyPrice() {
+  return {
+    models: [], byKey: new Map(), totals: null, storage: null, tz: '', tzOffset: 0,
+    nowHour: 0, nowDow: 0, generated: '', windowFrom: '', windowTo: '',
+    seriesTruncated: 0, error: '', loaded: false,
+  };
+}
+
+/* mdRebuildModels 把目录与价格按 (realm, model) 合并：目录里的模型挂 px；
+   账本里有、目录里没有的模型补一行「目录外」，避免调价/下架后价格凭空消失。 */
+function mdRebuildModels() {
+  const by = mdPrice.byKey || new Map();
+  const seen = new Set();
+  mdAll = [];
+  for (const m of mdCatalog) {
+    const copy = Object.assign({}, m);
+    const k = mdKeyFromModel(copy);
+    copy.px = by.get(k) || null;
+    seen.add(k);
+    mdAll.push(copy);
+  }
+  for (const [k, row] of by) {
+    if (seen.has(k)) continue;
+    mdAll.push({
+      id: String(row.realm || 'cn') + ':' + row.model, realm: row.realm || 'cn',
+      model: row.model, name: '', px: row, pxOnly: true,
+    });
+  }
+}
+
+/* ── 筛选 / 排序 ─────────────────────────────────────────────────────── */
 // mdRateValue 当前生效的积分倍率数值：优先促销价（限时免费 = 0），无倍率记为
 // Infinity 排到最后（排序时"没有价格"不该冒充最便宜）。
 function mdRateValue(m) {
@@ -1232,6 +1343,11 @@ function mdRateValue(m) {
   return Number.isFinite(n) ? n : Infinity;
 }
 
+// mdPxOf 模型上挂的实测价行（没有 = 无 credit 样本）。
+// 放在 mdRateValue 之后：前端契约测试从 mdRateValue 切到 mdItemHtml，
+// 这一段的函数必须自包含，不能引用切片外的状态。
+function mdPxOf(m) { return m && m.px ? m.px : null; }
+
 // mdSearchText 参与关键字搜索的字段（ID / 展示名 / 厂商 / 描述 / 标签）。
 function mdSearchText(m) {
   return [m.id, m.name, m.vendor, m.description, (m.tags || []).join(' ')]
@@ -1239,8 +1355,6 @@ function mdSearchText(m) {
 }
 
 // mdSplitId 拆出 {realm, bare}：兼容 cn:x / cn/x / 裸名（裸名 realm 为空串）。
-// 面板 API 现在同时下发 realm/model 字段，但旧 fixture 与历史数据只带 id，
-// 因此这里始终保留按 ID 解析的兜底；两种写法都解析，换 id_style 不受影响。
 function mdSplitId(id) {
   const s = String(id || '');
   const m = s.match(/^(cn|global)[:\/]/);
@@ -1274,6 +1388,10 @@ function mdMatch(m, f) {
   if (f.promo === 'promo' && factor == null && !m.promo_label) return false;
   if (f.promo === 'free' && !(factor === 0)) return false;
   if (f.promo === 'discount' && !(factor != null && factor > 0)) return false;
+  const px = mdPxOf(m);
+  if (f.promo === 'priced' && !(px && px.effective != null)) return false;
+  if (f.promo === 'split' && !(px && px.levels && px.levels.detected)) return false;
+  if (f.promo === 'none' && px && px.effective != null) return false;
   return true;
 }
 
@@ -1282,10 +1400,35 @@ function mdSortList(list, f) {
   f = f || mdFilter;
   const out = list.slice();
   const num = v => { const n = Number(v || 0); return Number.isFinite(n) ? n : 0; };
+  const pxNum = (m, key) => {
+    const px = mdPxOf(m);
+    if (!px) return NaN;
+    const n = Number(px[key]);
+    return Number.isFinite(n) ? n : NaN;
+  };
+  const asc = get => out.sort((a, b) => {
+    const av = get(a), bv = get(b);
+    const an = Number.isFinite(av), bn = Number.isFinite(bv);
+    if (!an && !bn) return String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
+    if (!an) return 1;
+    if (!bn) return -1;
+    return av - bv || String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
+  });
+  const desc = get => out.sort((a, b) => {
+    const av = get(a), bv = get(b);
+    const an = Number.isFinite(av), bn = Number.isFinite(bv);
+    if (!an && !bn) return String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
+    if (!an) return 1;
+    if (!bn) return -1;
+    return bv - av || String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
+  });
   if (f.sort === 'rate') out.sort((a, b) => mdRateValue(a) - mdRateValue(b));
-  else if (f.sort === 'context') out.sort((a, b) => num(b.context_length) - num(a.context_length));
-  else if (f.sort === 'output') out.sort((a, b) => num(b.max_output_tokens) - num(a.max_output_tokens));
+  else if (f.sort === 'context') desc(m => num(m.context_length));
+  else if (f.sort === 'output') desc(m => num(m.max_output_tokens));
   else if (f.sort === 'name') out.sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+  else if (f.sort === 'spend') desc(m => pxNum(m, 'credits'));
+  else if (f.sort === 'priceout') asc(m => pxNum(m, 'output'));
+  else if (f.sort === 'priceeff') asc(m => pxNum(m, 'effective'));
   return out;
 }
 
@@ -1346,82 +1489,869 @@ function mdAvailabilityOf(m, locks, recent) {
     tip: '尚无模型锁或近期真实请求记录；目录存在不代表当前账号有权限' };
 }
 
+// mdAvailabilityTag 可用性徽标（Global 专用；cn 返回空串）。
 function mdAvailabilityTag(m) {
   const av = mdAvailabilityOf(m);
   if (!av) return '';
   return ' <span class="tag ' + av.cls + ' md-avail" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>';
 }
 
-// mdRowHtml 单个模型行（纯渲染，便于独立测试）。
-function mdRowHtml(m, pr) {
-  const eff = (m.supported_efforts || []).slice();
-  if (m.can_disable_thinking && eff.length && !eff.includes('off')) eff.push('off（可关）');
-  // 档位胶囊用中性色：50 行 × 每行 2-4 个 amber 会把整张表染成一片黄，
-  // 反而看不出重点。真正需要跳出来的是"默认档"（绿）与"思考常开"（琥珀）。
-  const effs = eff.length ? eff.map(e => '<span class="tag mute">' + esc(e) + '</span>').join(' ')
-    : '<span class="muted">' + (m.supports_reasoning ? '固定档 · 默认 ' + esc(m.default_effort || '?') : '不支持思考') + '</span>';
-  // 能力徽标：默认模型 / 工具调用 / 视觉 / 纯推理（上游目录全字段透出，缺失不显示）
-  const caps = [];
-  if (m.is_default) caps.push('<span class="tag ok">默认</span>');
-  if (m.supports_tool_call) caps.push('<span class="tag mute">工具</span>');
-  if (m.supports_images) caps.push('<span class="tag mute">视觉</span>');
-  if (m.supports_reasoning && !m.can_disable_thinking) caps.push('<span class="tag warn">思考常开</span>');
-  const capHtml = caps.length ? caps.join(' ') : '';
-  const tip = m.description ? ' title="' + esc(m.description) + '"' : '';
-  return '<tr><td class="mark" aria-hidden="true"><i></i></td><td class="who"' + tip + '><div class="nm"><span class="mid">' + esc(m.id) + '</span>' + mdAvailabilityTag(m) + '</div>' +
-    '<div class="model-sub"><span class="id">' + esc(m.name || '') + '</span>' + capHtml + '</div></td>' +
-    '<td class="num">' + rateCell(m) + '</td>' +
-    '<td>' + (m.default_effort ? '<span class="tag ok">' + esc(m.default_effort) + '</span>' : '<span class="muted">—</span>') + '</td>' +
-    '<td class="efs">' + effs + '</td>' +
-    '<td class="num">' + (m.context_length ? Math.round(m.context_length / 1000) + 'K' : '—') + '</td>' +
-    outCell(m, pr) + '</tr>';
+/* ── 列表渲染 ────────────────────────────────────────────────────────── */
+function mdPriceSummaryHtml(px) {
+  if (!px) return '<span class="mdv-chip">无样本</span>';
+  if (px.mode === 'free') return '<span class="mdv-chip free">免费</span>';
+  const lv = (px.levels && px.levels.detected) ? px.levels : null;
+  if (lv) {
+    const peak = (px.peak && px.peak.output != null) ? px.peak.output : lv.peak;
+    const off = (px.off_peak && px.off_peak.output != null) ? px.off_peak.output : lv.off;
+    return '<span class="mdv-chip off" title="谷时输出价">谷 ' + esc(fmtPrice(off)) + '</span>' +
+      '<span class="mdv-chip peak" title="峰时输出价">峰 ' + esc(fmtPrice(peak)) + '</span>' +
+      '<span class="mdv-chip ratio" title="峰/谷倍数">×' + esc(mdRatioText(lv.ratio)) + '</span>';
+  }
+  if (px.output != null) return '<span class="mdv-chip" title="输出价">输出 ' + esc(fmtPrice(px.output)) + '</span>';
+  if (px.effective != null) return '<span class="mdv-chip" title="综合价">综合 ' + esc(fmtPrice(px.effective)) + '</span>';
+  return '<span class="mdv-chip">无三档</span>';
 }
 
-function renderModels() {
-  const tb = $('mdBody');
-  const list = mdSortList(mdAll.filter(m => mdMatch(m)));
-  const mobile = matchMedia('(max-width: 1000px)').matches;
-  const shown = mobile ? list.slice(0, mdVisible) : list;
-  if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="7"><div class="empty inline">没有符合当前筛选条件的模型</div></td></tr>';
-  } else {
-    tb.innerHTML = shown.map(m => mdRowHtml(m, mdProbeOf(m))).join('');
+function mdItemHtml(m) {
+  const key = mdKeyFromModel(m);
+  const realm = mdModelRealm(m) === 'global' ? 'Global' : 'CN';
+  const av = mdAvailabilityOf(m);
+  const px = mdPxOf(m);
+  const bare = mdModelBare(m) || '（目录外）';
+  const spend = (px && Number(px.tokens) > 0) ? (mdCreditShort(px.credits) + ' 积分') : '—';
+  const eff = (px && px.effective != null) ? fmtPrice(px.effective) : '—';
+  const on = key === mdSelKey;
+  return '<li><button type="button" class="mdv-item' + (on ? ' on' : '') + '" data-key="' + esc(mdDataKey(key)) + '"' +
+    (on ? ' aria-current="true"' : '') + '>' +
+    '<span class="mdv-item-top"><span class="mdv-item-id" title="' + esc(String(m.id || bare)) + '">' + esc(bare) + '</span>' +
+      '<span class="tag mute">' + realm + '</span>' +
+      (av ? '<span class="tag ' + av.cls + '" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>' : '') +
+      '<span class="mdv-item-spend" title="本区间真实扣除的积分' + (px && px.credits != null ? '：' + esc(fmtCredit(px.credits)) : '') + '">' + esc(spend) + '</span></span>' +
+    '<span class="mdv-item-bot">' + rateCell(m) + mdPriceSummaryHtml(px) +
+      '<span class="eff" title="有效价 = 区间实际扣除积分 ÷ token">有效 ' + esc(eff) + '</span></span>' +
+    '</button></li>';
+}
+
+function mdRenderSummary() {
+  const el = $('mdSum');
+  if (!el) return;
+  const t = mdPrice.totals || {};
+  const bits = [];
+  const range = trangeLabel('mdRange');
+  if (range) bits.push(range);
+  bits.push(mdAll.length ? mdAll.length + ' 个模型' : '目录为空');
+  if (mdPrice.loaded && !mdPrice.error) {
+    const priced = Number(t.models) || 0;
+    if (priced) {
+      bits.push(priced + ' 个有价格');
+      if (Number(t.split_models)) bits.push(Number(t.split_models) + ' 个有峰谷');
+      if (Number(t.samples)) bits.push(fmtTok(t.samples) + ' 样本 · 覆盖 ' + (Number(t.coverage_pct) || 0).toFixed(1) + '%');
+      if (Number(t.changes_7d)) bits.push('近 7 天调价 ' + Number(t.changes_7d) + ' 次');
+      if (mdPrice.storage && mdPrice.storage.since) bits.push('账本自 ' + String(mdPrice.storage.since).replace('T', ' '));
+    } else {
+      bits.push('还没有积分样本：发起一次带 usage.credit 的对话后回来');
+    }
+  } else if (mdPrice.error) {
+    bits.push('价格读取失败：' + mdPrice.error);
   }
+  if (mdCatalogError) bits.push('目录读取失败：' + mdCatalogError);
+  el.textContent = bits.filter(Boolean).join(' · ');
+  el.title = el.textContent;
+}
+
+function mdRenderList() {
+  const ul = $('mdList');
+  if (!ul) return;
+  const list = mdVisibleModels();
+  ul.innerHTML = list.length
+    ? list.map(mdItemHtml).join('')
+    : '<li class="mdv-empty">没有符合当前筛选条件的模型</li>';
   const filtered = list.length !== mdAll.length;
-  $('mdCount').textContent = !mdAll.length ? ''
-    : filtered ? '命中 ' + list.length + ' / ' + mdAll.length + ' 个模型'
-    : mdAll.length + ' 个模型';
-  $('mdCount').className = filtered ? 'note src-off' : 'note';
-  const more = $('btnMdMore');
-  if (more) {
-    const left = list.length - shown.length;
-    more.hidden = !(mobile && left > 0);
-    more.textContent = left > 0 ? '显示更多 20 个（剩余 ' + left + ' 个）' : '显示更多';
+  const count = $('mdCount');
+  if (count) {
+    count.textContent = filtered ? '命中 ' + list.length + ' / ' + mdAll.length : mdAll.length + ' 个模型';
+    count.className = filtered ? 'note src-off' : 'note';
+  }
+  const note = $('mdListNote');
+  if (note) note.textContent = list.length + ' / ' + mdAll.length;
+  const cntAll = $('mdCntAll'), cntCn = $('mdCntCn'), cntGl = $('mdCntGl');
+  const cn = mdAll.filter(m => mdModelRealm(m) !== 'global').length;
+  const gl = mdAll.length - cn;
+  if (cntAll) cntAll.textContent = mdAll.length ? ' ' + mdAll.length : '';
+  if (cntCn) cntCn.textContent = cn ? ' ' + cn : '';
+  if (cntGl) cntGl.textContent = gl ? ' ' + gl : '';
+  const foot = $('mdListFoot');
+  if (foot) {
+    const priced = mdAll.filter(m => mdPxOf(m) && mdPxOf(m).effective != null).length;
+    const split = mdAll.filter(m => mdPxOf(m) && mdPxOf(m).levels && mdPxOf(m).levels.detected).length;
+    foot.textContent = mdAll.length + ' 个模型 · ' + priced + ' 个有实测价' + (split ? ' · ' + split + ' 个有峰谷' : '') +
+      (mdCatalogMeta && mdCatalogMeta.fetchedAt ? ' · 目录 ' + ago(mdCatalogMeta.fetchedAt) : '') +
+      (mdCatalogMeta && mdCatalogMeta.hidden ? ' · 已隐藏 ' + mdCatalogMeta.hidden : '') +
+      (mdPrice.error ? ' · 价格读取失败' : '');
   }
 }
 
-function resetModelFilter() {
-  mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'default' };
-  mdVisible = 20;
-  $('mdQ').value = ''; $('mdRealm').value = ''; $('mdCap').value = '';
-  $('mdEffort').value = ''; $('mdPromo').value = ''; $('mdSort').value = 'default';
-  renderModels();
+function mdVisibleModels() { return mdSortList(mdAll.filter(m => mdMatch(m)), mdFilter); }
+function mdSelectedModel() { return mdAll.find(m => mdKeyFromModel(m) === mdSelKey) || null; }
+
+function mdSyncSelection() {
+  const list = mdVisibleModels();
+  if (!list.length) { mdSelKey = ''; return null; }
+  let sel = list.find(m => mdKeyFromModel(m) === mdSelKey);
+  if (!sel) { sel = list[0]; mdSelKey = mdKeyFromModel(sel); }
+  return sel;
 }
 
-// 筛选控件：输入框防抖 120ms（长列表逐字符重排不必每键一次），下拉即时。
-let mdQTimer = null;
-$('mdQ').oninput = () => {
-  clearTimeout(mdQTimer);
-  mdQTimer = setTimeout(() => { mdFilter.q = $('mdQ').value.trim(); mdVisible = 20; renderModels(); }, 120);
+/* ── 详情：模型概览 + 价格 + 走势 + 口径 ─────────────────────────────── */
+function mdKv(label, valueHtml) {
+  return '<div><span class="k">' + esc(label) + '</span><span class="v">' + valueHtml + '</span></div>';
+}
+
+function mdEffortChips(m) {
+  const order = ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const eff = Array.isArray(m.supported_efforts) ? m.supported_efforts.slice() : [];
+  const def = String(m.default_effort || '');
+  const bits = [];
+  for (const e of order) {
+    if (e === 'off') {
+      if (m.can_disable_thinking) bits.push('<span class="tag mute">off（可关）</span>');
+      continue;
+    }
+    if (eff.indexOf(e) < 0) continue;
+    bits.push('<span class="tag ' + (e === def ? 'ok' : 'mute') + '">' + esc(e) + (e === def ? ' · 默认' : '') + '</span>');
+  }
+  for (const e of eff) {
+    if (order.indexOf(e) < 0) bits.push('<span class="tag mute">' + esc(e) + '</span>');
+  }
+  if (bits.length) return bits.join(' ');
+  if (m.supports_reasoning) return '<span class="muted">固定档 · 默认 ' + esc(def || '?') + '</span>';
+  return '<span class="muted">不支持思考</span>';
+}
+
+function mdModelCard(m) {
+  const realm = mdModelRealm(m);
+  const bare = mdModelBare(m);
+  const px = mdPxOf(m);
+  const av = mdAvailabilityOf(m);
+  const pr = mdProbeOf(m);
+  const caps = [];
+  if (m.is_default) caps.push('<span class="tag ok">默认模型</span>');
+  if (m.supports_tool_call) caps.push('<span class="tag mute">工具调用</span>');
+  if (m.supports_images) caps.push('<span class="tag mute">视觉</span>');
+  if (m.supports_reasoning) {
+    caps.push('<span class="tag ' + (m.can_disable_thinking ? 'mute' : 'warn') + '">' +
+      (m.can_disable_thinking ? '思考可关' : '思考常开') + '</span>');
+  }
+  const spend = (px && Number(px.tokens) > 0) ? (mdCreditShort(px.credits) + ' 积分') : '—';
+  const sub = [m.name && m.name !== bare ? m.name : '', m.vendor || ''].filter(Boolean).join(' · ');
+  const desc = m.description ? '<span class="who-desc">' + esc(m.description) + '</span>' : '';
+  const fullId = (realm === 'global' ? 'global:' : 'cn:') + bare;
+  return '<div class="box mdv-model">' +
+    '<header><div class="mdv-model-hd"><span class="mdv-model-id">' + esc(bare || '（目录外模型）') + '</span>' +
+      '<span class="tag mute">' + (realm === 'global' ? 'Global' : 'CN') + '</span>' +
+      (av ? '<span class="tag ' + av.cls + '" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>' : '') +
+      (m.pxOnly ? '<span class="tag warn">目录外</span>' : '') +
+    '</div><span class="grow"></span>' +
+    '<span class="note">倍率 ' + rateCell(m) + '</span>' +
+    '<span class="note" title="本区间真实扣除的积分">区间扣费 ' + esc(spend) + '</span></header>' +
+    '<div class="pad">' +
+      ((sub || desc) ? '<div class="mdv-model-sub">' + (sub ? '<span>' + esc(sub) + '</span>' : '') + desc + '</div>' : '') +
+      '<div class="mdv-kv">' +
+        mdKv('上下文', m.context_length ? esc(fmtK(m.context_length)) : '<span class="muted">—</span>') +
+        mdKv('最大输出', mdOutBadge(m, pr)) +
+        mdKv('默认档', m.default_effort ? '<span class="tag ok">' + esc(m.default_effort) + '</span>' : '<span class="muted">—</span>') +
+        mdKv('支持档位', mdEffortChips(m)) +
+        mdKv('能力', caps.length ? caps.join(' ') : '<span class="muted">目录未标注</span>') +
+        mdKv('模型 ID', '<span class="mono">' + esc(fullId) + '</span>') +
+      '</div>' +
+      '<div class="note mdv-effort-note">思考档位影响生成多少思考/输出 token；面板的实测单价按模型汇总，不按档位分档。</div>' +
+    '</div></div>';
+}
+
+function mdConfTag(confidence, mode) {
+  if (mode === 'free') return '<span class="tag ok">免费</span>';
+  const map = { high: ['ok', '置信度 高'], mid: ['warn', '置信度 中'], low: ['mute', '置信度 低'], none: ['mute', '无置信度'] };
+  const v = map[confidence] || map.none;
+  return '<span class="tag ' + v[0] + '">' + v[1] + '</span>';
+}
+
+function mdChangeBits(px) {
+  const bits = [];
+  const ch = px && px.change;
+  if (ch && ch.effective != null) {
+    const cls = Number(ch.effective) > 0 ? 'up' : (Number(ch.effective) < 0 ? 'down' : 'sub');
+    bits.push('<span class="' + cls + '">综合价较上期 ' + esc(fmtPctSigned(ch.effective)) + '</span>');
+  }
+  const lc = px && px.last_change;
+  if (lc && lc.at) {
+    bits.push('<span class="sub">最近调价 ' + esc(mdTimeText(lc.at)) + ' ' + esc(fmtPctSigned(lc.pct)) + '</span>');
+  }
+  return bits;
+}
+
+function mdCell(v) {
+  if (v == null) return '<span class="muted">—</span>';
+  return esc(fmtPrice(v));
+}
+
+function mdPriceTableHtml(px) {
+  const peak = px.peak || {};
+  const off = px.off_peak || {};
+  const rows = [['输入', 'input'], ['缓存', 'cache'], ['输出', 'output']];
+  let out = '<div class="mdv-price-hd"><span class="lb">峰时 vs 谷时</span>' +
+    '<span class="note">单位 积分 / 百万 token · 各自档内小时拟合的中位价</span></div>' +
+    '<table class="mdv-tbl"><thead><tr><th>指标</th><th class="num">谷时</th><th class="num">峰时</th><th class="num">峰谷比</th></tr></thead><tbody>';
+  for (const pair of rows) {
+    const label = pair[0], key = pair[1];
+    const a = off[key], b = peak[key];
+    const ratio = (a != null && b != null && Number(a) > 0) ? Number(b) / Number(a) : null;
+    out += '<tr><td>' + label + '</td><td class="num">' + mdCell(a) + '</td><td class="num">' + mdCell(b) +
+      '</td><td class="num ratio">' + (ratio ? '×' + esc(mdRatioText(ratio)) : '—') + '</td></tr>';
+  }
+  out += '</tbody></table>';
+  return out;
+}
+
+function mdMixHtml(px) {
+  if (!px.mix || px.mix.peak == null || px.mix.off == null) return '';
+  const peakShare = px.peak && px.peak.share != null ? Math.round(Number(px.peak.share) * 100) : null;
+  const offShare = px.off_peak && px.off_peak.share != null ? Math.round(Number(px.off_peak.share) * 100) : null;
+  const shareText = (peakShare != null && offShare != null) ? '峰时 token 占 ' + peakShare + '% · 谷时 ' + offShare + '%' : '';
+  return '<div class="mdv-mix">同一份 token 结构折算：谷时 <b>' + esc(fmtPrice(px.mix.off)) + '</b> · 你实际 <b>' +
+    esc(fmtPrice(px.effective)) + '</b> · 峰时 <b>' + esc(fmtPrice(px.mix.peak)) + '</b></div>' +
+    '<div class="note">' + esc(shareText) +
+    (shareText ? ' · ' : '') + '综合价受缓存命中率影响，横向比较模型请看输出价。</div>';
+}
+
+function mdNextSwitchText(m, px) {
+  const st = (mdSeries && mdSeries.key === mdKeyFromModel(m)) ? mdSeries : null;
+  const prof = st && st.profile;
+  const now = px && px.now;
+  if (!prof || !now || !now.tier) return '下次切换：等时段表加载后显示';
+  const by = new Map(prof.map(c => [c.dow * 24 + c.hour, c]));
+  for (let i = 1; i <= 24; i++) {
+    const h = (now.hour + i) % 24;
+    const c = by.get(now.dow * 24 + h);
+    if (c && c.tier && c.tier !== now.tier) return '下次切换：' + mdPad2(h) + ':00 转' + mdTierLabel(c.tier);
+  }
+  return '今天不再切换';
+}
+
+function mdRuns(arr, want) {
+  const out = [];
+  let start = -1;
+  for (let i = 0; i <= arr.length; i++) {
+    const ok = i < arr.length && arr[i] === want;
+    if (ok && start < 0) start = i;
+    if (!ok && start >= 0) { out.push([start, i - 1]); start = -1; }
+  }
+  return out;
+}
+
+/* mdTodayRanges 用「今天这一行」的时段表给出一句话摘要。 */
+function mdTodayRanges(m) {
+  const st = (mdSeries && mdSeries.key === mdKeyFromModel(m)) ? mdSeries : null;
+  const prof = st && st.profile;
+  if (!prof || !prof.length) return '';
+  const dow = Number(mdPrice.nowDow) || 0;
+  const row = [];
+  const by = new Map(prof.map(c => [c.dow * 24 + c.hour, c]));
+  for (let h = 0; h < 24; h++) {
+    const c = by.get(dow * 24 + h);
+    row.push(c ? (c.tier || '') : '');
+  }
+  const peaks = mdRuns(row, 'peak');
+  const offs = mdRuns(row, 'off');
+  if (!peaks.length && offs.length) return '今天全谷时';
+  if (!peaks.length) return '今天没有可用时段样本';
+  const peakText = peaks.map(r => mdPad2(r[0]) + '–' + mdPad2((r[1] + 1) % 24)).join('、');
+  return '今天峰时 ' + peakText + (offs.length ? '；其余谷时' : '');
+}
+
+function mdNowHtml(m, px) {
+  const now = px && px.now;
+  if (!now) {
+    return '<div class="mdv-now tier-none"><div class="mdv-now-rail"></div><div class="mdv-now-body">' +
+      '<div class="mdv-now-hd"><b>当前时段无样本</b><span>' + esc(mdNowClockText()) + '</span></div>' +
+      '<div class="mdv-now-sub">' + esc(mdTodayRanges(m) || '时段表样本不足；下面的峰谷价仍是整个识别窗口的实测值。') + '</div>' +
+      '</div></div>';
+  }
+  const tier = now.tier || '';
+  const lv = (px.levels && px.levels.detected) ? px.levels : null;
+  const cut = (lv && Number(lv.peak) > 0 && now.output != null) ? Math.max(0, 1 - Number(now.output) / Number(lv.peak)) : null;
+  const fallback = now.fallback === 'hour' ? '（按最近 ' + mdPad2(now.ref_hour) + ':00 估算）'
+    : (now.fallback === 'dow' ? '（按最近同小时样本估算）' : '');
+  const peak = px.peak || {};
+  const peakLine = (lv && peak.output != null)
+    ? '峰时对应 ' + [peak.input, peak.cache, peak.output].map(v => v == null ? '—' : fmtPrice(v)).join(' / ')
+    : '';
+  return '<div class="mdv-now tier-' + esc(tier || 'none') + '"><div class="mdv-now-rail"></div><div class="mdv-now-body">' +
+    '<div class="mdv-now-hd"><b>现在 · ' + esc(mdTierLabel(tier)) + '</b><span>' + esc(mdNowClockText()) + esc(fallback) + '</span>' +
+      (cut != null && cut > 0.01 ? '<span class="tag mute">比峰时低 ' + Math.round(cut * 100) + '%</span>' : '') + '</div>' +
+    '<div class="mdv-now-num"><span class="lb">输出价</span><b>' + esc(fmtPrice(now.output)) + '</b><span class="unit">积分 / 百万 token</span></div>' +
+    '<div class="mdv-now-sub">输入 ' + esc(fmtPrice(now.input)) + ' · 缓存 ' + esc(fmtPrice(now.cache)) + ' · 有效 ' + esc(fmtPrice(now.effective)) + '</div>' +
+    (peakLine ? '<div class="mdv-now-sub note">' + esc(peakLine) + '</div>' : '') +
+    '<div class="mdv-now-next">' + esc(mdNextSwitchText(m, px)) + '</div>' +
+    '</div></div>';
+}
+
+function mdHeatCellLabel(c, dow, hour) {
+  const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  const base = days[dow] + ' ' + mdPad2(hour) + ':00 ' + (c && c.tier ? mdTierLabel(c.tier) : '无样本');
+  if (!c) return base;
+  const bits = [];
+  if (c.input != null) bits.push('输入 ' + fmtPrice(c.input));
+  if (c.cache != null) bits.push('缓存 ' + fmtPrice(c.cache));
+  if (c.output != null) bits.push('输出 ' + fmtPrice(c.output));
+  if (c.effective != null) bits.push('有效 ' + fmtPrice(c.effective));
+  return base + (bits.length ? ' · ' + bits.join(' · ') : '') + ' · 样本 ' + fmtTok(c.n);
+}
+
+function mdHeatInfoHtml(m, dow, hour) {
+  const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  const st = (mdSeries && mdSeries.key === mdKeyFromModel(m)) ? mdSeries : null;
+  const prof = st && st.profile;
+  if (!prof) {
+    if (st && st.loading) return '时段表加载中…';
+    return '点格子看该小时三档价';
+  }
+  const c = prof.find(x => x.dow === dow && x.hour === hour) || null;
+  if (!c) return days[dow] + ' ' + mdPad2(hour) + ':00 · 无样本';
+  const bits = [];
+  if (c.input != null) bits.push('输入 ' + fmtPrice(c.input));
+  if (c.cache != null) bits.push('缓存 ' + fmtPrice(c.cache));
+  if (c.output != null) bits.push('输出 ' + fmtPrice(c.output));
+  if (c.effective != null) bits.push('有效 ' + fmtPrice(c.effective));
+  return '<b>' + days[dow] + ' ' + mdPad2(hour) + ':00 · ' + esc(mdTierLabel(c.tier)) + '</b> · ' +
+    esc(bits.join(' · ')) + ' · 样本 ' + esc(fmtTok(c.n));
+}
+
+function mdHeatHtml(m, px) {
+  const st = (mdSeries && mdSeries.key === mdKeyFromModel(m)) ? mdSeries : null;
+  const head = '<div class="mdv-heat-title"><span>时段价差（星期 × 小时）</span><span class="note">' +
+    esc(mdTodayRanges(m)) + '</span></div>';
+  if (!st) {
+    return '<div class="mdv-heat">' + head + '<div class="us-empty">正在读取时段样本…</div></div>';
+  }
+  if (st && st.loading && !st.profile) {
+    return '<div class="mdv-heat">' + head + '<div class="us-empty">正在读取时段样本…</div></div>';
+  }
+  if (st && st.error) {
+    return '<div class="mdv-heat">' + head + '<div class="us-empty">时段表读取失败：' + esc(shortErr(st.error)) + '</div></div>';
+  }
+  const prof = st && st.profile;
+  if (!prof || !prof.length) {
+    return '<div class="mdv-heat">' + head + '<div class="us-empty">本区间没有可用的时段样本。</div></div>';
+  }
+  const by = new Map(prof.map(c => [c.dow * 24 + c.hour, c]));
+  const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  const nowDow = Number(mdPrice.nowDow) || 0;
+  const nowHour = Number(mdPrice.nowHour) || 0;
+  let out = '<div class="mdv-heat">' + head;
+  for (let d = 0; d < 7; d++) {
+    out += '<div class="mdv-heat-grid">';
+    out += '<span class="mdv-heat-day' + (d === nowDow ? ' today' : '') + '">' + days[d] + '</span>';
+    for (let h = 0; h < 24; h++) {
+      const c = by.get(d * 24 + h) || null;
+      const tier = c && c.tier ? c.tier : 'none';
+      const label = mdHeatCellLabel(c, d, h);
+      out += '<button type="button" class="mdv-heat-cell tier-' + tier +
+        (d === nowDow && h === nowHour ? ' now' : '') + '" data-dow="' + d + '" data-hour="' + h +
+        '" aria-label="' + esc(label) + '" title="' + esc(label) + '"></button>';
+    }
+    out += '</div>';
+  }
+  out += '<div class="mdv-heat-grid mdv-heat-x"><span></span>';
+  for (let h = 0; h < 24; h++) out += '<span class="mdv-heat-hour">' + (h % 3 === 0 ? mdPad2(h) : '') + '</span>';
+  out += '</div>';
+  out += '<div class="mdv-heat-legend">' +
+    '<span><i style="background:var(--warn)"></i>峰时</span>' +
+    '<span><i style="background:var(--accent)"></i>谷时</span>' +
+    '<span><i style="background:var(--ok)"></i>免费</span>' +
+    '<span><i style="background:var(--line-soft)"></i>无样本</span>' +
+    '<span>点格子看该小时三档价</span></div>';
+  out += '<div class="mdv-heat-info" id="mdHourInfo">' + mdHeatInfoHtml(m, nowDow, nowHour) + '</div>';
+  out += '</div>';
+  return out;
+}
+
+function mdSplitBody(m, px) {
+  return '<div class="mdv-price-grid">' +
+    '<div class="mdv-price-l">' + mdNowHtml(m, px) + '</div>' +
+    '<div class="mdv-price-r">' + mdPriceTableHtml(px) + mdMixHtml(px) + '</div>' +
+    '</div>' + mdHeatHtml(m, px);
+}
+
+function mdSingleBody(m, px) {
+  const rows = [['输入', px.input], ['缓存', px.cache], ['输出', px.output], ['有效价', px.effective]];
+  const note = px.mode === '1p'
+    ? '样本不足或档位无法分离，只能给有效价；缺失档位显示 —。'
+    : '本区间未观察到时段价差（小时价差 < 15%、两档之间没有断层，或样本不足），只显示单一价格。';
+  return '<div class="pad">' +
+    '<div class="note mdv-single-note">' + note + '</div>' +
+    '<div class="mdv-kv">' + rows.map(r => mdKv(r[0], r[1] == null ? '<span class="muted">—</span>' : '<b>' + esc(fmtPrice(r[1])) + '</b>')).join('') + '</div>' +
+    '<div class="note mdv-single-foot">单位：积分 / 百万 token。三档系数来自小时拟合；样本不足时只给有效价，缺失档位显示 —。</div>' +
+    '</div>';
+}
+
+function mdFreeBody() {
+  return '<div class="pad"><div class="mdv-now tier-free"><div class="mdv-now-rail"></div><div class="mdv-now-body">' +
+    '<div class="mdv-now-hd"><b>实测免费</b><span>本区间所有样本的 usage.credit 都是 0</span></div>' +
+    '<div class="mdv-now-sub">没有可比较的峰谷价差；免费时段不会产生扣费。</div>' +
+    '</div></div></div>';
+}
+
+function mdPriceCard(m) {
+  const px = mdPxOf(m);
+  let body;
+  if (!px || px.mode === 'none') {
+    body = '<div class="mdv-empty">这个模型在本区间没有带 usage.credit 的样本。<br>' +
+      '上游不返回 credit 的模型只能显示目录信息；换更长的时间范围，或发起一次对话后再看。</div>';
+  } else if (px.mode === 'free') {
+    body = mdFreeBody(px);
+  } else if (px.levels && px.levels.detected) {
+    body = mdSplitBody(m, px);
+  } else {
+    body = mdSingleBody(m, px);
+  }
+  const conf = px ? mdConfTag(px.confidence, px.mode) : '';
+  const bits = mdChangeBits(px);
+  const foot = bits.length
+    ? bits.join(' · ')
+    : '倍率只是上游标签，不参与计算。';
+  return '<div class="box mdv-price">' +
+    '<header><h3>实测积分价格<span class="hint">从真实 usage.credit 反推 · 积分/百万 token</span></h3>' +
+    '<span class="grow"></span>' + conf + '<span class="note">' + esc(trangeLabel('mdRange')) + ' · ' + esc(mdTzLabel()) + '</span></header>' +
+    body +
+    '<div class="mdv-price-foot">' + foot +
+    (px && px.levels && px.levels.detected ? ' · 峰谷识别窗口 ' + esc(mdValsWindow(px)) : '') + '</div>' +
+    '</div>';
+}
+
+function mdValsWindow(px) {
+  const lv = px && px.levels;
+  if (!lv || !lv.from || !lv.to) return '最近 14 天';
+  return mdTimeText(lv.from) + ' → ' + mdTimeText(lv.to);
+}
+
+function mdChartCard(m) {
+  const tabs = [['output', '输出'], ['input', '输入'], ['cache', '缓存'], ['effective', '有效']]
+    .map(p => '<button type="button" data-metric="' + p[0] + '" class="' + (p[0] === mdMetric ? 'on' : '') + '">' + p[1] + '</button>').join('');
+  return '<div class="box mdv-chart"><header class="mdv-chart-hd"><h3>价格走势<span class="hint">按小时出点；峰段带底纹</span></h3>' +
+    '<span class="grow"></span>' +
+    '<span class="vtabs mdv-metrics" id="mdMetrics" role="group" aria-label="价格指标">' + tabs + '</span>' +
+    '<span class="note" id="mdChartNote">—</span></header>' +
+    '<div class="uschart-body mdv-chart-body" id="mdChart"></div></div>';
+}
+
+function mdMetaCard(m) {
+  const px = mdPxOf(m) || {};
+  const st = mdSeries && mdSeries.key === mdKeyFromModel(m) ? mdSeries : null;
+  const lvCount = st && st.profile ? String(st.profile.length) + ' 个有样本的时段格' : '—';
+  const rows = [
+    ['样本', fmtTok(px.samples) + ' / 请求 ' + (px.requests != null ? fmtTok(px.requests) : '—')],
+    ['覆盖率', px.coverage_pct != null ? Number(px.coverage_pct).toFixed(1) + '%' : '—'],
+    ['价格样本', fmtTok(px.price_samples)],
+    ['缓存样本', fmtTok(px.cache_samples) + (px.cache_hit_rate != null ? ' · 命中率 ' + Number(px.cache_hit_rate).toFixed(1) + '%' : '')],
+    ['拟合', (px.mode || '—') + (px.r2 != null ? ' · R² ' + Number(px.r2).toFixed(3) : '') + ' · 置信度 ' + (px.confidence || 'none')],
+    ['价格窗口', mdTimeText(px.price_from) + ' → ' + mdTimeText(px.price_to)],
+    ['峰谷窗口', px.levels ? mdTimeText(px.levels.from) + ' → ' + mdTimeText(px.levels.to) : '未识别'],
+    ['时段表', lvCount + (mdPrice.tz ? ' · 按 ' + mdTzLabel() : '')],
+    ['首/末观测', mdTimeText(px.first_seen) + ' / ' + mdTimeText(px.last_seen)],
+    ['账本', mdPrice.storage && mdPrice.storage.since ? '自 ' + String(mdPrice.storage.since).replace('T', ' ') : '—'],
+  ];
+  return '<details class="box mdv-meta"><summary>口径与样本</summary><div class="pad">' +
+    '<div class="mdv-kv">' + rows.map(r => mdKv(r[0], esc(r[1]))).join('') + '</div>' +
+    '<div class="note mdv-meta-note">三档：y ≈ 输入×未命中 prompt + 缓存×命中 prompt + 输出×completion，' +
+    '用非负最小二乘拟合；有效价 = Σcredit ÷ Σtoken，不依赖拟合。' +
+    '峰谷：窗口内小时拟合按输出价做对数 2-means，要求倍数 ≥1.15、两簇之间有断层、且两档在时间上交错出现，' +
+    '识别窗口最多最近 14 天。免费小时单独标「免费」，不参与峰谷。' +
+    '缺失档位一律显示 —，不编数字。</div>' +
+    '</div></details>';
+}
+
+function mdRenderDetail(m) {
+  const body = $('mdDetailBody');
+  if (!body) return;
+  if (!m) {
+    body.innerHTML = '<div class="mdv-empty">没有可显示的模型。</div>';
+    return;
+  }
+  body.innerHTML = mdModelCard(m) + mdPriceCard(m) + mdChartCard(m) + mdMetaCard(m);
+  mdRenderChart(m);
+}
+
+/* ── 走势图 ──────────────────────────────────────────────────────────── */
+function mdLevelValue(m, metric, which) {
+  const px = mdPxOf(m);
+  if (!px || !px.levels || !px.levels.detected) return null;
+  const lv = which === 'peak' ? px.peak : px.off_peak;
+  if (!lv) return null;
+  const v = metric === 'effective' ? lv.effective : lv[metric];
+  return (v == null || !Number.isFinite(Number(v))) ? null : Number(v);
+}
+
+function mdPointTip(p, label) {
+  const tier = p.tier ? mdTierLabel(p.tier) : '';
+  return String(p.raw).replace('T', ' ') + '  ' + label + ' ' + fmtPrice(p.v) +
+    (tier ? ' · ' + tier : '') + (p.eff != null ? ' · 有效 ' + fmtPrice(p.eff) : '') +
+    ' · 样本 ' + fmtTok(p.samples);
+}
+
+function mdRenderChart(m) {
+  const host = $('mdChart');
+  if (!host || !m) return;
+  const noteEl = $('mdChartNote');
+  const st = (mdSeries && mdSeries.key === mdKeyFromModel(m)) ? mdSeries : null;
+  if (!st || (st.loading && !(st.points || []).length)) {
+    host.innerHTML = '<div class="us-empty">正在读取价格走势…</div>';
+    if (noteEl) noteEl.textContent = '—';
+    return;
+  }
+  if (st.error) {
+    host.innerHTML = '<div class="us-empty">读取走势失败：' + esc(shortErr(st.error)) + '</div>';
+    if (noteEl) noteEl.textContent = '读取失败';
+    return;
+  }
+  const pts = [];
+  for (const p of st.points || []) {
+    if (!p || p.model !== m.model) continue;
+    if (String(p.realm || 'cn') !== String(m.realm || 'cn')) continue;
+    const v = mdMetric === 'effective' ? p.effective : p[mdMetric];
+    const t = parsePointTime(p);
+    if (t === null || v == null || !Number.isFinite(Number(v))) continue;
+    pts.push({ t: t, raw: p.t, scope: p.scope, v: Number(v), tier: p.tier || '', samples: p.samples, eff: p.effective });
+  }
+  const label = mdMetricLabel(mdMetric);
+  if (!pts.length) {
+    host.innerHTML = '<div class="us-empty">该模型在区间内没有「' + esc(label) +
+      '」的可绘制点；样本不足或该档位无法分离时，请切到「有效价」。</div>';
+    if (noteEl) noteEl.textContent = '—';
+    return;
+  }
+  pts.sort((a, b) => a.t - b.t);
+  const W = typeof chartWidth === 'function' ? chartWidth(host, 1200, 320, 1400) : 1200;
+  const H = 250, PL = 62, PR = 16, PT = 20, PB = 30;
+  const iw = W - PL - PR, ih = H - PT - PB, yBase = PT + ih;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const span = Math.max(1, t1 - t0);
+  const lvPeak = mdMetric === 'effective' ? null : mdLevelValue(m, mdMetric, 'peak');
+  const lvOff = mdMetric === 'effective' ? null : mdLevelValue(m, mdMetric, 'off');
+  const max = Math.max(0, ...pts.map(p => p.v), lvPeak || 0, lvOff || 0);
+  const step = typeof niceStep === 'function' ? niceStep(max || 1, 4) : (max || 1);
+  const axisMax = Math.max(step * 4, max || 1);
+  const xOf = t => pts.length === 1 ? PL + iw / 2 : PL + (t - t0) / span * iw;
+  const yOf = v => yBase - ih * Math.max(0, Math.min(1, v / axisMax));
+
+  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' +
+    esc((m.model || '') + ' ' + label + '走势') + '" preserveAspectRatio="xMidYMid meet">';
+  for (let i = 0; i <= 4; i++) {
+    const y = yBase - ih * i / 4;
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) + '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end">' + esc(fmtPrice(axisMax * i / 4)) + '</text>';
+  }
+  // 峰时底纹：相邻峰时点连成一段底色（日点 tier 为空，不画）。
+  const half = pts.length > 1 ? Math.min(30, (xOf(pts[1].t) - xOf(pts[0].t)) / 2) : 6;
+  let bStart = null, bEnd = null;
+  const flushBand = () => {
+    if (bStart === null) return;
+    const x = Math.max(PL, bStart);
+    const w = Math.max(1, Math.min(W - PR, bEnd) - x);
+    if (w > 0) out += '<rect class="peakband" x="' + x.toFixed(1) + '" y="' + PT + '" width="' + w.toFixed(1) + '" height="' + ih + '"/>';
+    bStart = null;
+    bEnd = null;
+  };
+  for (const p of pts) {
+    if (p.tier === 'peak') {
+      const x = xOf(p.t);
+      if (bStart === null) bStart = x - half;
+      bEnd = x + half;
+    } else {
+      flushBand();
+    }
+  }
+  flushBand();
+  // 峰/谷参考线：只对三档指标画（有效价是混合值，没有水平参考意义）。
+  const levelLine = (v, cls, text) => {
+    if (v == null || !Number.isFinite(v) || v > axisMax) return;
+    const y = yOf(v);
+    out += '<line class="lvl ' + cls + '" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) + '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="lvl-label ' + cls + '" x="' + (W - PR) + '" y="' + (y - 4).toFixed(1) + '" text-anchor="end">' + esc(text) + '</text>';
+  };
+  levelLine(lvPeak, 'lvl-peak', '峰 ' + fmtPrice(lvPeak));
+  levelLine(lvOff, 'lvl-off', '谷 ' + fmtPrice(lvOff));
+  // 断档 >3h（小时）/ >36h（日）就断开，避免把没请求的时段画成一条平滑上涨的线。
+  const gapLimit = (pts[0].scope === 'day' ? 36 : 3) * 3600 * 1000;
+  const segs = [];
+  let cur = [];
+  for (const p of pts) {
+    if (cur.length && p.t - cur[cur.length - 1].t > gapLimit) { segs.push(cur); cur = []; }
+    cur.push(p);
+  }
+  if (cur.length) segs.push(cur);
+  for (const seg of segs) {
+    if (seg.length < 2) continue;
+    let area = 'M' + xOf(seg[0].t).toFixed(1) + ',' + yBase.toFixed(1);
+    for (const p of seg) area += ' L' + xOf(p.t).toFixed(1) + ',' + yOf(p.v).toFixed(1);
+    area += ' L' + xOf(seg[seg.length - 1].t).toFixed(1) + ',' + yBase.toFixed(1) + ' Z';
+    out += '<path class="mdarea" d="' + area + '"/>';
+    out += '<polyline class="mdline" points="' + seg.map(p => xOf(p.t).toFixed(1) + ',' + yOf(p.v).toFixed(1)).join(' ') + '"/>';
+  }
+  if (pts.length <= 60) {
+    for (const p of pts) {
+      out += '<g><title>' + esc(mdPointTip(p, label)) + '</title>' +
+        '<circle class="mddot" cx="' + xOf(p.t).toFixed(1) + '" cy="' + yOf(p.v).toFixed(1) + '" r="2.6"/></g>';
+    }
+  }
+  if (pts.length > 60 && pts.length <= 400) {
+    for (const p of pts) {
+      const x = xOf(p.t) - half;
+      out += '<rect class="mdhit" x="' + x.toFixed(1) + '" y="' + PT + '" width="' + (half * 2).toFixed(1) +
+        '" height="' + ih + '"><title>' + esc(mdPointTip(p, label)) + '</title></rect>';
+    }
+  }
+  // 最近调价：窗口内有就画虚线 + 标签。
+  const lc = mdPxOf(m) && mdPxOf(m).last_change;
+  const lcAt = lc && lc.at ? parseAPITime(lc.at) : 0;
+  if (lcAt && lcAt >= t0 && lcAt <= t1) {
+    const x = xOf(lcAt);
+    out += '<line class="mdmark" x1="' + x.toFixed(1) + '" y1="' + PT + '" x2="' + x.toFixed(1) + '" y2="' + yBase + '"/>';
+    const anchor = x > W - PR - 90 ? 'end' : 'start';
+    out += '<text class="mdmark-label" x="' + (anchor === 'end' ? x - 4 : x + 4).toFixed(1) +
+      '" y="' + (PT + 10) + '" text-anchor="' + anchor + '">调价 ' + esc(fmtPctSigned(lc.pct)) + '</text>';
+  }
+  out += '<line class="ax" x1="' + PL + '" y1="' + yBase + '" x2="' + (W - PR) + '" y2="' + yBase + '"/>';
+  const TICKS = Math.min(W < 420 ? 2 : (W < 700 ? 3 : (W < 900 ? 5 : 6)), pts.length);
+  const used = new Set();
+  for (let k = 0; k < TICKS; k++) {
+    const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
+    let bi = 0, best = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const dd = Math.abs(pts[i].t - target);
+      if (dd < best) { best = dd; bi = i; }
+    }
+    if (used.has(bi)) continue;
+    used.add(bi);
+    const p = pts[bi];
+    const cx = xOf(p.t);
+    const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) + '" y="' + (PT + ih + 15) +
+      '" text-anchor="' + anchor + '">' + esc(fmtAxisTimeLabel(p.t, t0, t1, p.scope)) + '</text>';
+  }
+  out += '</svg>';
+  host.innerHTML = out;
+  const last = pts[pts.length - 1];
+  if (noteEl) {
+    noteEl.textContent = pts.length + ' 个点 · ' + (last.scope === 'day' ? '按日' : '按小时') + ' · 单位 积分/1M' +
+      (!(lc && lc.at) ? '' : ' · 最近调价 ' + fmtPctSigned(lc.pct)) +
+      (lvPeak != null || lvOff != null ? ' · 峰/谷参考线' : '');
+  }
+}
+
+/* ── 曲线请求（单模型，按「窗口 + 模型」缓存）──────────────────────────── */
+function mdRangeKey() { return trangeQuery('mdRange', true).toString(); }
+function mdSeriesCacheKey(key) { return mdRangeKey() + '|' + key; }
+function mdSeriesMode() {
+  const wf = parseAPITime(mdPrice.windowFrom);
+  const wt = parseAPITime(mdPrice.windowTo);
+  const span = (wf && wt) ? (wt - wf) / 3600000 : (Number(trangeState('mdRange').preset) || 168);
+  return span > 45 * 24 ? 'day' : 'hour';
+}
+
+async function mdLoadSeries(m) {
+  if (!m) return;
+  const key = mdKeyFromModel(m);
+  if (!mdPxOf(m)) { mdSeries = null; return; }
+  const ck = mdSeriesCacheKey(key);
+  if (mdSeriesCache.has(ck)) {
+    mdSeries = Object.assign({ key: key }, mdSeriesCache.get(ck));
+    mdRenderDetail(m);
+    return;
+  }
+  if (mdSeries && mdSeries.key === key && mdSeries.loading) return;
+  const seq = ++mdSeriesSeq;
+  mdSeries = { key: key, loading: true, points: [], profile: null, error: '' };
+  const host = $('mdChart');
+  if (host) host.innerHTML = '<div class="us-empty">正在读取价格走势…</div>';
+  const q = trangeQuery('mdRange', true);
+  q.set('model', (m.realm || 'cn') + ':' + m.model);
+  q.set('series', mdSeriesMode());
+  q.set('profile', '1');
+  try {
+    const d = await api('credit_prices?' + q.toString());
+    if (seq !== mdSeriesSeq) return;
+    const row = (d && Array.isArray(d.models) && d.models[0]) ? d.models[0] : null;
+    const st = { loading: false, error: '', points: (d && d.series) || [], profile: row && row.profile ? row.profile : null };
+    mdSeriesCache.set(ck, st);
+    mdSeries = Object.assign({ key: key }, st);
+    if (row) m.px = row;
+    if (mdSelectedModel() === m) mdRenderDetail(m);
+  } catch (e) {
+    if (seq !== mdSeriesSeq) return;
+    mdSeries = { key: key, loading: false, points: [], profile: null, error: e.message };
+    if (mdSelectedModel() === m) mdRenderDetail(m);
+  }
+}
+
+/* ── 交互 ────────────────────────────────────────────────────────────── */
+function mdResetFilterState() {
+  mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'default' };
+  if ($('mdQ')) $('mdQ').value = '';
+  if ($('mdCap')) $('mdCap').value = '';
+  if ($('mdEffort')) $('mdEffort').value = '';
+  if ($('mdPromo')) $('mdPromo').value = '';
+  if ($('mdSort')) $('mdSort').value = 'default';
+  if ($('mdRealmTabs')) {
+    for (const b of $('mdRealmTabs').querySelectorAll('button[data-realm]')) b.classList.toggle('on', b.dataset.realm === '');
+  }
+}
+
+function mdOnFilterChange() {
+  mdSyncSelection();
+  mdRenderList();
+  const detailOpen = $('view-models') && $('view-models').classList.contains('mdv-open');
+  if (MD_WIDE_MQ.matches || detailOpen) {
+    const m = mdSelectedModel();
+    mdRenderDetail(m);
+    if (m) mdLoadSeries(m);
+  }
+}
+
+function mdSelectKey(key, open) {
+  const m = mdAll.find(x => mdKeyFromModel(x) === key);
+  if (!m) return;
+  if (!open && mdSelKey === key && MD_WIDE_MQ.matches) return;
+  mdSelKey = key;
+  try { localStorage.setItem(LS_MD_SEL, key); } catch (e) { /* 忽略 */ }
+  mdRenderList();
+  if (open || MD_WIDE_MQ.matches) mdOpenDetail();
+}
+
+function mdOpenDetail() {
+  const m = mdSelectedModel();
+  const viewEl = $('view-models');
+  if (!m) {
+    if ($('mdDetailBody')) $('mdDetailBody').innerHTML = '<div class="mdv-empty">没有可显示的模型。</div>';
+    return;
+  }
+  const listEl = $('mdList');
+  if (listEl) mdListScroll = listEl.scrollTop;
+  if (viewEl) viewEl.classList.add('mdv-open');
+  mdRenderDetail(m);
+  mdLoadSeries(m);
+  if (!MD_WIDE_MQ.matches) window.scrollTo(0, 0);
+}
+
+function mdCloseDetail() {
+  const viewEl = $('view-models');
+  if (!viewEl) return;
+  viewEl.classList.remove('mdv-open');
+  const listEl = $('mdList');
+  if (listEl) {
+    listEl.scrollTop = mdListScroll;
+    const item = listEl.querySelector('.mdv-item.on');
+    if (item && item.focus) item.focus({ preventScroll: true });
+  }
+}
+
+function mdOnEnter() {
+  if (!mdAll.length || Date.now() - mdLoadedAt > 30000) { loadModels(false); return; }
+  mdSyncSelection();
+  mdRenderAll();
+}
+
+function mdRenderAll() {
+  mdRenderSummary();
+  mdRenderList();
+  const detailOpen = $('view-models') && $('view-models').classList.contains('mdv-open');
+  if (MD_WIDE_MQ.matches || detailOpen) {
+    const m = mdSelectedModel();
+    mdRenderDetail(m);
+    if (m) mdLoadSeries(m);
+  }
+}
+
+if ($('mdQ')) $('mdQ').oninput = () => {
+  clearTimeout(mdSearchTimer);
+  mdSearchTimer = setTimeout(() => { mdFilter.q = $('mdQ').value.trim(); mdOnFilterChange(); }, 120);
 };
-for (const [id, key] of [['mdRealm', 'realm'], ['mdCap', 'cap'], ['mdEffort', 'effort'], ['mdPromo', 'promo'], ['mdSort', 'sort']]) {
+for (const [id, key] of [['mdCap', 'cap'], ['mdEffort', 'effort'], ['mdPromo', 'promo'], ['mdSort', 'sort']]) {
   const el = $(id);
   if (!el) continue;
-  el.onchange = () => { mdFilter[key] = el.value; mdVisible = 20; renderModels(); };
+  el.onchange = () => { mdFilter[key] = el.value; mdOnFilterChange(); };
 }
-$('mdReset').onclick = resetModelFilter;
-$('btnModels').onclick = () => loadModels(true);
-if ($('btnMdMore')) $('btnMdMore').onclick = () => { mdVisible += 20; renderModels(); };
+if ($('mdRealmTabs')) $('mdRealmTabs').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-realm]');
+  if (!b) return;
+  mdFilter.realm = b.dataset.realm || '';
+  for (const x of $('mdRealmTabs').querySelectorAll('button[data-realm]')) x.classList.toggle('on', x === b);
+  mdOnFilterChange();
+});
+if ($('mdReset')) $('mdReset').onclick = () => { mdResetFilterState(); mdOnFilterChange(); };
+if ($('btnMdReload')) $('btnMdReload').onclick = () => {
+  mdSeriesCache.clear();
+  mdSeriesSeq++;
+  mdSeries = null;
+  loadModels(false);
+};
+if ($('btnModels')) $('btnModels').onclick = () => {
+  mdSeriesCache.clear();
+  mdSeriesSeq++;
+  mdSeries = null;
+  loadModels(true);
+};
+if ($('mdBack')) $('mdBack').onclick = mdCloseDetail;
+if ($('mdList')) $('mdList').addEventListener('click', ev => {
+  const b = ev.target.closest('.mdv-item');
+  if (!b) return;
+  mdSelectKey(mdFromDataKey(b.dataset.key), true);
+});
+if ($('mdList')) $('mdList').addEventListener('keydown', ev => {
+  if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+  const items = Array.prototype.slice.call($('mdList').querySelectorAll('.mdv-item'));
+  const i = items.indexOf(document.activeElement);
+  const n = ev.key === 'ArrowDown' ? Math.min(items.length - 1, i + 1) : Math.max(0, i - 1);
+  if (n === i || !items[n]) return;
+  ev.preventDefault();
+  items[n].focus();
+  mdSelectKey(mdFromDataKey(items[n].dataset.key), MD_WIDE_MQ.matches);
+});
+if ($('mdDetailBody')) $('mdDetailBody').addEventListener('click', ev => {
+  const cell = ev.target.closest('.mdv-heat-cell');
+  if (cell) {
+    const m = mdSelectedModel();
+    const info = $('mdHourInfo');
+    if (m && info) info.innerHTML = mdHeatInfoHtml(m, Number(cell.dataset.dow), Number(cell.dataset.hour));
+    return;
+  }
+  const mb = ev.target.closest('[data-metric]');
+  if (mb) {
+    mdMetric = mb.dataset.metric || 'output';
+    for (const x of $('mdDetailBody').querySelectorAll('[data-metric]')) x.classList.toggle('on', x === mb);
+    const m = mdSelectedModel();
+    if (m) mdRenderChart(m);
+  }
+});
+addEventListener('keydown', ev => {
+  if (ev.key !== 'Escape' || view !== 'models' || MD_WIDE_MQ.matches) return;
+  const el = $('view-models');
+  if (el && el.classList.contains('mdv-open')) mdCloseDetail();
+});
+
+addEventListener('resize', () => {  clearTimeout(mdChartTimer);
+  mdChartTimer = setTimeout(() => {
+    if (view !== 'models') return;
+    const m = mdSelectedModel();
+    if (m && $('mdChart')) mdRenderChart(m);
+  }, 150);
+});
+if ($('mdRange')) trangeBind('mdRange', () => {
+  mdSeriesCache.clear();
+  mdSeriesSeq++;
+  mdSeries = null;
+  loadModels(false);
+}, '168');
 
 /* ── 日志（频道：全部/任务/对话/系统） ─────────────────────────────── */
 let logCh = 'all';
@@ -3601,328 +4531,6 @@ if ($('usSaveMore')) $('usSaveMore').onclick = () => {
   renderSaveStats(usageData || {}); // 只重渲染行，不重新请求接口
 };
 
-/* ══ 实际积分价格（creditprice）═══════════════════════════════════════
-   数据来自 /panel/api/credit_prices：每个模型三档积分单价 + 有效价 + 日/小时序列。
-   图只画一个指标（输出/输入/缓存/有效），避免输出价把缓存价压成一条平线；
-   表里三档全给，另有「较上期」和「最近调价」。 */
-
-function cpKeyOf(m) { return String(m && m.realm || 'cn') + '\x00' + String(m && m.model || ''); }
-function cpRealmLabel(m) { return String(m && m.realm || 'cn') === 'global' ? 'Global' : 'CN'; }
-function cpModelLabel(m) { return String(m && m.model || '—') + ' · ' + cpRealmLabel(m); }
-function cpMetricLabel(metric) {
-  return ({ output: '输出价', input: '输入价', cache: '缓存价', effective: '有效价' })[metric] || '输出价';
-}
-function cpModeLabel(mode) {
-  if (mode === '3p') return '三档拟合';
-  if (mode === '2p') return '两档拟合（输入/缓存未分离）';
-  if (mode === '2p-input') return '两档拟合（输入）';
-  if (mode === '2p-cache') return '两档拟合（缓存）';
-  if (mode === 'free') return '实测免费';
-  if (mode === '1p') return '仅有效价';
-  return '无积分样本';
-}
-function cpConfidenceTag(c, mode) {
-  if (mode === 'free') return '<span class="tag ok">免费</span>';
-  const map = { high: ['ok', '高'], mid: ['warn', '中'], low: ['mute', '低'], none: ['mute', '无'] };
-  const v = map[c] || map.none;
-  return '<span class="tag ' + v[0] + '">' + v[1] + '</span>';
-}
-function cpPriceCell(v) {
-  if (v == null) return '<span class="muted">—</span>';
-  return '<span title="积分 / 百万 token">' + esc(fmtPrice(v)) + '</span>';
-}
-/* cpChangeHtml：第一行较上期（优先有效价），第二行最近一次调价。 */
-function cpChangeHtml(m) {
-  const ch = (m && m.change) || {};
-  // 优先比有效价：上一次窗口可能只有谷时样本，基础价会从 136 跳到 274，
-  // 直接显示「输出价较上期 +101%」会把峰谷差误读成上游涨价。
-  const head = ch.effective != null ? ch.effective : ch.output != null ? ch.output : ch.input;
-  const headLabel = ch.effective != null ? '有效价环比 ' : '较上期 ';
-  const parts = [];
-  if (head != null) {
-    const cls = Number(head) > 0 ? 'up' : (Number(head) < 0 ? 'down' : 'sub');
-    parts.push('<span class="' + cls + '">' + headLabel + fmtPctSigned(head) + '</span>');
-  }
-  const lc = m && m.last_change;
-  if (lc && lc.at) {
-    const ms = parseAPITime(lc.at);
-    const d = ms ? new Date(ms) : null;
-    const day = d ? String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') : '';
-    parts.push('<span class="sub">' + (day ? day + ' ' : '') + '调价 ' + fmtPctSigned(lc.pct) + '</span>');
-  }
-  if (!parts.length) return '<span class="muted">—</span>';
-  const tip = [];
-  if (ch.input != null) tip.push('输入 ' + fmtPctSigned(ch.input));
-  if (ch.cache != null) tip.push('缓存 ' + fmtPctSigned(ch.cache));
-  if (ch.output != null) tip.push('输出 ' + fmtPctSigned(ch.output));
-  if (ch.effective != null) tip.push('有效 ' + fmtPctSigned(ch.effective));
-  if (lc && lc.at) tip.push('最近调价 ' + String(lc.at).replace('T', ' ').slice(0, 16) + ' ' + fmtPctSigned(lc.pct));
-  return '<div class="cp-change" title="' + esc(tip.join(' · ')) + '">' + parts.join('') + '</div>';
-}
-function cpRows() {
-  const models = (cpData && Array.isArray(cpData.models)) ? cpData.models : [];
-  const rows = [];
-  models.forEach((m, i) => { if (m) rows.push({ m, i }); });
-  const num = v => { const n = Number(v); return Number.isFinite(n) ? n : -1; };
-  const val = r => cpSort === 'output' ? num(r.m.output)
-    : cpSort === 'effective' ? num(r.m.effective)
-    : num(r.m.samples);
-  rows.sort((a, b) => val(b) - val(a) || String(a.m.model).localeCompare(String(b.m.model)));
-  return rows;
-}
-function cpEmptyRow(msg) {
-  return '<tr><td colspan="10"><div class="empty inline">' + esc(msg) + '</div></td></tr>';
-}
-function cpErrorState(msg) {
-  $('cpStats').innerHTML = '';
-  $('cpNote').textContent = '读取失败';
-  $('cpModel').innerHTML = '';
-  $('cpChart').innerHTML = '<div class="us-empty">读取实际积分价格失败：' + esc(shortErr(msg || '未知错误')) + '</div>';
-  $('cpChartNote').textContent = '—';
-  $('cpLegend').textContent = cpMetricLabel(cpMetric);
-  $('cpBody').innerHTML = cpEmptyRow('读取实际积分价格失败');
-  $('cpFoot').textContent = '—';
-}
-
-function renderCreditPrice(d) {
-  if (!d || d.__error) {
-    cpData = null;
-    cpErrorState(d && d.__error ? d.__error : '接口不可用');
-    return;
-  }
-  cpData = d;
-  const t = cpData.totals || {};
-  const models = Array.isArray(cpData.models) ? cpData.models : [];
-  $('cpStats').innerHTML =
-    usKpi(fmtTok(t.models), '观测模型', 'c-accent', '本窗口有请求') +
-    usKpi(fmtTok(t.priced), '可定价', 'c-ok', '至少给出有效价') +
-    usKpi(String(t.changes_7d || 0), '近 7 天调价', Number(t.changes_7d) ? 'c-warn' : 'c-mute',
-      '日基础价变动 ≥5%') +
-    usKpi((Number(t.coverage_pct || 0)).toFixed(1) + '%', '样本覆盖', 'c-mute',
-      fmtTok(t.samples) + ' / ' + fmtTok(t.requests) + ' 次尝试');
-  const st = cpData.storage || {};
-  const range = trangeLabel('usRange');
-  const since = st.since ? String(st.since).replace('T', ' ') : '';
-  const trunc = Number(cpData.series_truncated || 0);
-  const note = (range ? range + ' · ' : '') + models.length + ' 个模型' +
-    (since ? ' · 账本自 ' + since : '') +
-    (st.file_bytes ? ' · 文件 ' + (st.file_bytes / 1024).toFixed(1) + ' KB' : '') +
-    (trunc ? ' · 曲线截断 ' + trunc + ' 个模型' : '') +
-    (st.error ? ' · 账本错误见日志' : '');
-  $('cpNote').textContent = note;
-  $('cpNote').title = note;
-  $('cpFoot').textContent =
-    '单位：积分 / 百万 token。输入=缓存未命中，缓存=命中，输出=completion；' +
-    '基础价按小时拟合后取高峰簇，剔除峰谷/时段折扣，有效价=区间实际扣除积分 ÷ (prompt+completion)。' +
-    '样本不足时只给有效价，缺失档位显示 —；倍率仅是上游标签，不参与计算。';
-
-  const rows = cpRows();
-  if (!rows.length) {
-    $('cpModel').innerHTML = '';
-    $('cpBody').innerHTML = cpEmptyRow('本区间没有可统计的模型；需要带 usage.credit 的成功请求。');
-    $('cpChart').innerHTML = '<div class="us-empty">还没有价格样本。发起一次带 usage.credit 的对话后刷新，或扩大时间范围。</div>';
-    $('cpChartNote').textContent = '—';
-    $('cpLegend').textContent = cpMetricLabel(cpMetric);
-    return;
-  }
-  // 选择键优先保留；不在了就落到第一行。
-  let sel = rows.find(r => cpKeyOf(r.m) === cpSelKey);
-  if (!sel) {
-    sel = rows[0];
-    cpSelKey = cpKeyOf(sel.m);
-  }
-  $('cpModel').innerHTML = rows.map(r =>
-    '<option value="' + r.i + '"' + (r === sel ? ' selected' : '') + '>' + esc(cpModelLabel(r.m)) + '</option>'
-  ).join('');
-  $('cpMetric').value = cpMetric;
-  $('cpLegend').textContent = cpMetricLabel(cpMetric);
-
-  $('cpBody').innerHTML = rows.map(r => {
-    const m = r.m;
-    const mode = cpModeLabel(m.mode);
-    const confTip = mode + ' · 样本 ' + fmtTok(m.samples) + ' · 价格样本 ' + fmtTok(m.price_samples) +
-      (m.r2 != null ? ' · R² ' + Number(m.r2).toFixed(3) : '') +
-      ' · 置信度 ' + (m.confidence || 'none');
-    const hit = m.cache_hit_rate != null
-      ? '命中率 ' + Number(m.cache_hit_rate).toFixed(1) + '%'
-      : (Number(m.cache_samples || 0) > 0 ? '缓存字段部分缺失' : '无缓存观测');
-    return '<tr data-i="' + r.i + '" title="' + esc(confTip) + '">' +
-      '<td class="mark" aria-hidden="true"></td>' +
-      '<td><div class="cp-model"><span>' + esc(m.model || '—') + '</span>' +
-        '<span class="tag mute">' + cpRealmLabel(m) + '</span></div>' +
-        '<div class="note">' + esc(hit) + ' · 覆盖 ' + (Number(m.coverage_pct || 0)).toFixed(1) + '%</div></td>' +
-      '<td class="num">' + esc(fmtModelRate(m.rate)) + '</td>' +
-      '<td class="num">' + fmtTok(m.samples) + '<div class="note">请求 ' + fmtTok(m.requests) + '</div></td>' +
-      '<td class="num">' + cpPriceCell(m.input) + '</td>' +
-      '<td class="num">' + cpPriceCell(m.cache) + '</td>' +
-      '<td class="num">' + cpPriceCell(m.output) + '</td>' +
-      '<td class="num">' + cpPriceCell(m.effective) + '</td>' +
-      '<td title="' + esc(confTip) + '">' + cpConfidenceTag(m.confidence, m.mode) +
-        (m.mode === '1p' ? '<div class="note">仅有效价</div>' : '') + '</td>' +
-      '<td>' + cpChangeHtml(m) + '</td>' +
-      '</tr>';
-  }).join('');
-  renderCpChart(sel.m);
-}
-
-/* cpSeriesFor 取当前模型的曲线点，并按指标把缺失值丢掉。 */
-function cpSeriesFor(m, metric) {
-  const series = (cpData && Array.isArray(cpData.series)) ? cpData.series : [];
-  const out = [];
-  for (const p of series) {
-    if (!p || p.model !== m.model || String(p.realm || 'cn') !== String(m.realm || 'cn')) continue;
-    const v = metric === 'effective' ? p.effective : p[metric];
-    const t = parsePointTime({ t: p.t, scope: p.scope });
-    if (t === null || v == null || !Number.isFinite(Number(v))) continue;
-    out.push({ t, raw: p.t, scope: p.scope, v: Number(v), eff: p.effective, samples: p.samples, mode: p.mode });
-  }
-  return out;
-}
-
-function renderCpChart(m) {
-  const host = $('cpChart');
-  if (!host) return;
-  const pts = cpSeriesFor(m, cpMetric);
-  const label = cpMetricLabel(cpMetric);
-  if (!pts.length) {
-    const trunc = Number(cpData && cpData.series_truncated || 0);
-    // 模型可能已经在 series 里，只是当前指标没有点（缓存字段时有时无）；
-    // 只有「模型完全不在 series」才归因于截断。
-    const inSeries = (cpData && Array.isArray(cpData.series) ? cpData.series : []).some(p =>
-      p && p.model === m.model && String(p.realm || 'cn') === String(m.realm || 'cn'));
-    host.innerHTML = (trunc > 0 && !inSeries)
-      ? '<div class="us-empty">曲线只返回样本最多的部分模型，本模型未包含；表格里的价格仍然完整。</div>'
-      : '<div class="us-empty">该模型在区间内没有「' + esc(label) +
-        '」的可绘制点；样本不足或该档位无法分离时，请切到「有效价」。</div>';
-    $('cpChartNote').textContent = '—';
-    return;
-  }
-  const W = typeof chartWidth === 'function' ? chartWidth(host, 1200, 320, 1400) : 1200;
-  const H = 240, PL = 58, PR = 14, PT = 18, PB = 30;
-  const iw = W - PL - PR, ih = H - PT - PB, yBase = PT + ih;
-  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
-  const span = Math.max(1, t1 - t0);
-  const max = Math.max(0, ...pts.map(p => p.v));
-  const step = typeof niceStep === 'function' ? niceStep(max || 1, 4) : (max || 1);
-  const axisMax = Math.max(step * 4, max || 1);
-  const xOf = t => pts.length === 1 ? PL + iw / 2 : PL + (t - t0) / span * iw;
-  const yOf = v => yBase - ih * Math.max(0, Math.min(1, v / axisMax));
-
-  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' +
-    esc(cpModelLabel(m) + ' ' + label + '走势') + '" preserveAspectRatio="xMidYMid meet">';
-  for (let i = 0; i <= 4; i++) {
-    const y = yBase - ih * i / 4;
-    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
-      '" y2="' + y.toFixed(1) + '"/>';
-    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
-      '" text-anchor="end">' + esc(fmtPrice(axisMax * i / 4)) + '</text>';
-  }
-  // 小时曲线断档 >3h、日曲线 >36h 就断开，避免把一周没请求画成一条平滑上涨的线。
-  const gapLimit = (pts[0].scope === 'day' ? 36 : 3) * 3600 * 1000;
-  const segs = [];
-  let cur = [];
-  for (const p of pts) {
-    if (cur.length && p.t - cur[cur.length - 1].t > gapLimit) {
-      segs.push(cur);
-      cur = [];
-    }
-    cur.push(p);
-  }
-  if (cur.length) segs.push(cur);
-  for (const seg of segs) {
-    if (seg.length < 2) continue;
-    let area = 'M' + xOf(seg[0].t).toFixed(1) + ',' + yBase.toFixed(1);
-    for (const p of seg) area += ' L' + xOf(p.t).toFixed(1) + ',' + yOf(p.v).toFixed(1);
-    area += ' L' + xOf(seg[seg.length - 1].t).toFixed(1) + ',' + yBase.toFixed(1) + ' Z';
-    out += '<path class="cparea" d="' + area + '"/>';
-    out += '<polyline class="cpline" points="' +
-      seg.map(p => xOf(p.t).toFixed(1) + ',' + yOf(p.v).toFixed(1)).join(' ') + '"/>';
-  }
-  if (pts.length <= 60) {
-    for (const p of pts) {
-      out += '<g><title>' + esc(p.raw + '  ' + label + ' ' + fmtPrice(p.v) +
-        (p.eff != null ? ' · 有效 ' + fmtPrice(p.eff) : '') +
-        ' · 样本 ' + fmtTok(p.samples)) + '</title>' +
-        '<circle class="cpdot" cx="' + xOf(p.t).toFixed(1) + '" cy="' + yOf(p.v).toFixed(1) + '" r="2.6"/></g>';
-    }
-  }
-  // 最近调价：窗口内有就直接画一条虚线 + 标签。
-  const lc = m.last_change;
-  const lcAt = lc && lc.at ? parseAPITime(lc.at) : 0;
-  if (lcAt && lcAt >= t0 && lcAt <= t1) {
-    const x = xOf(lcAt);
-    out += '<line class="cpmark" x1="' + x.toFixed(1) + '" y1="' + PT + '" x2="' + x.toFixed(1) +
-      '" y2="' + yBase + '"/>';
-    const anchor = x > W - PR - 90 ? 'end' : 'start';
-    out += '<text class="cpmark-label" x="' + (anchor === 'end' ? x - 4 : x + 4).toFixed(1) +
-      '" y="' + (PT + 10) + '" text-anchor="' + anchor + '">调价 ' + esc(fmtPctSigned(lc.pct)) + '</text>';
-  }
-  out += '<line class="ax" x1="' + PL + '" y1="' + yBase + '" x2="' + (W - PR) +
-    '" y2="' + yBase + '"/>';
-  const TICKS = Math.min(W < 420 ? 2 : (W < 700 ? 3 : (W < 900 ? 5 : 6)), pts.length);
-  const used = new Set();
-  for (let k = 0; k < TICKS; k++) {
-    const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
-    let bi = 0, best = Infinity;
-    for (let i = 0; i < pts.length; i++) {
-      const dd = Math.abs(pts[i].t - target);
-      if (dd < best) { best = dd; bi = i; }
-    }
-    if (used.has(bi)) continue;
-    used.add(bi);
-    const p = pts[bi];
-    const cx = xOf(p.t);
-    const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
-    out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) +
-      '" y="' + (PT + ih + 15) + '" text-anchor="' + anchor + '">' +
-      esc(fmtAxisTimeLabel(p.t, t0, t1, p.scope)) + '</text>';
-  }
-  out += '</svg>';
-  host.innerHTML = out;
-  const last = pts[pts.length - 1];
-  $('cpChartNote').textContent = pts.length + ' 个点 · ' + (last.scope === 'day' ? '按日' : '按小时') +
-    ' · 单位 积分/1M' + (lc && lc.at ? ' · 最近调价 ' + fmtPctSigned(lc.pct) : '');
-}
-
-async function loadCreditPriceOnly() {
-  const q = trangeQuery('usRange', true);
-  try {
-    renderCreditPrice(await api('credit_prices?' + q.toString()));
-  } catch (e) {
-    renderCreditPrice({ __error: e.message });
-  }
-}
-if ($('btnCp')) $('btnCp').onclick = loadCreditPriceOnly;
-if ($('cpSort')) $('cpSort').onchange = () => {
-  if (!cpData) return; // 错误态下不要用空对象覆盖「读取失败」
-  cpSort = $('cpSort').value;
-  renderCreditPrice(cpData);
-};
-if ($('cpMetric')) $('cpMetric').onchange = () => {
-  cpMetric = $('cpMetric').value;
-  if (cpData) {
-    const rows = cpRows();
-    const sel = rows.find(r => cpKeyOf(r.m) === cpSelKey) || rows[0];
-    if (sel) renderCpChart(sel.m);
-    $('cpLegend').textContent = cpMetricLabel(cpMetric);
-  }
-};
-if ($('cpModel')) $('cpModel').onchange = () => {
-  if (!cpData) return;
-  const m = (cpData.models || [])[Number($('cpModel').value)];
-  if (!m) return;
-  cpSelKey = cpKeyOf(m);
-  renderCpChart(m);
-};
-if ($('cpBody')) $('cpBody').addEventListener('click', ev => {
-  const tr = ev.target.closest('tr[data-i]');
-  if (!tr || !cpData) return;
-  const m = (cpData.models || [])[Number(tr.dataset.i)];
-  if (!m) return;
-  cpSelKey = cpKeyOf(m);
-  renderCreditPrice(cpData);
-});
-
 /* renderUsageChart 画堆叠柱状图。
  *
  * x 轴是**真实时间轴**，不是按序号等距。这一点很重要：数据里存在 1 小时的
@@ -3942,7 +4550,12 @@ if ($('cpBody')) $('cpBody').addEventListener('click', ev => {
 
 /* parsePointTime 把后端的 t 解析成毫秒时间戳。 */
 function parsePointTime(p) {
-  // hour: "2026-09-16T13"  day: "2026-09-16"
+  // 新接口带 ts（unix 毫秒）：跨时区/跨夏令时都不会把 "T10" 误解析成本地 10 点。
+  if (p && p.ts != null) {
+    const ts = Number(p.ts);
+    if (Number.isFinite(ts) && ts > 0) return ts;
+  }
+  // 旧接口只有 t：hour "2026-09-16T13" / day "2026-09-16"
   const s = p.t.length === 13 ? p.t + ':00:00' : p.t + 'T00:00:00';
   const d = new Date(s);
   return isNaN(d.getTime()) ? null : d.getTime();
@@ -4167,17 +4780,12 @@ async function loadUsage() {
   const q = trangeQuery('usRange', true);
   try {
     await warmUsageModelRates();
-    // 价格接口失败不拖垮用量：单独 catch 成 __error，交给卡片显示。
-    const [d, cp] = await Promise.all([
-      api('usage?' + q.toString()),
-      api('credit_prices?' + q.toString()).catch(e => ({ __error: e.message })),
-    ]);
+    // 积分单价已移到「模型与价格」页：用量页只拉 token/积分消耗统计。
+    const d = await api('usage?' + q.toString());
     renderUsage(d);
-    renderCreditPrice(cp);
   } catch (e) {
     // 失败时三块都要清干净：只改图表会留下上一次窗口的数字，看起来像"刷新成功"。
     usageData = null;
-    renderCreditPrice({ __error: e.message });
     $('usChart').innerHTML = '<div class="us-empty">读取用量失败：' + esc(shortErr(e.message)) + '</div>';
     $('usChartNote').textContent = '—';
     $('usStats').innerHTML = '';
