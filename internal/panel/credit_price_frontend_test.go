@@ -88,10 +88,15 @@ const model = {
   change: { output: 12.3, input: null, cache: null, effective: -2 },
   last_change: { at: '2026-11-30T00:00:00+08:00', pct: -50, metric: 'output' },
 };
+const low = {
+  model: 'low-model', realm: 'cn', rate: '0.2', samples: 3, requests: 3,
+  coverage_pct: 100, mode: '1p', confidence: 'low', effective: 12.3,
+  change: null, last_change: null,
+};
 run('mainOk', () => ctx.renderCreditPrice({
   currency: 'credits', unit: 'per_1m_tokens',
-  totals: { models: 1, priced: 1, samples: 100, requests: 120, coverage_pct: 83.3, changes_7d: 1 },
-  models: [model], series: [],
+  totals: { models: 2, priced: 2, samples: 103, requests: 123, coverage_pct: 83.7, changes_7d: 1 },
+  models: [model, low], series: [],
   storage: { since: '2026-11-26T10', file_bytes: 1024 },
 }));
 out.body = els.cpBody.innerHTML;
@@ -118,6 +123,8 @@ out.errorChart = els.cpChart.innerHTML;
 out.errorBody = els.cpBody.innerHTML;
 out.prices = [ctx.fmtPrice(null), ctx.fmtPrice(0), ctx.fmtPrice(0.5), ctx.fmtPrice(68.6), ctx.fmtPrice(274.5), ctx.fmtPrice(1200)];
 out.metric = ctx.cpMetricLabel('cache');
+out.freeTag = ctx.cpConfidenceTag('low', 'free');
+out.oneTag = ctx.cpConfidenceTag('low', '1p');
 process.stdout.write(JSON.stringify(out));`
 
 func TestCreditPriceFrontendNode(t *testing.T) {
@@ -150,6 +157,15 @@ func TestCreditPriceFrontendNode(t *testing.T) {
 	}
 	if strings.Contains(body, "NaN") || strings.Contains(body, "undefined") {
 		t.Fatalf("表格出现 NaN/undefined: %s", body)
+	}
+	if !strings.Contains(body, "仅有效价") {
+		t.Fatalf("低样本行没有标注仅有效价: %s", body)
+	}
+	if !strings.Contains(got["freeTag"].(string), "免费") {
+		t.Fatalf("免费标签=%v", got["freeTag"])
+	}
+	if !strings.Contains(got["oneTag"].(string), "低") {
+		t.Fatalf("1p 置信度标签=%v", got["oneTag"])
 	}
 	if !strings.Contains(got["stats"].(string), "观测模型") {
 		t.Fatalf("KPI 缺观测模型: %s", got["stats"])

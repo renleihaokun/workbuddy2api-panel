@@ -3621,7 +3621,8 @@ function cpModeLabel(mode) {
   if (mode === '1p') return '仅有效价';
   return '无积分样本';
 }
-function cpConfidenceTag(c) {
+function cpConfidenceTag(c, mode) {
+  if (mode === 'free') return '<span class="tag ok">免费</span>';
   const map = { high: ['ok', '高'], mid: ['warn', '中'], low: ['mute', '低'], none: ['mute', '无'] };
   const v = map[c] || map.none;
   return '<span class="tag ' + v[0] + '">' + v[1] + '</span>';
@@ -3749,7 +3750,8 @@ function renderCreditPrice(d) {
       '<td class="num">' + cpPriceCell(m.cache) + '</td>' +
       '<td class="num">' + cpPriceCell(m.output) + '</td>' +
       '<td class="num">' + cpPriceCell(m.effective) + '</td>' +
-      '<td title="' + esc(confTip) + '">' + cpConfidenceTag(m.confidence) + '</td>' +
+      '<td title="' + esc(confTip) + '">' + cpConfidenceTag(m.confidence, m.mode) +
+        (m.mode === '1p' ? '<div class="note">仅有效价</div>' : '') + '</td>' +
       '<td>' + cpChangeHtml(m) + '</td>' +
       '</tr>';
   }).join('');
