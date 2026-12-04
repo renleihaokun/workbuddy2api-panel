@@ -137,7 +137,7 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 | 增量 | 说明 | 详见 |
 |---|---|---|
 | **OpenAI Responses API** | 原生 `POST /v1/responses`（Codex CLI 直连），复用全部选号 / 冷却 / 提示词管线 | [Responses API](#responses-apicodex-直连) |
-| **模型目录与牌价** | 按 2026-11-05 官方客户端快照刷新档位 / 上下文 / 输出上限；上游缺 `credits` 时用静态牌价兜底并标 `credits_reference`；上游 `disabled`（下架 / 该账号类型不可用）在两条目录路上同口径剔除，取证用 `cmd/catalogprobe` | [模型与档位数据维护](#模型与档位数据维护) |
+| **模型目录与牌价** | 按 2026-11-05 官方客户端快照刷新档位 / 上下文 / 输出上限；上游缺 `credits` 时用静态牌价兜底并标 `credits_reference`；上游 `disabled`（下架 / 该账号类型不可用）在两条目录路上同口径剔除，取证用 `cmd/catalogprobe` | [模型与价格数据维护](#模型与价格数据维护) |
 | **控制面批量闸门** | `pool.batch_concurrency` 让余额刷新 / 任务扫描 / 补领清扫等按账号扇出的任务共享并发闸门与单飞 | [批量任务并发与单飞](#批量任务并发与单飞poolbatch_concurrency) |
 | **5 个专家任务** | `expert_use_maidehao` / `douyinyin` / `shangjia_xuanchuan` / `bowangwang` / `WorkBuddy_Valorant` 一键完成 | [成长任务一键完成](#-成长任务一键完成2325) |
 | **错误分类修复** | `6000` 模型级限流、`14003` 模型忙（含 body `retry_after` 解析） | [错误分类与账号处置](#错误分类与账号处置) |
@@ -580,7 +580,7 @@ curl -s http://localhost:7863/v1/search/messages \
 | `upstream.passthrough_ip` | `false` | 是否把客户端 IP 透传给上游；默认关闭（反代安全边界）。改动需重启 |
 | `features.sanitize_blacklist_fingerprints` | `true` | 出站请求体**整句**指纹脱敏：Claude Code / Codex 模板句、裸 `11128`、DSH 身份句、三方 `dsh-auto-review` 与官方 `auto-review`（含中文副本 `auto-review-zh`）审查插件的身份句。**只作用于 system / developer / assistant 消息**，user 与 tool 消息逐字原样（上游通道校验只读 system / developer 与 assistant，2026-10-21 真机 A/B） |
 | `features.system_as_user_fallback` | `true` | **system→user 搬移重试**：只在「身份句被拒」（`request illegal` / `unapproved channel` / `illegal api invocation`）时把 system 原文搬进首条 user（`<instructions>` 包裹）、system 留中性提示词、同请求内重发一次；成功后记住该段 system（哈希，24h / 上限 512）。结构性拒绝（首条不是 system、缺会话 id）不重试；搬完仍拒 → `400 channel_refused` 终止轮转。`false` = 关闭搬移 |
-| `models.hidden` | `[]` | 模型黑名单：不对外暴露的模型。裸名=两域都藏；`"cn:xxx"`/`"global:xxx"`/`"cn/xxx"`/`"global/xxx"`=只藏该域（斜杠与冒号等价，大小写敏感）。`GET /v1/models` 列表过滤 + `POST /v1/chat/completions` 点名拒绝（400 `model_unavailable`）+ **面板「模型与档位」页同口径过滤**（页头显示「已按 models.hidden 隐藏 N 个」，避免面板与 API 两套目录）。面板保存后热生效 |
+| `models.hidden` | `[]` | 模型黑名单：不对外暴露的模型。裸名=两域都藏；`"cn:xxx"`/`"global:xxx"`/`"cn/xxx"`/`"global/xxx"`=只藏该域（斜杠与冒号等价，大小写敏感）。`GET /v1/models` 列表过滤 + `POST /v1/chat/completions` 点名拒绝（400 `model_unavailable`）+ **面板「模型与价格」页同口径过滤**（页头显示「已按 models.hidden 隐藏 N 个」，避免面板与 API 两套目录）。面板保存后热生效 |
 | `models.id_style` | `colon` | 模型列表/面板输出的 ID 分隔符：`colon`=`cn:model`（默认，既有协议，零回归）；`slash`=`cn/model`（Cherry Studio 2.x 等按 `/` 取末段匹配内置模型目录的客户端必须用这个，否则模型会被降级成无能力/上下文的「自定义模型」）。**只影响展示**：请求侧永远同时接受 `cn:`、`global:`、`cn/`、`global/` 与裸名。面板保存后热生效，无需重启 |
 | `models.realm_name_prefix` | `false` | `true` 时列表/面板的模型 `name` 前置 `CN · ` / `Global · `，便于两域同 id（如 `deepseek-v4.1-flash`）在保留服务端 name 的客户端里区分；空 name 不编造。默认关闭 = 现有输出不变；热生效 |
 | `prompt.mode` | `passthrough` | 系统提示词模式：`passthrough` = 透传客户端原始 system（默认，保留 DSH / CLI 原生指令；降级重试仍切中性提示词）；`custom` = 网关用自有提示词替换客户端 system；`append` = 开头连续 system/developer 块后插网关提示词（既有消息逐字不动） |
@@ -1316,7 +1316,7 @@ python3 scripts/tps-report.py --dir data/request-logs \
 
 | 分组 | 端点 |
 |---|---|
-| 只读 | `GET overview` · `GET usage`（`hours` 或 `from`/`to`；响应含 `saved_yuan` / `priced_tokens` / `unpriced_tokens` 与 `pricing{enabled,source,updated,coverage_pct,lifetime_saved_yuan,...}`） · `GET credit_prices`（同 `hours` / `from`/`to`；`series=none|auto|hour|day`、`model=cn:xxx`、`profile=1`；响应含逐模型三档价 / 峰谷 / 混合价 / 现在 / 7×24 时段表与 `tz` / `tz_offset` / `now_hour` / `now_dow`）· `GET packages`（只读缓存）· `GET models`（只读缓存）· `GET model_probes` · `GET logs` · `GET request_metrics` · `GET request_logs`（`limit` / `outcome` / `account` / `model` / `upstream_model` / `model_mismatch=1` / `client_ip` / `user_agent` / `from` / `to`；条目含 `upstream_model` / `upstream_provider`）· `GET credit_history`（`limit` / `uid`）· `GET credit_trend`（`from` / `to`；走势采样点 + 实时 `current`）· `GET channel_health`（`from` / `to`；`requests` 失败率序列 + `events` 事件序列（每点带 `groups`）+ `groups` 堆叠组元数据 + `kinds` 事件表（`label/group/unit/hint/per_1k/last_at`）+ `state`（未接线为 `null`）+ `sources` 各源 `from/to/since` + `tz` + `realms` 分域 + `realm_labeled/realm_total` + `upstreams` / `upstream_totals` 上游模型分布 + `model_mismatches` / `model_mismatch_totals` 请求→实际不一致）· `GET config` · `GET tasks/scan`（只读缓存）· `GET tasks/queue` · `GET school/vouchers`（只读缓存） |
+| 只读 | `GET overview` · `GET usage`（`hours` 或 `from`/`to`；响应含 `saved_yuan` / `priced_tokens` / `unpriced_tokens` 与 `pricing{enabled,source,updated,coverage_pct,lifetime_saved_yuan,...}`） · `GET credit_prices`（同 `hours` / `from`/`to`；`series=none|auto|hour|day`、`model=cn:xxx`、`profile=1`（只在带 `model` 的单模型请求里生效）；响应含逐模型三档价 / 峰谷 / 混合价 / 现在 / 7×24 时段表与 `tz` / `tz_offset` / `now_hour` / `now_dow`；**识别到峰谷时 `models[].input/cache/output` 是峰价**，谷价看 `off_peak`、混合价看 `mix`、全窗有效价看 `effective`）· `GET packages`（只读缓存）· `GET models`（只读缓存）· `GET model_probes` · `GET logs` · `GET request_metrics` · `GET request_logs`（`limit` / `outcome` / `account` / `model` / `upstream_model` / `model_mismatch=1` / `client_ip` / `user_agent` / `from` / `to`；条目含 `upstream_model` / `upstream_provider`）· `GET credit_history`（`limit` / `uid`）· `GET credit_trend`（`from` / `to`；走势采样点 + 实时 `current`）· `GET channel_health`（`from` / `to`；`requests` 失败率序列 + `events` 事件序列（每点带 `groups`）+ `groups` 堆叠组元数据 + `kinds` 事件表（`label/group/unit/hint/per_1k/last_at`）+ `state`（未接线为 `null`）+ `sources` 各源 `from/to/since` + `tz` + `realms` 分域 + `realm_labeled/realm_total` + `upstreams` / `upstream_totals` 上游模型分布 + `model_mismatches` / `model_mismatch_totals` 请求→实际不一致）· `GET config` · `GET tasks/scan`（只读缓存）· `GET tasks/queue` · `GET school/vouchers`（只读缓存） |
 | 账号运维 | `POST accounts/{uid}/checkin` · `balance` · `revive` · `disable` · `pause` · `resume` · `refresh`（手动刷一次 token，回包带 `needs_relogin` / `access_usable`）· `relogin/start`（给该 uid 发一张扫码码；扫回来必须同 uid、就地改写、成功后自动解禁）· `remove`（凭证看起来仍有效时需 `?force=1`）；`POST checkin_all` · `travel_all` · `activity_all` · `keepalive_all` · `balance_all`（异步单飞）· `nicknames/sync`（低频手动同步昵称）· `packages/refresh`（异步扫描积分包明细）· `models/refresh`（防抖重探目录） |
 | 补偿 | `GET compensation`（只读内存补偿缓存，零上游请求）；`POST compensation/scan`（显式触发异步单飞扫描）；`POST accounts/{uid}/compensation`（单号领）；`POST compensation_all`（全量串行隔峰领，返回 `summary{claimed,skipped,errored,credit}`——**先看 `errored` 再看 `claimed`**，否则会把「全部查询失败」说成「没有待领补偿」） |
 | 任务 | `GET accounts/{uid}/tasks`；`POST accounts/{uid}/tasks/accept` · `accept_all` · `claim` · `auto` · `auto_all`；`POST tasks/scan_all`（异步单飞扫描）· `tasks/run_queue` · `school/vouchers/refresh`（异步查询券码） |
@@ -1488,8 +1488,10 @@ wire_api = "responses"
 手工等价流程（演练 / 补发 / 回滚版本）仍然可用，直接推 tag 即可，`push` 事件照常触发两个发布工作流：
 
 ```bash
-# 把 vX.Y.Z 换成目标版本；tag 必须等于 appVersion 去掉 -panel
-git tag v1.28.0 && git push origin v1.28.0
+# 把 vX.Y.Z 换成目标版本；tag 必须等于 appVersion 去掉 -panel。
+# 远端名按你的仓库来：本 fork 的 remote 是 fork（origin 仍指向上游），
+# 别对着上游仓库打 tag。
+git tag v1.28.0 && git push fork v1.28.0
 ```
 
 发布纪律（CI 断言，不合规直接失败）：
@@ -1510,23 +1512,36 @@ git tag v1.28.0 && git push origin v1.28.0
 ```bash
 # 以下以 vX.Y.Z 为例；实际版本请从 Releases 选；<server> 换成你的 SSH 别名或 user@host。
 # 0) 先确认目标机架构（uname -m）：x86_64 用 linux-amd64，aarch64 用 linux-arm64
-# 1) 本机下载并校验包（示例为 amd64）
-gh release download vX.Y.Z -p '*linux-amd64.tar.gz' -p checksums.txt
+# 1) 本机下载并校验包（示例为 amd64）；fork 仓库显式 -R，否则 gh 会解析到上游仓库
+#    解包到临时目录，别把 wb2api 落进仓库工作区
+mkdir -p .tmp/release-vX.Y.Z && cd .tmp/release-vX.Y.Z
+gh release download vX.Y.Z -R renleihaokun/workbuddy2api-panel -p '*linux-amd64.tar.gz' -p checksums.txt
 sha256sum -c checksums.txt --ignore-missing && tar xzf wb2api-panel-vX.Y.Z-linux-amd64.tar.gz
 
 # 2) 传到服务器，并把新包命名为 wb2api.new，确认 sha256
 scp wb2api <server>:~/workbuddy2api-panel/wb2api.new
-scp deploy-wb2api.sh <server>:~/workbuddy2api-panel/
-ssh <server> 'cd ~/workbuddy2api-panel && sha256sum wb2api.new && ls -l deploy-wb2api.sh'
+ssh <server> 'cd ~/workbuddy2api-panel && sha256sum wb2api.new && ls -l deploy-wb2api.sh && bash -n deploy-wb2api.sh'
 #    记下 sha256，下一步 EXPECT 用它；VER 用 appVersion（带 -panel）。
+#    脚本用服务器上那份（或 Release 包里的 LF 版）；Windows 工作区取出的是 CRLF，
+#    直接 scp 上去会让 bash 在 `set -Eeuo pipefail\r` 处报错。上传后先 `bash -n` 一下。
 
 # 3) 先做只校验、不替换的预演（新包与线上包必须是两个路径）
-ssh <server> 'cd ~/workbuddy2api-panel && EXPECT=<sha256> VER=<x.y.z>-panel NEW=./wb2api.new BIN=./wb2api DRY_RUN=1 bash ./deploy-wb2api.sh'
+ssh <server> 'cd ~/workbuddy2api-panel && sudo env EXPECT=<sha256> VER=<x.y.z>-panel DRY_RUN=1 bash "$PWD/deploy-wb2api.sh"'
 
 # 4) 正式执行（脚本自己备份、替换、重启、健康检查，失败自动回滚）
-ssh <server> 'cd ~/workbuddy2api-panel && sudo systemd-run --unit=wb2api-deploy --collect \
-  env EXPECT=<sha256> VER=<x.y.z>-panel bash ./deploy-wb2api.sh'
+#    HEALTH_TIMEOUT 放到 120s：账本为空要先回填历史时，启动会久于默认 30s
+ssh <server> 'cd ~/workbuddy2api-panel && sudo env EXPECT=<sha256> VER=<x.y.z>-panel HEALTH_TIMEOUT=120 bash "$PWD/deploy-wb2api.sh"'
+ssh <server> 'sudo cat ~/workbuddy2api-panel/deploy-last-status'   # 必须是本次时间戳的 SUCCESS
 ```
+
+> **脚本必须给绝对路径（`bash "$PWD/deploy-wb2api.sh"`）**：`systemd-run` 拉起的单元工作目录是 `/`，
+> 裸写 `bash ./deploy-wb2api.sh` 在单元里找不到脚本；而 `systemd-run` 默认 `Type=simple`，会在脚本
+> 真正执行前就返回 0，SSH 看着“成功”其实没开始。要用它抗断线就写
+> `--same-dir -p Type=exec --pipe`，并以 `deploy-last-status` 的时间戳判断这次到底跑没跑。
+> 干跑与正式部署要用同一个用户（都加 `sudo`）：`deploy-last-status` 与日志是 `umask 077`，root 写过
+> 之后普通用户再干跑会 permission denied。
+> `/healthz` 是账号池 readiness：空池或全部冷却时返回 503，脚本会判失败并回滚——首次部署先登录；
+> 账本为空需要回填时启动会久一点，可加 `HEALTH_TIMEOUT=120`。
 
 > **架构不对的包会直接 `exec format error` 起不来**：x86_64（`linux-amd64`）与 ARM64（`linux-arm64`）的二进制不通用，换机器先 `uname -m`。
 
@@ -1800,10 +1815,10 @@ credit ≈ 未命中输入 × 输入价 + 命中输入 × 缓存价 + 输出 × 
 ```
 
 - 三档用非负最小二乘拟合；样本不足时退化为「prompt+输出」两档，再不够就只给有效价，缺失档位显示 `—`，不编数字；价格样本少于 20 条时只展示有效价。
-- **峰谷/时段价**：取最近 14 天内每个小时桶单独拟合，按输出价的对数做 2-means 聚成两档；要求倍数 ≥1.15、两簇之间有断层（`min(峰)/max(谷) ≥ 1.08`）、每簇 ≥2 个拟合且各占 ≥10%，跨度 ≥36h 时还要求两档在时间上交错出现（否则是一次性调价，不是峰谷）。过门槛才给「峰时价 / 谷时价」，否则只显示单一价格。
-- **7×24 时段表**：按「星期 × 小时」而不是「一天 24 小时」聚合——DeepSeek 的谷价覆盖整个周末，只按小时平均会让周六上午也显示峰时。表里每个格子标峰/谷/免费/无样本；「现在」取真实的星期+小时，缺样本时按同星期最近小时或同小时最近星期兜底并在界面标注。
-- 列表里的「输出价」在识别到峰谷时等于**峰价**，谷价单独展示；有效价按你实际的 token 混合算（含峰谷与促销，分母是 prompt+completion），所以它通常介于峰谷之间。
-- 「较上期」优先对比前一个等长窗口的有效价（上一次窗口可能只有谷时样本，直接比输出价会把峰谷差误读成涨价），两窗在 `from` 处半开；悬停可看分档；「最近调价」对日基础价做 5% 阈值 + 连续两点的变点检测，30 天回看。
+- **峰谷/时段价**：取最近 14 天内每个小时桶单独拟合，整次分析统一按一个指标（输出价小时既够 4 个又覆盖 ≥10% 就只用输出价，否则整体退到输入价，不混用）的对数做 2-means 聚成两档；要求倍数 ≥1.15、两簇之间有断层（`min(峰)/max(谷) ≥ 1.08`）、每簇 ≥2 个拟合且各占 ≥10%，跨度 ≥36h 时还要求两档在时间上交错出现（否则是一次性调价，不是峰谷）。过门槛才给「峰时价 / 谷时价」，否则只显示单一价格。
+- **7×24 时段表**：按「星期 × 小时」而不是「一天 24 小时」聚合——DeepSeek 的谷价覆盖整个周末，只按小时平均会让周六上午也显示峰时。表里每个格子标峰/谷/免费/未定档；单格样本 <20 时只给有效价。「现在」取真实的星期+小时，缺样本时按「星期×小时」的环形距离取绝对时间最近的一格（周日 23 点 → 周一 00 点也算最近），并在界面写出参考的是哪个星期几点；窗口结束早于当前 2 小时（自定义历史区间）时直接显示「历史区间」而不是硬套当前时段。
+- 列表里的「输出价」在识别到峰谷时等于**峰价**，谷价单独展示；有效价按你实际的 token 混合算（含峰谷与促销，分母是 prompt+completion），所以它通常介于峰谷之间。峰价取自**最近 14 天**的峰时拟合，而接口里的 `price_from` / `price_to` 只描述 3 天定价样本窗口——脚本要判断峰价来源请看 `levels.from` / `levels.to`。
+- 「较上期」只比较前一个等长窗口的**有效价**（上一次窗口可能只有谷时样本，直接比输出价会把峰谷差误读成涨价），两窗在 `from` 处半开；逐档 `change.input/cache/output` 为兼容保留，口径不保证一致，跨窗口比较请看 `change.effective`。分档环比不在界面展示，要对比请看「峰时 vs 谷时」表；「最近调价」对日基础价做 5% 阈值 + 连续两点的变点检测，30 天回看。
 - 缓存命中率只用缓存维度已上报的样本，和用量卡片同口径；没上报的样本仍按全未命中参与价格拟合，但不进命中率分母。
 - 数据落 `data/credit-prices.json`（90 天小时桶 + 3 年日桶，可删）；首次启动会从 `logging.request_retention_days`（默认 7 天）请求归档回填，最新文件优先。详见 [docs/credit-prices.md](docs/credit-prices.md)。
 

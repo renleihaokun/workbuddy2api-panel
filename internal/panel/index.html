@@ -1339,12 +1339,12 @@ body[data-view="config"] #toasts { bottom: 84px; }
   .mdv-heat-cell { height: 24px; padding: 0; min-height: 0; border-radius: 3px;
     border: 1px solid transparent; background: var(--line-soft); }
   .mdv-heat-cell:hover:not(:disabled) { filter: brightness(1.12); transform: none; }
-  .mdv-heat-cell.tier-peak { background: color-mix(in srgb, var(--warn) 30%, var(--surface));
-    border-color: color-mix(in srgb, var(--warn) 22%, transparent); }
-  .mdv-heat-cell.tier-off { background: color-mix(in srgb, var(--accent) 26%, var(--surface));
-    border-color: color-mix(in srgb, var(--accent) 18%, transparent); }
-  .mdv-heat-cell.tier-free { background: color-mix(in srgb, var(--ok) 26%, var(--surface));
-    border-color: color-mix(in srgb, var(--ok) 18%, transparent); }
+  .mdv-heat-cell.tier-peak { background: color-mix(in srgb, var(--warn) 38%, var(--surface));
+    border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
+  .mdv-heat-cell.tier-off { background: color-mix(in srgb, var(--accent) 34%, var(--surface));
+    border-color: color-mix(in srgb, var(--accent) 26%, transparent); }
+  .mdv-heat-cell.tier-free { background: color-mix(in srgb, var(--ok) 34%, var(--surface));
+    border-color: color-mix(in srgb, var(--ok) 26%, transparent); }
   .mdv-heat-cell.now { outline: 2px solid var(--ink); outline-offset: 1px; }
   .mdv-heat-hour { font-size: var(--fs-kicker); color: var(--ink-3); line-height: 1; }
   .mdv-heat-x { margin-top: 3px; }
@@ -1352,6 +1352,14 @@ body[data-view="config"] #toasts { bottom: 84px; }
     font-size: var(--fs-kicker); color: var(--ink-3); }
   .mdv-heat-legend span { display: inline-flex; align-items: center; gap: 5px; }
   .mdv-heat-legend i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  /* 图例色块用和格子完全相同的混合比例，否则「图例是饱和色、格子是淡色」对不上。 */
+  .mdv-heat-legend i.lg-peak { background: color-mix(in srgb, var(--warn) 38%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); }
+  .mdv-heat-legend i.lg-off { background: color-mix(in srgb, var(--accent) 34%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent); }
+  .mdv-heat-legend i.lg-free { background: color-mix(in srgb, var(--ok) 34%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--ok) 26%, transparent); }
+  .mdv-heat-legend i.lg-none { background: var(--line-soft); }
   .mdv-heat-info { margin-top: 8px; min-height: 30px; font-size: var(--fs-label);
     color: var(--ink-2); font-variant-numeric: tabular-nums; }
   .mdv-price-foot { padding: 9px var(--pad-x) 11px; border-top: 1px solid var(--line-soft);
@@ -1868,9 +1876,9 @@ button.ghost.danger:hover:not(:disabled) {
         <div class="fbar" id="mdFilter">
           <input id="mdQ" type="search" placeholder="搜索模型 ID / 名称 / 描述 / 厂商" aria-label="搜索模型">
           <span class="vtabs mdv-realms" id="mdRealmTabs" role="group" aria-label="按域筛选">
-            <button type="button" data-realm="" class="on">全部<span class="cnt" id="mdCntAll"></span></button>
-            <button type="button" data-realm="cn">CN<span class="cnt" id="mdCntCn"></span></button>
-            <button type="button" data-realm="global">Global<span class="cnt" id="mdCntGl"></span></button>
+            <button type="button" data-realm="" class="on" aria-pressed="true">全部<span class="cnt" id="mdCntAll"></span></button>
+            <button type="button" data-realm="cn" aria-pressed="false">CN<span class="cnt" id="mdCntCn"></span></button>
+            <button type="button" data-realm="global" aria-pressed="false">Global<span class="cnt" id="mdCntGl"></span></button>
           </span>
           <select id="mdCap" aria-label="按能力筛选">
             <option value="">全部能力</option>

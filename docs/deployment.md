@@ -73,20 +73,34 @@ strings wb2api.new | grep -F '<appVersion>'
 ### 2.2 干跑（不替换、不重启）
 
 ```bash
-EXPECT='<sha256>' VER='<appVersion>' NEW=./wb2api.new BIN=./wb2api DRY_RUN=1 \
-  bash ./deploy-wb2api.sh
+cd ~/workbuddy2api-panel
+sudo env EXPECT='<sha256>' VER='<appVersion>' NEW=./wb2api.new BIN=./wb2api DRY_RUN=1 \
+  bash "$PWD/deploy-wb2api.sh"
+sudo cat deploy-last-status   # 期望 DRY_RUN_OK version=<appVersion>
 ```
 
 ### 2.3 正式滚动更新
 
 ```bash
-sudo systemd-run --unit=wb2api-deploy --collect \
-  env EXPECT='<sha256>' VER='<appVersion>' \
-  bash ./deploy-wb2api.sh
+cd ~/workbuddy2api-panel
+sudo env EXPECT='<sha256>' VER='<appVersion>' HEALTH_TIMEOUT=120 \
+  bash "$PWD/deploy-wb2api.sh"
 
 sudo cat deploy-last-status
 sudo cat deploy-<时间戳>.log
 ```
+
+> **为什么要写 `"$PWD/deploy-wb2api.sh"` 而不是 `./deploy-wb2api.sh`**：脚本开头会 `cd` 到自身所在目录，
+> 再用 `./wb2api` 找线上二进制。若经 `systemd-run` 启动，单元的工作目录是 `/`，相对路径会让它在 `/`
+> 里找不到脚本、或找到脚本却在错误目录里找 `wb2api`。坚持用 `systemd-run` 抗 SSH 断线时写
+> `systemd-run --unit=wb2api-deploy --collect --same-dir -p Type=exec --pipe env ... bash ./deploy-wb2api.sh`
+> （`--same-dir` 与 `--working-directory=` 都需要 systemd ≥240）。老系统就直接
+> `sudo env EXPECT=… VER=… bash /绝对路径/deploy-wb2api.sh`，代价是 SSH 掉线会中断部署脚本
+> （脚本自己的 restart/健康检查失败回滚仍然有效，但「跑到一半被杀」不在回滚覆盖范围内）。
+> 并把 `deploy-last-status` 的时间戳当判据——`systemd-run` 默认 `Type=simple`，脚本还没跑就可能先返回 0。
+>
+> 干跑与正式部署请用同一个用户（都加 `sudo`）：`deploy-last-status` 与日志按 `umask 077` 创建，root 写过
+> 之后普通用户再干跑会 permission denied。
 
 > 脚本默认 `umask 077`，日志与 `deploy-last-status` 仅部署用户（`systemd-run` 下为 root）可读；
 > 以普通账号查看请加 `sudo`，或按团队需要 `chmod 0640` 并配好组。

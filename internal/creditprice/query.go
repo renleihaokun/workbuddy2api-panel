@@ -124,7 +124,8 @@ type Model struct {
 	LastSeen  *time.Time `json:"last_seen,omitempty"`
 
 	// Credits/Tokens 本窗口真实扣除的积分与 token 总量（列表按扣费排序用）。
-	Credits float64 `json:"credits,omitempty"`
+	// Credits 不用 omitempty：免费模型要能显示「0 积分」而不是被省略成「—」。
+	Credits float64 `json:"credits"`
 	Tokens  int64   `json:"tokens,omitempty"`
 
 	// 时段价（峰/谷）。没识别出价差时 Levels/Peak/OffPeak 全为 nil。
@@ -177,7 +178,8 @@ type MixPrice struct {
 }
 
 // NowPrice 当前「星期 + 小时」的价档。Fallback 非空表示当前格没有样本，
-// 用了邻近格兜底（hour=同星期最近小时，dow=同小时最近星期）。
+// 用了绝对时间上最近的格兜底（hour=同星期，dow=跨星期），RefDOW/RefHour 是
+// 参考的那一格。Samples 是该格样本数，LowSample 表示样本不足、三档系数已省略。
 type NowPrice struct {
 	Tier      string   `json:"tier,omitempty"`
 	DOW       int      `json:"dow"`
@@ -187,8 +189,12 @@ type NowPrice struct {
 	Output    *float64 `json:"output,omitempty"`
 	Effective *float64 `json:"effective,omitempty"`
 	Fallback  string   `json:"fallback,omitempty"`
-	RefHour   int      `json:"ref_hour,omitempty"`
-	RefDOW    int      `json:"ref_dow,omitempty"`
+	// RefHour/RefDOW 不用 omitempty：ref_hour=0（整点零点）是真值，省掉会让界面
+	// 拼出「按最近 undefined:00 估算」。
+	RefHour   int   `json:"ref_hour"`
+	RefDOW    int   `json:"ref_dow"`
+	Samples   int64 `json:"samples,omitempty"`
+	LowSample bool  `json:"low_sample,omitempty"`
 }
 
 // ProfileCell 7×24 时段表的一格（星期 × 小时）。
@@ -277,7 +283,8 @@ type modelBuild struct {
 // Snapshot 聚合窗口内的桶，产出面板所需的全部价格数据。
 //
 // from/to 零值表示该侧不设界；to 零值按 now。opts.IncludeSeries=false 时
-// 只算表内价格（用于上一个窗口对比），不算曲线和调价。
+// 只算表内价格、峰谷/时段表与调价（列表请求用），不算曲线；上一窗口对比
+// 再叠 opts.SkipAnalysis=true，连分析一起跳过。
 func (l *Ledger) Snapshot(from, to time.Time, opts Options) Snapshot {
 	if l == nil {
 		return Snapshot{
@@ -288,15 +295,17 @@ func (l *Ledger) Snapshot(from, to time.Time, opts Options) Snapshot {
 			Storage:   Storage{},
 		}
 	}
-	if to.IsZero() {
-		to = time.Now()
-	}
 	// 「现在」按服务端本地时区解释：账本小时桶就是用 time.Local 落的，
 	// 时段表必须与它同一口径。
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
 	}
 	opts.Now = opts.Now.In(time.Local)
+	// 只注入 Now、没给 to 时，窗口结束也用同一个时刻，避免「窗口到今天、
+	// 现在是注入日」的混合结果（测试与脚本最容易踩）。
+	if to.IsZero() {
+		to = opts.Now
+	}
 	_, tzOffset := opts.Now.Zone()
 	if opts.Lookback <= 0 {
 		opts.Lookback = defaultLookback
@@ -395,14 +404,16 @@ func (l *Ledger) Snapshot(from, to time.Time, opts Options) Snapshot {
 	})
 
 	snap := Snapshot{
-		Currency:   Currency,
-		Unit:       Unit,
-		Generated:  time.Now(),
-		TZ:         time.Local.String(),
-		TZOffset:   tzOffset,
-		NowHour:    opts.Now.Hour(),
-		NowDOW:     dowOf(opts.Now),
-		WindowFrom: timePtr(from),
+		Currency:  Currency,
+		Unit:      Unit,
+		Generated: time.Now(),
+		TZ:        time.Local.String(),
+		TZOffset:  tzOffset,
+		NowHour:   opts.Now.Hour(),
+		NowDOW:    dowOf(opts.Now),
+		// WindowFrom 用实际聚合起点：from 零值（「全部历史」）时它就是账本里
+		// 最早的那只桶，前端据此算真实跨度，给曲线挑小时/按日。
+		WindowFrom: timePtr(calcFrom),
 		WindowTo:   timePtr(to),
 		Models:     []Model{},
 		Series:     []Point{},
@@ -412,12 +423,16 @@ func (l *Ledger) Snapshot(from, to time.Time, opts Options) Snapshot {
 		snap.Models = append(snap.Models, b.price)
 	}
 	if opts.IncludeSeries {
-		for i, b := range builds {
+		// 只数真正有曲线的模型：用 builds 的下标会把「只有日桶、没有小时点」的
+		// 模型算进配额，后面的可画模型被误判成截断。
+		emitted := 0
+		for _, b := range builds {
 			if len(b.series) == 0 {
 				continue
 			}
-			if i < opts.SeriesMaxModels {
+			if emitted < opts.SeriesMaxModels {
 				snap.Series = append(snap.Series, b.series...)
+				emitted++
 			} else {
 				snap.SeriesTruncated++
 			}
@@ -596,13 +611,20 @@ func buildModel(key targetKey, t *targetAgg, from, calcFrom, to time.Time, span 
 	}
 
 	out := &modelBuild{price: m}
+
+	// 调价检测固定看最近 30 天，和曲线粒度无关：列表请求（series=none）也要
+	// 「最近调价 / 近 7 天调价次数」，否则前端只有详情才看得到调价。
+	// 上一窗口对比（SkipAnalysis）不需要，跳过省一次日聚合。
+	var dailyLook []Point
+	if !opts.SkipAnalysis {
+		dailyLook = buildDailyPoints(key, t.look, to.Add(-opts.Lookback), to)
+		out.price.LastChange = detectChange(dailyLook, changeThreshold)
+	}
 	if !opts.IncludeSeries {
 		return out
 	}
 
-	// 调价检测固定看最近 30 天；长窗口曲线则必须覆盖整个窗口，不能只看回看段。
-	dailyLook := buildDailyPoints(key, t.look, to.Add(-opts.Lookback), to)
-	out.price.LastChange = detectChange(dailyLook, changeThreshold)
+	// 长窗口曲线则必须覆盖整个窗口，不能只看回看段。
 	hourly := span <= hourlySeriesMax
 	switch opts.SeriesMode {
 	case "hour":
@@ -614,7 +636,7 @@ func buildModel(key targetKey, t *targetAgg, from, calcFrom, to time.Time, span 
 		out.series = buildHourlyPoints(key, t.all, from, to, la)
 	} else {
 		dailyWindow := dailyLook
-		if span > opts.Lookback || len(t.all) != len(t.look) {
+		if dailyWindow == nil || span > opts.Lookback || len(t.all) != len(t.look) {
 			dailyWindow = buildDailyPoints(key, t.all, calcFrom, to)
 		}
 		out.series = filterPointsFrom(dailyWindow, from)

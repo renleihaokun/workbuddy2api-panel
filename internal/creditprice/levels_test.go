@@ -334,3 +334,293 @@ func TestSnapshotLevelsJSONSafe(t *testing.T) {
 		t.Fatalf("snapshot JSON missing levels/profile: %s", s[:min(len(s), 400)])
 	}
 }
+
+// observeShape 每个小时都用同一组 token 结构（种子固定、从同一初值开始），
+// 所以同档内每小时的拟合结果逐位相同；用来构造 observeTriple（每小时随机
+// token）会掩盖的反例。withCompletion=false 模拟只有 prompt 的小时（只有输入价）。
+func observeShape(l *Ledger, model string, at time.Time, count int, coef [3]float64, withCompletion bool) {
+	seed := uint64(20261130)
+	for i := 0; i < count; i++ {
+		miss := int64(100_000 + int(lcg(&seed)*900_000))
+		hit := int64(0)
+		out := int64(0)
+		if withCompletion {
+			hit = int64(lcg(&seed) * 2_000_000)
+			out = int64(1_000 + int(lcg(&seed)*200_000))
+		}
+		credit := (float64(miss)*coef[0] + float64(hit)*coef[1] + float64(out)*coef[2]) / 1e6
+		l.Observe(Sample{
+			Time: at, Realm: "cn", Model: model,
+			PromptTokens: miss + hit, CompletionTokens: out,
+			CacheHitTokens: hit, HasCacheTokens: true,
+			Credit: credit, HasCredit: true,
+		})
+	}
+}
+
+// allBuckets 复制账本里的全部桶（包内测试用，等价于 Snapshot 里的那份拷贝）。
+func allBuckets(l *Ledger) []bucket {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]bucket, 0, len(l.buckets))
+	for _, b := range l.buckets {
+		out = append(out, *b)
+	}
+	return out
+}
+
+// TestDetectLevelsNarrowPeakShare 峰时段只占 ~12%、低簇每小时拟合完全相同时
+// 仍要认出两档。回归：初值取 p25/p75 会双双落进低簇（hi==lo），旧实现直接返回 nil。
+func TestDetectLevelsNarrowPeakShare(t *testing.T) {
+	l := New("")
+	base := time.Date(2026, 11, 30, 0, 0, 0, 0, time.Local) // 周一
+	// 峰：周一/周二 10–16（mid 之前）+ 周六 10–16（mid 之后），共 21 小时 ≈12.5%；
+	// 其余 147 小时谷。峰在前后两半都出现，时间交错检查能过。
+	isPeak := func(d, h int) bool {
+		inRange := h >= 10 && h <= 16
+		return inRange && (d == 0 || d == 1 || d == 5)
+	}
+	for d := 0; d < 7; d++ {
+		for h := 0; h < 24; h++ {
+			coef := coefOff
+			if isPeak(d, h) {
+				coef = coefPeak
+			}
+			observeShape(l, "narrow", base.AddDate(0, 0, d).Add(time.Duration(h)*time.Hour), 20, coef, true)
+		}
+	}
+	la := detectLevels(allBuckets(l), base, base.AddDate(0, 0, 7))
+	if la == nil {
+		t.Fatal("峰时段占 12.5% 且低簇拟合同构时漏检：应识别出两档")
+	}
+	if la.metric != "output" {
+		t.Fatalf("metric=%q, want output", la.metric)
+	}
+	if ratio := la.highMedian / la.lowMedian; math.Abs(ratio-2) > 0.02 {
+		t.Fatalf("ratio=%.3f, want ~2", ratio)
+	}
+	if la.fits != 168 {
+		t.Fatalf("fits=%d, want 168", la.fits)
+	}
+}
+
+// TestDetectLevelsMetricStableMixedHours 同一份数据里既有「有输出价」的小时又有
+// 「只有输入价」的小时：整次分析必须只用输出价，且 metric 不随 map 遍历顺序变化。
+func TestDetectLevelsMetricStableMixedHours(t *testing.T) {
+	base := time.Date(2026, 11, 30, 0, 0, 0, 0, time.Local)
+	inCoef := [3]float64{10, 0, 0}
+	for run := 0; run < 3; run++ {
+		l := New("")
+		for d := 0; d < 7; d++ {
+			for h := 0; h < 24; h++ {
+				at := base.AddDate(0, 0, d).Add(time.Duration(h) * time.Hour)
+				if h < 12 {
+					// 只有 prompt：输入价 10，完全没有输出价。
+					observeShape(l, "mixed", at, 20, inCoef, false)
+					continue
+				}
+				coef := coefOff
+				if d <= 4 && h >= 14 && h <= 17 {
+					coef = coefPeak
+				}
+				observeShape(l, "mixed", at, 20, coef, true)
+			}
+		}
+		la := detectLevels(allBuckets(l), base, base.AddDate(0, 0, 7))
+		if la == nil {
+			t.Fatalf("run %d: 输出价小时足够时应该识别出峰谷", run)
+		}
+		if la.metric != "output" {
+			t.Fatalf("run %d: metric=%q，输入/输出混聚类会让 metric 漂移", run, la.metric)
+		}
+		if ratio := la.highMedian / la.lowMedian; math.Abs(ratio-2) > 0.02 {
+			t.Fatalf("run %d: ratio=%.3f, want ~2（不应把输入价当第二档）", run, ratio)
+		}
+		if la.fits != 84 {
+			t.Fatalf("run %d: fits=%d, want 84（只数有输出价的小时）", run, la.fits)
+		}
+	}
+}
+
+// TestDetectLevelsMetricCoverage 指标还要看覆盖率：只有几个小时带 completion 时
+// 不能拿它们去聚类（会把「这个模型很少带输出」误报成峰谷）；反过来，大量只有
+// 输入价的小时里真有价差时，要能整体退到输入价识别出来。
+func TestDetectLevelsMetricCoverage(t *testing.T) {
+	base := time.Date(2026, 11, 30, 0, 0, 0, 0, time.Local)
+	inCoef := [3]float64{10, 0, 0}
+
+	// 情形一：164 个小时只有 prompt（输入价 10）+ 4 个小时有输出价（40/80 各 2 个，
+	// 分别落在窗口前半与后半，好让旧逻辑能凑齐「时间交错」）。
+	// 按「输出价够 4 个就用输出价」会把这 4 个小时切成两簇 → 误报峰谷。
+	l := New("")
+	outLow := [3]float64{10, 0, 40}
+	outHigh := [3]float64{10, 0, 80}
+	for d := 0; d < 7; d++ {
+		for h := 0; h < 24; h++ {
+			at := base.AddDate(0, 0, d).Add(time.Duration(h) * time.Hour)
+			if (d == 0 || d == 6) && (h == 3 || h == 15) {
+				if h == 3 {
+					observeShape(l, "cov", at, 20, outLow, true)
+				} else {
+					observeShape(l, "cov", at, 20, outHigh, true)
+				}
+				continue
+			}
+			observeShape(l, "cov", at, 20, inCoef, false)
+		}
+	}
+	if la := detectLevels(allBuckets(l), base, base.AddDate(0, 0, 7)); la != nil {
+		t.Fatalf("只有 4 个带输出价的小时（2.4%%）不该认成峰谷：metric=%q fits=%d ratio=%.2f",
+			la.metric, la.fits, la.highMedian/la.lowMedian)
+	}
+
+	// 情形二：164 个只有输入价的小时里真有 2 倍价差（工作日 09–17 峰），
+	// 另有 4 个孤零零的输出小时。应整体退到输入价识别，而不是丢掉整次分析。
+	l2 := New("")
+	for d := 0; d < 7; d++ {
+		for h := 0; h < 24; h++ {
+			at := base.AddDate(0, 0, d).Add(time.Duration(h) * time.Hour)
+			coef := inCoef
+			if d <= 4 && h >= 9 && h <= 17 {
+				coef = [3]float64{20, 0, 0}
+			}
+			observeShape(l2, "cov2", at, 20, coef, false)
+		}
+	}
+	for i := 0; i < 4; i++ {
+		observeShape(l2, "cov2", base.Add(time.Duration(i)*time.Hour), 20, [3]float64{10, 0, 40}, true)
+	}
+	la := detectLevels(allBuckets(l2), base, base.AddDate(0, 0, 7))
+	if la == nil {
+		t.Fatal("输入价上有 2 倍价差时应整体退到输入价识别，不该返回 nil")
+	}
+	if la.metric != "input" {
+		t.Fatalf("metric=%q, want input（输出价只覆盖 4/168）", la.metric)
+	}
+	if ratio := la.highMedian / la.lowMedian; math.Abs(ratio-2) > 0.02 {
+		t.Fatalf("ratio=%.3f, want ~2", ratio)
+	}
+}
+
+// TestBuildProfileLowSampleClearsTiers 单格样本 <20 时只给有效价：
+// 与小时曲线同一口径，也符合文档「样本少于 20 条只展示有效价」。
+func TestBuildProfileLowSampleClearsTiers(t *testing.T) {
+	l := New("")
+	base := time.Date(2026, 11, 30, 0, 0, 0, 0, time.Local)
+	for d := 0; d < 7; d++ {
+		for h := 0; h < 24; h++ {
+			if d == 6 && h == 3 {
+				continue // 这一格只放 3 条样本
+			}
+			observeShape(l, "low", base.AddDate(0, 0, d).Add(time.Duration(h)*time.Hour), 20, coefOff, true)
+		}
+	}
+	// 3 条「只有输入、按最低收费摊出来」的样本：单价高得离谱。
+	observeShape(l, "low", base.AddDate(0, 0, 6).Add(3*time.Hour), 3, [3]float64{1000, 0, 0}, false)
+
+	raw := allBuckets(l)
+	la := detectLevels(raw, base, base.AddDate(0, 0, 7))
+	prof := buildProfile(raw, la)
+	var cell *ProfileCell
+	for i := range prof {
+		if prof[i].DOW == 6 && prof[i].Hour == 3 {
+			cell = &prof[i]
+		}
+	}
+	if cell == nil {
+		t.Fatal("周日 03:00 的格没返回")
+	}
+	if cell.Samples != 3 {
+		t.Fatalf("cell samples=%d, want 3", cell.Samples)
+	}
+	if cell.Input != nil || cell.Cache != nil || cell.Output != nil {
+		t.Fatalf("3 条样本的格不该给三档系数：%+v", *cell)
+	}
+	if cell.Effective == nil {
+		t.Fatalf("3 条样本的格仍应给有效价：%+v", *cell)
+	}
+
+	np := nowOf(prof, 6, 3)
+	if np == nil || !np.LowSample || np.Samples != 3 {
+		t.Fatalf("now 应标出低样本：%+v", np)
+	}
+	if np.Output != nil {
+		t.Fatalf("低样本的 now 不该有输出价：%+v", np)
+	}
+}
+
+// TestNowOfNearestCellCrossMidnight 没有精确格时按绝对时间最近的格兜底：
+// 周日 23:00 的最近格是「周一 00」（1 小时后），不是「周日 00」（23 小时前）。
+func TestNowOfNearestCellCrossMidnight(t *testing.T) {
+	prof := []ProfileCell{
+		{DOW: 0, Hour: 0, Samples: 40, Tier: "peak", Output: ptr(274.4)},
+		{DOW: 6, Hour: 0, Samples: 40, Tier: "off", Output: ptr(137.2)},
+	}
+	np := nowOf(prof, 6, 23)
+	if np == nil {
+		t.Fatal("nowOf 返回 nil")
+	}
+	if np.Fallback != "dow" || np.RefDOW != 0 || np.RefHour != 0 {
+		t.Fatalf("应退到周一 00:00（跨午夜最近的格），实际 fallback=%q ref_dow=%d ref_hour=%d",
+			np.Fallback, np.RefDOW, np.RefHour)
+	}
+	if np.Tier != "peak" {
+		t.Fatalf("tier=%q, want peak（周一 00 是峰价）", np.Tier)
+	}
+	// 精确命中时不带 fallback、ref 归零。
+	hit := nowOf(prof, 0, 0)
+	if hit == nil || hit.Fallback != "" || hit.RefDOW != 0 || hit.RefHour != 0 || hit.Samples != 40 {
+		t.Fatalf("精确命中=%+v", hit)
+	}
+}
+
+// TestSnapshotSeriesNoneKeepsLastChange 列表请求（series=none）也要「最近调价 /
+// 近 7 天调价」：它们曾经挂在 IncludeSeries 后面，导致前端永远显示不出来。
+func TestSnapshotSeriesNoneKeepsLastChange(t *testing.T) {
+	l := New("")
+	base := time.Date(2026, 11, 30, 0, 0, 0, 0, time.Local) // 周一
+	low := [3]float64{20, 0, 200}
+	high := [3]float64{20, 0, 400}
+	for d := 0; d < 14; d++ {
+		for h := 0; h < 24; h++ {
+			coef := low
+			if d >= 11 { // 3 天前调价
+				coef = high
+			}
+			observeShape(l, "chg", base.AddDate(0, 0, d).Add(time.Duration(h)*time.Hour), 20, coef, true)
+		}
+	}
+	to := base.AddDate(0, 0, 14)
+	snap := l.Snapshot(base, to, Options{IncludeSeries: false})
+	m := levelsModel(t, snap)
+	if m.LastChange == nil {
+		t.Fatalf("series=none 丢了 last_change：%+v", m)
+	}
+	if snap.Totals.Changes7d == 0 {
+		t.Fatalf("series=none 的 changes_7d=0，前端「近 7 天调价」会永远不显示")
+	}
+	if len(snap.Series) != 0 {
+		t.Fatalf("series=none 仍返回了 %d 个曲线点", len(snap.Series))
+	}
+}
+
+// TestSnapshotWindowFromAllHistory from 零值（「全部历史」）时 window_from 要回填
+// 账本起点，前端才能算出真实跨度、决定曲线按小时还是按日。
+func TestSnapshotWindowFromAllHistory(t *testing.T) {
+	l := New("")
+	base := time.Date(2026, 11, 30, 0, 0, 0, 0, time.Local)
+	for h := 0; h < 30; h++ {
+		observeShape(l, "hist", base.Add(time.Duration(h)*time.Hour), 20, coefOff, true)
+	}
+	to := base.Add(30 * time.Hour)
+	snap := l.Snapshot(time.Time{}, to, Options{})
+	if snap.WindowFrom == nil {
+		t.Fatal("全部历史时 window_from 被省略了")
+	}
+	if !snap.WindowFrom.Equal(base) {
+		t.Fatalf("window_from=%v, want %v（账本起点）", snap.WindowFrom, base)
+	}
+	if snap.WindowTo == nil || !snap.WindowTo.Equal(to) {
+		t.Fatalf("window_to=%v, want %v", snap.WindowTo, to)
+	}
+}

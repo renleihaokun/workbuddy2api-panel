@@ -201,12 +201,6 @@
   .acc.req { min-width: 0; }
   .acc.req tr > td { grid-column: span 3; }   /* 兜底：上游将来加列也不至于错位 */
   .acc.req .clip, .acc.req .clip.ip, .acc.req .clip.rid { max-width: none; white-space: normal; overflow-wrap: anywhere; }
-  /* 卡片头窄屏三行：标题 / 口径说明整行 / 排序左 + 刷新右。
-     隐藏 .grow：它在换行后会把后面的元素整体推右，留下大块空白。 */
-  .cp-hd .grow { display: none; }
-  .cp-hd #cpNote { order: 3; flex: 0 0 100%; }
-  .cp-hd .sel-note { order: 4; }
-  .cp-hd #btnCp { order: 5; margin-left: auto; }
 
   /* 已省（账单区块）：桌面两列 → 窄屏单列；明细表卡片化——
      模型名整行，金额与占比各占半行，请求/token 各 3 格。 */
@@ -470,8 +464,9 @@
   .mdv.mdv-open .mdv-detail { display: block; }
   /* 详情很长（模型卡 + 价格 + 热力图 + 走势），返回按钮吸在顶栏下面：
      滚到任何位置都能一步回列表，而不是先滚回页首。做成通栏小条而不是浮动
-     胶囊——内容从下面滚过时不会被文字穿透。 */
-  .mdv-detail .mdv-back { display: flex; position: sticky; top: 58px; z-index: 6; width: 100%;
+     胶囊——内容从下面滚过时不会被文字穿透。top 加上安全区：iPhone 全面屏
+     的顶栏会多出 env(safe-area-inset-top)，写死 58px 会被顶栏盖住。 */
+  .mdv-detail .mdv-back { display: flex; position: sticky; top: calc(58px + env(safe-area-inset-top, 0px)); z-index: 6; width: 100%;
     justify-content: flex-start; height: 34px; margin: 0 0 10px; padding: 0 10px;
     background: var(--surface); border: 1px solid var(--line);
     border-radius: 0 0 var(--r-md) var(--r-md); box-shadow: var(--sh-1); }

@@ -76,18 +76,23 @@ type levelAnalysis struct {
 // dowOf 把 time 转成「周一 = 0 … 周日 = 6」。
 func dowOf(t time.Time) int { return (int(t.Weekday()) + 6) % 7 }
 
-// levelScoreOf 取分档依据：优先输出价，其次输入价。
+// levelScoreBy 取分档依据：整次分析只用同一个指标（优先输出价，其次输入价）。
 //
 // 不能用有效价：它受缓存命中率影响，同一档位下不同小时的有效价能差一倍，
 // 会把「缓存命中率波动」误判成峰谷。输出价在档位内部才是稳定的。
-func levelScoreOf(f fitResult) (float64, string) {
-	if f.Has[2] && f.Coef[2] > 0 {
-		return f.Coef[2], "output"
+// 也不能在同一坐标里混用输入价与输出价：那样聚出来的两簇其实是「有没有 completion」。
+func levelScoreBy(f fitResult, metric string) float64 {
+	switch metric {
+	case "output":
+		if f.Has[2] && f.Coef[2] > 0 {
+			return f.Coef[2]
+		}
+	case "input":
+		if f.Has[0] && f.Coef[0] > 0 {
+			return f.Coef[0]
+		}
 	}
-	if f.Has[0] && f.Coef[0] > 0 {
-		return f.Coef[0], "input"
-	}
-	return 0, ""
+	return 0
 }
 
 // detectLevels 在 [from,to] 内识别时段价差；识别不出来返回 nil（不编峰谷）。
@@ -95,8 +100,15 @@ func detectLevels(buckets []bucket, from, to time.Time) *levelAnalysis {
 	if to.Before(from) {
 		return nil
 	}
-	pts := make([]hourFit, 0, 24*14)
-	metric := ""
+	type cand struct {
+		at  time.Time
+		n   normal
+		f   fitResult
+		out float64
+		in  float64
+	}
+	cands := make([]cand, 0, 24*14)
+	nOut, nIn := 0, 0
 	for i := range buckets {
 		b := &buckets[i]
 		if !strings.HasPrefix(b.Scope, "h:") || b.N < minHourSamples {
@@ -111,14 +123,47 @@ func detectLevels(buckets []bucket, from, to time.Time) *levelAnalysis {
 		if !f.Valid || f.Mode == "free" {
 			continue
 		}
-		score, m := levelScoreOf(f)
+		c := cand{at: ts, n: n, f: f}
+		if f.Has[2] && f.Coef[2] > 0 {
+			c.out = f.Coef[2]
+			nOut++
+		}
+		if f.Has[0] && f.Coef[0] > 0 {
+			c.in = f.Coef[0]
+			nIn++
+		}
+		if c.out > 0 || c.in > 0 {
+			cands = append(cands, c)
+		}
+	}
+	if len(cands) < minLevelFits {
+		return nil
+	}
+
+	// 全局定一个指标，再按它筛点：输出价够用就只比输出价，否则整次退到输入价。
+	// 结果与 map 遍历顺序无关，两次进程跑出来不会一会儿 output、一会儿 input。
+	// 还要看覆盖率：只有 4 个小时有输出价、其余 164 个小时只有 prompt 时，
+	// 拿那 4 个小时去聚类会把「这个模型很少带 completion」误报成峰谷。
+	candsN := len(cands)
+	metric := ""
+	if nOut >= minLevelFits && nOut*10 >= candsN {
+		metric = "output"
+	} else if nIn >= minLevelFits && nIn*10 >= candsN {
+		metric = "input"
+	}
+	if metric == "" {
+		return nil
+	}
+	pts := make([]hourFit, 0, len(cands))
+	for i := range cands {
+		score := cands[i].out
+		if metric == "input" {
+			score = cands[i].in
+		}
 		if score <= 0 {
 			continue
 		}
-		if metric == "" {
-			metric = m
-		}
-		pts = append(pts, hourFit{at: ts, hour: ts.Hour(), f: f, n: n, score: score})
+		pts = append(pts, hourFit{at: cands[i].at, hour: cands[i].at.Hour(), f: cands[i].f, n: cands[i].n, score: score})
 	}
 	if len(pts) < minLevelFits {
 		return nil
@@ -130,8 +175,16 @@ func detectLevels(buckets []bucket, from, to time.Time) *levelAnalysis {
 		logScores[i] = math.Log(pts[i].score)
 	}
 	sort.Float64s(logScores)
+	// p25/p75 在「峰时段只占 10%–25% 且低簇价格高度同构」时会落到同一侧，
+	// 此时退到 p10/p90，再不行用 min/max，别把可分离的两簇直接判成没有峰谷。
 	lo := logScores[len(logScores)/4]
 	hi := logScores[len(logScores)*3/4]
+	if !(hi > lo) {
+		lo, hi = logScores[len(logScores)/10], logScores[len(logScores)*9/10]
+	}
+	if !(hi > lo) {
+		lo, hi = logScores[0], logScores[len(logScores)-1]
+	}
 	if !(hi > lo) || !finite(lo) || !finite(hi) {
 		return nil
 	}
@@ -309,7 +362,7 @@ func (a *levelAnalysis) tierOfFit(f fitResult) string {
 	if a == nil {
 		return ""
 	}
-	score, _ := levelScoreOf(f)
+	score := levelScoreBy(f, a.metric)
 	if score <= 0 {
 		return ""
 	}

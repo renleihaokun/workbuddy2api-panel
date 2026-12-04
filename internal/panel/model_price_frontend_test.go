@@ -117,6 +117,8 @@ function jsonRes(d) {
   return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(d) });
 }
 function pending() { return new Promise(() => {}); }
+// 可控的迟到响应：用来验证「缓存命中后，旧模型的在途请求不得覆盖当前曲线」。
+const deferred = [];
 
 const peak = { input: 68.57, cache: 1.371, output: 274.103, effective: 3.621, samples: 7282, share: 0.343, mode: '3p', confidence: 'high' };
 const off = { input: 34.007, cache: 0.681, output: 136.097, effective: 1.744, samples: 14050, share: 0.657, mode: '3p', confidence: 'high' };
@@ -173,7 +175,7 @@ const priceList = {
   models: [mainRow,
     { model: 'glm-5.2', realm: 'cn', mode: 'none', confidence: 'none', samples: 0, requests: 3 },
     { model: 'legacy-model', realm: 'cn', mode: '1p', confidence: 'low', samples: 12, requests: 12, effective: 12.3 },
-    { model: 'hy4free', realm: 'cn', mode: 'free', confidence: 'high', samples: 40, requests: 40, effective: 0, output: 0 }],
+    { model: 'hy4free', realm: 'cn', mode: 'free', confidence: 'high', samples: 40, requests: 40, effective: 0, output: 0, credits: 0, tokens: 500 }],
   series: [], storage: { since: '2026-11-26T17', file_bytes: 53248 }
 };
 const catalog = {
@@ -184,11 +186,13 @@ const catalog = {
       default_effort: 'high', supports_reasoning: true, supports_tool_call: true, supports_images: true,
       context_length: 1000000, max_output_tokens: 128000, tags: ['工具'] },
     { id: 'cn:glm-5.2', realm: 'cn', model: 'glm-5.2', name: 'GLM-5.2', vendor: 'Zhipu',
-      credits: '0.79', promo_factor: 0.5, promo_credits: '0.40', promo_label: '夜间折扣',
+      credits: '0.79', promo_factor: 0.5, promo_credits: '0.50x', promo_label: '夜间折扣',
       supported_efforts: ['high', 'xhigh'], default_effort: 'high', supports_reasoning: true,
       context_length: 1000000, max_output_tokens: 131000 },
     { id: 'cn:<img src=x>', realm: 'cn', model: '<img src=x>', name: '<img src=x onerror=alert(1)>',
       supports_tool_call: true },
+    // 目录里有、账本里完全没有的模型：详情必须写「没有价格样本」，不能停在加载态。
+    { id: 'cn:no-ledger', realm: 'cn', model: 'no-ledger', name: 'No Ledger', credits: '0.5' },
     { id: 'cn:hy4free', realm: 'cn', model: 'hy4free', name: 'Hy4 Free', credits: '0' }
   ]
 };
@@ -211,6 +215,16 @@ const sandbox = {
   fetch: function (url) {
     const u = String(url);
     if (u.indexOf('credit_prices?') >= 0 && u.indexOf('series=none') >= 0) return jsonRes(priceList);
+    if (u.indexOf('credit_prices?') >= 0 && u.indexOf('legacy-model') >= 0) {
+      // 不立刻返回：等 harness 手动 flush，模拟慢请求。
+      return new Promise(function (resolve) {
+        deferred.push(function () {
+          resolve({ ok: true, status: 200, json: () => Promise.resolve({ models: [], series: [
+            { t: '2026-12-01T10', ts: Date.parse('2026-12-01T10:00:00+08:00'), scope: 'hour',
+              model: 'legacy-model', realm: 'cn', output: 12.3, effective: 12.3, samples: 5, tier: '' }] }) });
+        });
+      });
+    }
     if (u.indexOf('credit_prices?') >= 0 && u.indexOf('deepseek-v4.1-flash') >= 0) return jsonRes({ models: [detailRow], series: series });
     if (u.indexOf('credit_prices?') >= 0) return jsonRes({ models: [], series: [] });
     return pending();
@@ -220,6 +234,7 @@ sandbox.window = sandbox;
 sandbox.globalThis = sandbox;
 sandbox.__catalog = catalog;
 sandbox.__price = priceList;
+sandbox.__flush = function () { const f = deferred.splice(0); f.forEach(function (fn) { fn(); }); };
 vm.createContext(sandbox);
 vm.runInContext(src, sandbox, { filename: 'app.js' });
 
@@ -251,6 +266,67 @@ const key = 'cn\u0000deepseek-v4.1-flash';
     out.chartCache = els.mdChart.innerHTML;
     vm.runInContext('mdMetric = "output"; mdRenderChart(mdSelectedModel());', sandbox);
 
+    // 曲线粒度：窗口未知（全部历史 / 接口失败）按日，≤30 天按小时——否则会被 800 点上限截断。
+    function seriesModeWith(from, to) {
+      return vm.runInContext('(function(){var a=mdPrice.windowFrom,b=mdPrice.windowTo;' +
+        'mdPrice.windowFrom=' + JSON.stringify(from) + ';mdPrice.windowTo=' + JSON.stringify(to) + ';' +
+        'var v=mdSeriesMode();mdPrice.windowFrom=a;mdPrice.windowTo=b;return v;})()', sandbox);
+    }
+    out.modeUnknown = seriesModeWith('', '');
+    out.mode7d = seriesModeWith('2026-11-26T20:00:00+08:00', '2026-12-03T20:00:00+08:00');
+    out.mode40d = seriesModeWith('2026-10-25T20:00:00+08:00', '2026-12-03T20:00:00+08:00');
+
+    // 倍率：上游原文带 x 后缀（"0.50x" / "0x"），不能渲染成 ×0.50x / ×0x
+    out.ratePromo = sandbox.mdRatePart('0.50x');
+    out.rateFree = sandbox.mdRatePart('0x');
+    out.ratePlain = sandbox.mdRatePart('0.11');
+    out.listRate = els.mdList.innerHTML.indexOf('×0.50x') < 0 && els.mdList.innerHTML.indexOf('×0.50') >= 0;
+
+    // 缓存命中 + 迟到响应：mdSeries 不能切回旧模型（否则图表永久停在加载态）
+    vm.runInContext('mdSelectKey("cn" + String.fromCharCode(0) + "legacy-model", true)', sandbox);
+    await new Promise(function (r) { setTimeout(r, 20); });
+    vm.runInContext('mdSelectKey(' + JSON.stringify(key) + ', true)', sandbox);
+    await new Promise(function (r) { setTimeout(r, 20); });
+    vm.runInContext('__flush()', sandbox);
+    await new Promise(function (r) { setTimeout(r, 40); });
+    out.staleKey = vm.runInContext('mdSeries && mdSeries.key', sandbox);
+    out.staleChart = els.mdChart.innerHTML;
+
+    // 跨午夜：周五 19:00 谷时（周末全谷），下一次切换是周一 09:00，不是「今天 09:00」
+    const friPx = Object.assign({}, mainRow, {
+      now: { tier: 'off', dow: 4, hour: 19, input: 34.007, cache: 0.681, output: 136.097, effective: 1.744 } });
+    out.nextSwitch = sandbox.mdNextSwitchText(sandbox.mdSelectedModel(), friPx);
+
+    // ref_hour=0 时不能显示成「undefined:00」
+    out.refHour = sandbox.mdNowHtml({ model: 'x', realm: 'cn', px: {} }, {
+      levels: { detected: true, metric: 'output', peak: 274 },
+      now: { tier: 'off', dow: 3, hour: 1, fallback: 'hour', ref_hour: 0, output: 136, input: 34, cache: 0.7, effective: 1.7 } });
+
+    // levels.metric=input：界面要说明按输入价聚类，百分比也按输入价算
+    const inputMetric = Object.assign({}, mainRow, {
+      levels: Object.assign({}, mainRow.levels, { metric: 'input', peak: 100, off: 40 }),
+      peak: { input: 100, output: 274 },
+      off_peak: { input: 40, output: 136 },
+      now: { tier: 'off', dow: 3, hour: 19, input: 40, cache: 0.7, output: 136, effective: 1.7 } });
+    out.inputMetricTable = sandbox.mdPriceTableHtml(inputMetric);
+    out.inputMetricNow = sandbox.mdNowHtml({ model: 'x', realm: 'cn', px: inputMetric }, inputMetric);
+
+    // 历史区间：窗口结束远早于生成时刻时，「现在」要明确说历史区间而不是硬套当前时段。
+    function nowHtmlWithWindow(from, to, gen) {
+      return vm.runInContext('(function(){var a=mdPrice.windowFrom,b=mdPrice.windowTo,c=mdPrice.generated;' +
+        'mdPrice.windowFrom=' + JSON.stringify(from) + ';mdPrice.windowTo=' + JSON.stringify(to) +
+        ';mdPrice.generated=' + JSON.stringify(gen) + ';' +
+        'var v=mdNowHtml({model:"x",realm:"cn"}, __price.models[0]);mdPrice.windowFrom=a;mdPrice.windowTo=b;mdPrice.generated=c;return v;})()', sandbox);
+    }
+    out.nowStale = nowHtmlWithWindow('2026-10-01T00:00:00+08:00', '2026-11-01T00:00:00+08:00', '2026-12-04T10:00:00+08:00');
+
+    // 目录里有、账本里没有：走势卡必须写「没有价格样本」，不能永久停在加载态
+    vm.runInContext('mdApply(__catalog, "", {data: __price}, {}, {}, {})', sandbox);
+    vm.runInContext('mdSelectKey("cn" + String.fromCharCode(0) + "no-ledger", true)', sandbox);
+    await new Promise(function (r) { setTimeout(r, 30); });
+    out.noLedgerChart = els.mdChart.innerHTML;
+    out.noLedgerDetail = els.mdDetailBody.innerHTML;
+
     // 无样本模型
     vm.runInContext('mdSelectKey("cn" + String.fromCharCode(0) + "glm-5.2", true)', sandbox);
     out.detailNoSample = els.mdDetailBody.innerHTML;
@@ -263,10 +339,14 @@ const key = 'cn\u0000deepseek-v4.1-flash';
     vm.runInContext('mdSelectKey("cn" + String.fromCharCode(0) + "hy4free", true)', sandbox);
     out.detailFree = els.mdDetailBody.innerHTML;
 
-    // 价格接口失败：目录仍可用，摘要如实写失败
+    // 价格接口失败：目录仍可用，摘要如实写失败；详情不能把故障说成「没有样本」
     vm.runInContext('mdApply(__catalog, "", {error: "<b>boom</b>"}, {}, {}, {})', sandbox);
     out.errSum = els.mdSum.textContent;
     out.errList = els.mdList.innerHTML;
+    vm.runInContext('mdSelectKey("cn" + String.fromCharCode(0) + "no-ledger", true)', sandbox);
+    await new Promise(function (r) { setTimeout(r, 30); });
+    out.errDetail = els.mdDetailBody.innerHTML;
+    out.errChart = els.mdChart.innerHTML;
 
     out.splitMatch = sandbox.mdMatch({ id: 'cn:deepseek-v4.1-flash', px: mainRow }, { promo: 'split' });
     out.noneMatch = sandbox.mdMatch({ id: 'cn:glm-5.2' }, { promo: 'none' });
@@ -306,7 +386,8 @@ func TestModelPriceFrontendNode(t *testing.T) {
 		t.Fatalf("node 输出不是 JSON: %v\n%s", err, out)
 	}
 	str := func(k string) string { s, _ := got[k].(string); return s }
-	for _, k := range []string{"list", "detail", "chart", "detailNoSample", "detailPxOnly", "detailFree", "errList", "chartCache"} {
+	for _, k := range []string{"list", "detail", "chart", "detailNoSample", "detailPxOnly", "detailFree", "errList", "chartCache",
+		"noLedgerChart", "noLedgerDetail", "errDetail", "refHour", "inputMetricNow", "staleChart"} {
 		v := str(k)
 		if strings.Contains(v, "NaN") || strings.Contains(v, "undefined") {
 			t.Fatalf("%s 出现 NaN/undefined：%s", k, v)
@@ -357,6 +438,58 @@ func TestModelPriceFrontendNode(t *testing.T) {
 	if !strings.Contains(str("chartCache"), "缓存价") {
 		t.Fatalf("切到缓存价后 aria-label 未更新：%s", str("chartCache"))
 	}
+
+	// 曲线粒度：未知窗口（全部历史）必须按日，否则会被单模型 800 点上限悄悄截断。
+	if got["modeUnknown"] != "day" || got["mode7d"] != "hour" || got["mode40d"] != "day" {
+		t.Fatalf("曲线粒度 all=%v 7d=%v 40d=%v（应为 day/hour/day）", got["modeUnknown"], got["mode7d"], got["mode40d"])
+	}
+	// 倍率原文带 x 后缀时不能渲染成 ×0.50x / ×0x。
+	if got["ratePromo"] != "×0.50" || got["rateFree"] != "×0" || got["ratePlain"] != "×0.11" {
+		t.Fatalf("倍率格式 promo=%v free=%v plain=%v", got["ratePromo"], got["rateFree"], got["ratePlain"])
+	}
+	if got["listRate"] != true {
+		t.Fatalf("列表里的倍率格式不对（不应出现 ×0.50x）：%s", list)
+	}
+	// 缓存命中后，旧模型的迟到响应不得覆盖当前曲线。
+	if k := str("staleKey"); !strings.HasSuffix(k, "deepseek-v4.1-flash") {
+		t.Fatalf("迟到响应覆盖了当前曲线：mdSeries.key=%q", k)
+	}
+	if strings.Contains(str("staleChart"), "正在读取价格走势") {
+		t.Fatalf("缓存命中 + 迟到响应把走势打回加载态：%s", str("staleChart"))
+	}
+	// 跨午夜：周五 19:00 谷时的下一次切换是周一 09:00。
+	if s := str("nextSwitch"); !strings.Contains(s, "周一 09:00 转峰时") {
+		t.Fatalf("跨午夜的下次切换=%q（应为「周一 09:00 转峰时」）", s)
+	}
+	// ref_hour=0 不能被 omitempty 吃成 undefined；兜底文案要写清参考的是哪个星期几点。
+	if s := str("refHour"); !strings.Contains(s, "按最近 周四 00:00 估算") {
+		t.Fatalf("ref_hour=0 的兜底文案=%q", s)
+	}
+	// 峰谷按输入价聚类时要写清楚，百分比也按输入价算。
+	if s := str("inputMetricTable"); !strings.Contains(s, "按输入价聚类") {
+		t.Fatalf("levels.metric=input 的表格说明=%q", s)
+	}
+	if s := str("inputMetricNow"); !strings.Contains(s, "比峰时低 60%") {
+		t.Fatalf("levels.metric=input 的百分比=%q（应为 60%%，按 40/100 算）", s)
+	}
+	// 历史区间不硬套「现在」。
+	if s := str("nowStale"); !strings.Contains(s, "历史区间") || strings.Contains(s, "比峰时低") {
+		t.Fatalf("历史区间的「现在」=%q", s)
+	}
+	// 目录有、账本无：走势卡写「没有价格样本」，不是永久加载。
+	if s := str("noLedgerChart"); !strings.Contains(s, "没有价格样本") || strings.Contains(s, "正在读取价格走势") {
+		t.Fatalf("无账本模型的走势卡=%q", s)
+	}
+	if s := str("noLedgerDetail"); !strings.Contains(s, "没有带 usage.credit 的样本") {
+		t.Fatalf("无账本模型的详情=%q", s)
+	}
+	// 价格接口失败时，详情要写「账本读取失败」，不能落进「没有样本」。
+	if s := str("errDetail"); !strings.Contains(s, "价格账本读取失败") || strings.Contains(s, "没有带 usage.credit 的样本") {
+		t.Fatalf("价格失败时的详情=%q", s)
+	}
+	if s := str("errChart"); !strings.Contains(s, "价格账本读取失败") || strings.Contains(s, "没有价格样本") {
+		t.Fatalf("价格失败时的走势卡=%q", s)
+	}
 	if info := str("heatInfo"); !strings.Contains(info, "周一 09:00") || !strings.Contains(info, "峰时") || !strings.Contains(info, "输出 274") {
 		t.Fatalf("格子读出条=%q", info)
 	}
@@ -369,8 +502,8 @@ func TestModelPriceFrontendNode(t *testing.T) {
 	if d := str("detailPxOnly"); !strings.Contains(d, "目录外") {
 		t.Fatalf("目录外模型详情=%s", d)
 	}
-	if d := str("detailFree"); !strings.Contains(d, "实测免费") {
-		t.Fatalf("免费模型详情=%s", d)
+	if d := str("detailFree"); !strings.Contains(d, "实测免费") || !strings.Contains(d, "0 积分") {
+		t.Fatalf("免费模型详情=%s（应显示 0 积分而不是 —）", d)
 	}
 	if s := str("errSum"); !strings.Contains(s, "价格读取失败") {
 		t.Fatalf("价格失败摘要=%q", s)

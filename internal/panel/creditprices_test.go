@@ -3,6 +3,7 @@ package panel
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -142,6 +143,48 @@ func TestCreditPricesHandlerPreviousChange(t *testing.T) {
 	}
 	if got := ch["output"].(float64); got < 90 || got > 110 {
 		t.Fatalf("output change=%v, want ~100", got)
+	}
+}
+
+// TestCreditPricesListKeepsChangeAndProfileScope 列表请求（series=none）也要带
+// 「最近调价 / 近 7 天调价」；profile=1 只在带 model 时生效；model=cn: 明确报错
+// 而不是静默退化成「返回全部模型」。
+func TestCreditPricesListKeepsChangeAndProfileScope(t *testing.T) {
+	l := creditprice.New("")
+	base := time.Date(2026, 11, 30, 0, 0, 0, 0, time.Local) // 周一
+	seed := uint64(11)
+	// 前 11 天输出价 200，最近 3 天 400：3 天前发生一次调价。
+	addCPHours(l, base, 11*24, [3]float64{20, 0, 200}, &seed)
+	addCPHours(l, base.AddDate(0, 0, 11), 3*24, [3]float64{20, 0, 400}, &seed)
+	p := New(Config{Version: "test", APIKey: "k", CreditPrice: l, Pool: pool.New("")})
+	baseURL := fmt.Sprintf("/panel/api/credit_prices?from=%d&to=%d", base.Unix(), base.AddDate(0, 0, 14).Unix())
+
+	out := getCreditPrices(t, p, baseURL+"&series=none")
+	models := out["models"].([]any)
+	if len(models) != 1 {
+		t.Fatalf("models=%v", models)
+	}
+	m := models[0].(map[string]any)
+	if m["last_change"] == nil {
+		t.Fatalf("series=none 丢了 last_change（前端「最近调价 / 调价虚线」会消失）：%+v", m)
+	}
+	if tot := out["totals"].(map[string]any); tot["changes_7d"].(float64) == 0 {
+		t.Fatalf("series=none 的 changes_7d=0，摘要「近 7 天调价」永不显示")
+	}
+
+	// profile=1 不带 model：忽略，不下发时段表（否则 50 个模型约 1MB）。
+	noModel := getCreditPrices(t, p, baseURL+"&profile=1")
+	if pm := noModel["models"].([]any)[0].(map[string]any); pm["profile"] != nil {
+		t.Fatalf("profile=1 不带 model 时不该返回时段表：%+v", pm["profile"])
+	}
+
+	// model=cn: 指名了域却没给模型名：400，不退化成「全部模型」。
+	req := httptest.NewRequest("GET", baseURL+"&model=cn%3A", nil)
+	req.Header.Set("Authorization", "Bearer k")
+	rr := httptest.NewRecorder()
+	p.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("model=cn: -> %d, want 400（body=%s）", rr.Code, rr.Body)
 	}
 }
 

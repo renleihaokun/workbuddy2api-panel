@@ -49,7 +49,7 @@ bash -n deploy-wb2api.sh
 | GitHub Release | Windows amd64 zip；Linux amd64 / arm64 tar.gz；macOS amd64 / arm64 tar.gz；`checksums.txt` |
 | GHCR | 多架构镜像 `linux/amd64`、`linux/arm64`；tag 含版本、主次版本、sha 等 |
 
-Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.sh`；不含 `auths/`、`data/`。生产部署脚本既可从 Release 包取，也可从源码仓库同步到服务器。
+Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.sh`；不含 `auths/`、`data/`。生产部署脚本既可从 Release 包取，也可从源码仓库同步到服务器——**从 Windows 工作区 scp 时要先确认是 LF**（`core.autocrlf` 会把它变成 CRLF，`set -Eeuo pipefail\r` 会让脚本直接失败），上传后先 `bash -n`。
 
 ## 回滚
 
@@ -58,6 +58,36 @@ Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.s
 - 生产回滚步骤与备份边界见 [deployment.md](deployment.md) 与 [operations.md](operations.md)。
 
 ## 版本记录
+
+### 1.33.0（2026-12-04）
+
+- 新增峰谷识别（`internal/creditprice/levels.go`）：取最近 14 天逐小时拟合，整次分析统一按
+  一个指标（输出价小时既够 4 个又覆盖 ≥10% 就用输出价，否则整体退到输入价）的对数做
+  1 维 2-means；过四道门槛才认两档——倍数 ≥1.15、两簇断层 `min(峰)/max(谷) ≥ 1.08`、每簇 ≥2 个
+  拟合且各占 ≥10%、跨度 ≥36h 时两档必须时间交错；任何一步失败一律退化为「无峰谷」，不猜。
+- 新增 7×24 时段表（`profile.go`）：按「星期 × 小时」聚合，只返回有样本的格子；单格样本 <20
+  时只给有效价（与小时曲线同口径）。「现在」取真实星期+小时，缺样本时按环形距离取绝对时间上
+  最近的一格（跨 23→0 成立），并在响应里用 `ref_dow`/`ref_hour` 标注参考格。
+- 面板：用量页的「实际积分价格」卡片删除（只留一行跳转），改为主从页 **「模型与价格」**（仍是
+  `#models`）：左列模型列表 + 右列详情，详情固定顺序为 模型卡 → 现在 → 峰时 vs 谷时 → 7×24
+  热力图 → 价格走势 → 口径与样本；≤1180px 切成列表 ⇄ 详情，详情顶部通栏返回条吸顶。
+- API：`GET credit_prices` 新增 `series=none|auto|hour|day`、`model`、`profile=1`（需同时带
+  `model`）参数；响应新增 `tz` / `tz_offset` / `now_hour` / `now_dow` / `window_from` / `window_to` /
+  `totals.split_models`，逐模型新增 `levels` / `peak` / `off_peak` / `mix` / `now` / `profile`，
+  曲线点新增 `ts` / `tier`。识别到峰谷时 `input/cache/output` 是**峰价**，谷价看 `off_peak`、
+  混合价看 `mix`；「全部历史」时 `window_from` 填账本起点。
+- 四位独立复核后的前端修复：① 缓存命中/无样本早退时也递增请求序号，迟到响应不再覆盖当前曲线；
+  ② 时间范围切换与「刷新」在途时不再被静默吞掉（结束后按新窗口重放，且丢弃旧窗口结果）；
+  ③ 「下次切换」按「星期×小时」绝对格推进，跨午夜不再算错；④ `ref_hour=0` 不再渲染成
+  `undefined:00`（后端去掉 omitempty）；⑤ 免费模型显示「0 积分」而不是「—」；⑥ 上游 `"0.50x"`
+  倍率不再渲染成 `×0.50x`；⑦ 价格账本失败与「本来没有样本」在价格卡/走势卡上分开呈现；⑧ 窄屏
+  返回列表时恢复进入前的页面滚动位置。
+- 曲线粒度改由真实窗口跨度决定：≤30 天按小时、>30 天按日（单模型 800 点上限内），x 轴刻度
+  按服务端时区换算，和 tooltip / 热力图 / 「现在」同一口径；接口失败与「本来就没有样本」在界面
+  上分开呈现。
+- 文档：新增 `docs/ui-v5/`（设计决策、断点、截图、已知限制）；`docs/credit-prices.md` 重写；
+  部署章节纠正 `systemd-run` 的脚本路径与干跑/正式部署用户一致性，并提示 Windows 工作区的
+  `deploy-wb2api.sh` 是 CRLF、要用 LF 版本。
 
 ### 1.32.2（2026-12-03）
 

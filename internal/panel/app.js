@@ -31,12 +31,13 @@ let mdPrice = {
 };
 let mdSelKey = '';
 let mdMetric = 'output';
-let mdSeries = null;              // { key, loading, error, points, profile }
+let mdSeries = null;              // { key, state, loading, error, points, profile }
 const mdSeriesCache = new Map();  // 「窗口 + 模型」→ { points, profile }
 let mdSeriesSeq = 0;
 let mdSearchTimer = null;
 let mdChartTimer = null;
 let mdListScroll = 0;
+let mdPageScroll = 0;             // 窄屏列表⇄详情切换前整页的滚动位置
 let mdLoadedAt = 0;
 const LS_MD_SEL = 'wb2api.mdsel.v1';
 const MD_WIDE_MQ = matchMedia('(min-width: 1181px)');
@@ -1143,11 +1144,15 @@ function mdCreditShort(n) {
   if (v >= 1e3) return trimFixed((v / 1e3).toFixed(1)) + 'k';
   return trimFixed(v.toFixed(2));
 }
-/* mdRatePart 倍率统一显示成 ×0.11：列表里没有列头，裸数字会被误读成价格。 */
+/* mdRatePart 倍率统一显示成 ×0.11：列表里没有列头，裸数字会被误读成价格。
+   上游 promo/rate 原文可能是 "0.50x"、"0x"、"0.11 credits"，前后缀都剥掉再补 ×，
+   否则会出现「×0.50x」「×0x」这种读不通的写法。 */
 function mdRatePart(v) {
-  const s = String(v == null ? '' : v).trim();
+  let s = String(v == null ? '' : v).trim();
   if (!s) return '—';
-  return '×' + s.replace(/^[x×]\s*/i, '');
+  s = s.replace(/^[x×]\s*/i, '').replace(/\s*[x×]$/i, '').replace(/\s*credits?$/i, '').trim();
+  if (!s || !/[0-9]/.test(s)) return '—';
+  return '×' + s;
 }
 function mdTimeText(v) {
   const s = String(v || '').replace('T', ' ');
@@ -1226,13 +1231,23 @@ function rateCell(m) {
 
 /* ── 模型目录（共享缓存快照）─────────────────────────────────────────── */
 let modelsInFlight = null;
+let modelsInFlightKey = '';
+let modelsQueueReload = false;
+/* 「在途时切范围 / 点刷新」不能静默丢掉：请求还在跑就记一笔，结束后按新窗口重放一次。
+   否则旧窗口的数据会挂在新范围标签下（标签是「今天」，数字还是 168h）。 */
 async function loadModels(force) {
-  if (modelsInFlight) { await modelsInFlight; return; }
+  if (modelsInFlight) {
+    if (modelsInFlightKey !== (mdRangeKey() + (force ? '|f' : ''))) modelsQueueReload = true;
+    await modelsInFlight.catch(() => {});
+    if (modelsQueueReload) { modelsQueueReload = false; return loadModels(force); }
+    return;
+  }
   const btn = $('btnMdReload');
   const done = btn ? setBusy(btn, '刷新中…') : null;
   if (!mdAll.length && $('mdDetailBody')) {
     $('mdDetailBody').innerHTML = '<div class="mdv-empty">正在读取模型目录与价格账本…</div>';
   }
+  modelsInFlightKey = mdRangeKey() + (force ? '|f' : '');
   modelsInFlight = (async () => {
     const q = trangeQuery('mdRange', true);
     const priceP = api('credit_prices?' + q.toString() + '&series=none')
@@ -1251,12 +1266,15 @@ async function loadModels(force) {
       try { catalog = await api('models'); } catch (e2) { /* 缓存也不可用 */ }
     }
     const [price, probes, overview, metrics] = await Promise.all([priceP, probesP, overviewP, metricsP]);
+    // 已经有新窗口在排队：这次结果是旧窗口的，直接丢弃，别先画一遍旧数据再被覆盖。
+    if (modelsQueueReload) return;
     mdApply(catalog, catalogErr, price, probes, overview, metrics);
   })();
   try {
     await modelsInFlight;
   } finally {
     modelsInFlight = null;
+    modelsInFlightKey = '';
     if (done) done('刷新');
   }
 }
@@ -1502,10 +1520,13 @@ function mdPriceSummaryHtml(px) {
   if (px.mode === 'free') return '<span class="mdv-chip free">免费</span>';
   const lv = (px.levels && px.levels.detected) ? px.levels : null;
   if (lv) {
-    const peak = (px.peak && px.peak.output != null) ? px.peak.output : lv.peak;
-    const off = (px.off_peak && px.off_peak.output != null) ? px.off_peak.output : lv.off;
-    return '<span class="mdv-chip off" title="谷时输出价">谷 ' + esc(fmtPrice(off)) + '</span>' +
-      '<span class="mdv-chip peak" title="峰时输出价">峰 ' + esc(fmtPrice(peak)) + '</span>' +
+    // 峰谷按哪个指标识别，chip 就标哪个（缺输出价时会退到输入价，别一律写「输出价」）。
+    const mtr = mdLevelMetric(px);
+    const mt = mdMetricLabel(mtr);
+    const peak = (px.peak && px.peak[mtr] != null) ? px.peak[mtr] : lv.peak;
+    const off = (px.off_peak && px.off_peak[mtr] != null) ? px.off_peak[mtr] : lv.off;
+    return '<span class="mdv-chip off" title="谷时' + mt + '">谷 ' + esc(fmtPrice(off)) + '</span>' +
+      '<span class="mdv-chip peak" title="峰时' + mt + '">峰 ' + esc(fmtPrice(peak)) + '</span>' +
       '<span class="mdv-chip ratio" title="峰/谷倍数">×' + esc(mdRatioText(lv.ratio)) + '</span>';
   }
   if (px.output != null) return '<span class="mdv-chip" title="输出价">输出 ' + esc(fmtPrice(px.output)) + '</span>';
@@ -1519,7 +1540,7 @@ function mdItemHtml(m) {
   const av = mdAvailabilityOf(m);
   const px = mdPxOf(m);
   const bare = mdModelBare(m) || '（目录外）';
-  const spend = (px && Number(px.tokens) > 0) ? (mdCreditShort(px.credits) + ' 积分') : '—';
+  const spend = (px && Number(px.tokens) > 0) ? (mdCreditShort(px.credits != null ? px.credits : 0) + ' 积分') : '—';
   const eff = (px && px.effective != null) ? fmtPrice(px.effective) : '—';
   const on = key === mdSelKey;
   return '<li><button type="button" class="mdv-item' + (on ? ' on' : '') + '" data-key="' + esc(mdDataKey(key)) + '"' +
@@ -1643,10 +1664,12 @@ function mdModelCard(m) {
     caps.push('<span class="tag ' + (m.can_disable_thinking ? 'mute' : 'warn') + '">' +
       (m.can_disable_thinking ? '思考可关' : '思考常开') + '</span>');
   }
-  const spend = (px && Number(px.tokens) > 0) ? (mdCreditShort(px.credits) + ' 积分') : '—';
+  // 免费模型 credits=0：能不能显示成 0 而不是「—」，取决于后端有没有省略零值。
+  const spend = (px && Number(px.tokens) > 0) ? (mdCreditShort(px.credits != null ? px.credits : 0) + ' 积分') : '—';
   const sub = [m.name && m.name !== bare ? m.name : '', m.vendor || ''].filter(Boolean).join(' · ');
   const desc = m.description ? '<span class="who-desc">' + esc(m.description) + '</span>' : '';
-  const fullId = (realm === 'global' ? 'global:' : 'cn:') + bare;
+  // 调用 ID 的写法由服务端 id_style 决定（cn:xxx 或 cn/xxx），目录给了 m.id 就用它。
+  const fullId = m.id || ((realm === 'global' ? 'global:' : 'cn:') + bare);
   return '<div class="box mdv-model">' +
     '<header><div class="mdv-model-hd"><span class="mdv-model-id">' + esc(bare || '（目录外模型）') + '</span>' +
       '<span class="tag mute">' + (realm === 'global' ? 'Global' : 'CN') + '</span>' +
@@ -1695,12 +1718,20 @@ function mdCell(v) {
   return esc(fmtPrice(v));
 }
 
+/* mdLevelMetric 峰谷聚类用的是哪一档：后端在缺输出样本时会退回输入价（levels.metric）。 */
+function mdLevelMetric(px) {
+  const v = px && px.levels && px.levels.metric;
+  return (v === 'input' || v === 'cache' || v === 'output') ? v : 'output';
+}
+
 function mdPriceTableHtml(px) {
   const peak = px.peak || {};
   const off = px.off_peak || {};
   const rows = [['输入', 'input'], ['缓存', 'cache'], ['输出', 'output']];
+  const mtr = mdLevelMetric(px);
   let out = '<div class="mdv-price-hd"><span class="lb">峰时 vs 谷时</span>' +
-    '<span class="note">单位 积分 / 百万 token · 各自档内小时拟合的中位价</span></div>' +
+    '<span class="note">单位 积分 / 百万 token · 各自档内小时拟合的中位价' +
+    (mtr !== 'output' ? ' · 按' + mdMetricLabel(mtr) + '聚类' : '') + '</span></div>' +
     '<table class="mdv-tbl"><thead><tr><th>指标</th><th class="num">谷时</th><th class="num">峰时</th><th class="num">峰谷比</th></tr></thead><tbody>';
   for (const pair of rows) {
     const label = pair[0], key = pair[1];
@@ -1728,14 +1759,29 @@ function mdNextSwitchText(m, px) {
   const st = (mdSeries && mdSeries.key === mdKeyFromModel(m)) ? mdSeries : null;
   const prof = st && st.profile;
   const now = px && px.now;
-  if (!prof || !now || !now.tier) return '下次切换：等时段表加载后显示';
-  const by = new Map(prof.map(c => [c.dow * 24 + c.hour, c]));
-  for (let i = 1; i <= 24; i++) {
-    const h = (now.hour + i) % 24;
-    const c = by.get(now.dow * 24 + h);
-    if (c && c.tier && c.tier !== now.tier) return '下次切换：' + mdPad2(h) + ':00 转' + mdTierLabel(c.tier);
+  if (mdPrice && mdPrice.error) return '下次切换：价格账本读取失败';
+  if (!prof) {
+    if (!mdPxOf(m)) return '下次切换：本区间没有价格样本';
+    if (st && st.error) return '下次切换：时段表读取失败，可点右上刷新重试';
+    if (st && st.state === 'empty') return '下次切换：本区间没有时段样本';
+    return '下次切换：等时段表加载后显示';
   }
-  return '今天不再切换';
+  if (!now || !now.tier) return '下次切换：当前时段未定档';
+  // 只有一两个格时「7 天内不再切换」是假结论，老实说样本不够。
+  if (prof.length < 4) return '下次切换：时段表样本不足，暂不给切换时间';
+  // 按「星期×小时」的绝对格推进，跨午夜要换星期；只在今天这 24 格里打转会算错。
+  const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  const by = new Map(prof.map(c => [c.dow * 24 + c.hour, c]));
+  for (let i = 1; i <= 168; i++) {
+    const abs = (now.dow * 24 + now.hour + i) % 168;
+    const c = by.get(abs);
+    if (c && c.tier && c.tier !== now.tier) {
+      const dayOff = Math.floor((now.hour + i) / 24);
+      const when = dayOff === 0 ? '今天 ' : (dayOff === 1 ? '明天 ' : days[Math.floor(abs / 24)] + ' ');
+      return '下次切换：' + when + mdPad2(abs % 24) + ':00 转' + mdTierLabel(c.tier);
+    }
+  }
+  return '7 天内不再切换';
 }
 
 function mdRuns(arr, want) {
@@ -1769,43 +1815,75 @@ function mdTodayRanges(m) {
   return '今天峰时 ' + peakText + (offs.length ? '；其余谷时' : '');
 }
 
+/* mdNowIsStale 「现在」只有在窗口结束时间贴近当前时刻时才有意义：
+   自定义历史区间/很旧的范围里，用今天的星期×小时去查当时的账本是张冠李戴。 */
+function mdNowIsStale() {
+  const wt = parseAPITime(mdPrice.windowTo);
+  const gen = parseAPITime(mdPrice.generated);
+  if (!wt || !gen) return false;
+  return gen - wt > 2 * 3600000;
+}
+
 function mdNowHtml(m, px) {
   const now = px && px.now;
-  if (!now) {
+  if (mdNowIsStale()) {
     return '<div class="mdv-now tier-none"><div class="mdv-now-rail"></div><div class="mdv-now-body">' +
-      '<div class="mdv-now-hd"><b>当前时段无样本</b><span>' + esc(mdNowClockText()) + '</span></div>' +
-      '<div class="mdv-now-sub">' + esc(mdTodayRanges(m) || '时段表样本不足；下面的峰谷价仍是整个识别窗口的实测值。') + '</div>' +
+      '<div class="mdv-now-hd"><b>历史区间</b><span>' + esc(mdNowClockText()) + '</span></div>' +
+      '<div class="mdv-now-sub">' + esc('所选范围结束于 ' + mdTimeText(mdPrice.windowTo) +
+        '，和当前时刻差得远，所以不显示「现在」；切到「近 7 天」能看当前时段。') + '</div>' +
+      '</div></div>';
+  }
+  if (!now) {
+    const err = mdPrice && mdPrice.error;
+    const title = err ? '价格账本读取失败' : '当前时段无样本';
+    const sub = err ? shortErr(err) + '；这次失败不代表模型没有样本，可点右上「刷新」重试。'
+      : (mdTodayRanges(m) || '时段表样本不足；下面的峰谷价仍是整个识别窗口的实测值。');
+    return '<div class="mdv-now tier-none"><div class="mdv-now-rail"></div><div class="mdv-now-body">' +
+      '<div class="mdv-now-hd"><b>' + esc(title) + '</b><span>' + esc(mdNowClockText()) + '</span></div>' +
+      '<div class="mdv-now-sub">' + esc(sub) + '</div>' +
       '</div></div>';
   }
   const tier = now.tier || '';
   const lv = (px.levels && px.levels.detected) ? px.levels : null;
-  const cut = (lv && Number(lv.peak) > 0 && now.output != null) ? Math.max(0, 1 - Number(now.output) / Number(lv.peak)) : null;
-  const fallback = now.fallback === 'hour' ? '（按最近 ' + mdPad2(now.ref_hour) + ':00 估算）'
-    : (now.fallback === 'dow' ? '（按最近同小时样本估算）' : '');
+  const mtr = mdLevelMetric(px);
+  const nowV = now[mtr];
+  const cut = (lv && Number(lv.peak) > 0 && nowV != null) ? Math.max(0, 1 - Number(nowV) / Number(lv.peak)) : null;
+  // 兜底文案要写清参考的是哪一格（哪个星期几点），只说「最近小时」会被当成当前格。
+  const wdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  const refDow = now.ref_dow != null ? Number(now.ref_dow) : Number(now.dow) || 0;
+  const refHour = now.ref_hour != null ? Number(now.ref_hour) : (Number(now.hour) || 0);
+  const fallback = now.fallback
+    ? '（按最近 ' + wdays[refDow] + ' ' + mdPad2(refHour) + ':00 估算）'
+    : '';
+  const lowTag = now.low_sample
+    ? '<span class="tag mute">样本 ' + Number(now.samples || 0) + ' · 只给有效价</span>'
+    : '';
   const peak = px.peak || {};
   const peakLine = (lv && peak.output != null)
     ? '峰时对应 ' + [peak.input, peak.cache, peak.output].map(v => v == null ? '—' : fmtPrice(v)).join(' / ')
     : '';
+  const metricNote = (lv && mtr !== 'output') ? '峰谷按' + mdMetricLabel(mtr) + '识别' : '';
   return '<div class="mdv-now tier-' + esc(tier || 'none') + '"><div class="mdv-now-rail"></div><div class="mdv-now-body">' +
-    '<div class="mdv-now-hd"><b>现在 · ' + esc(mdTierLabel(tier)) + '</b><span>' + esc(mdNowClockText()) + esc(fallback) + '</span>' +
-      (cut != null && cut > 0.01 ? '<span class="tag mute">比峰时低 ' + Math.round(cut * 100) + '%</span>' : '') + '</div>' +
+    '<div class="mdv-now-hd"><b>现在' + (tier ? ' · ' + esc(mdTierLabel(tier)) : ' · 未定档') + '</b><span>' + esc(mdNowClockText()) + esc(fallback) + '</span>' +
+      (cut != null && cut > 0.01 ? '<span class="tag mute">比峰时低 ' + Math.round(cut * 100) + '%</span>' : '') + lowTag + '</div>' +
     '<div class="mdv-now-num"><span class="lb">输出价</span><b>' + esc(fmtPrice(now.output)) + '</b><span class="unit">积分 / 百万 token</span></div>' +
     '<div class="mdv-now-sub">输入 ' + esc(fmtPrice(now.input)) + ' · 缓存 ' + esc(fmtPrice(now.cache)) + ' · 有效 ' + esc(fmtPrice(now.effective)) + '</div>' +
-    (peakLine ? '<div class="mdv-now-sub note">' + esc(peakLine) + '</div>' : '') +
+    (peakLine || metricNote ? '<div class="mdv-now-sub note">' + esc([peakLine, metricNote].filter(Boolean).join(' · ')) + '</div>' : '') +
     '<div class="mdv-now-next">' + esc(mdNextSwitchText(m, px)) + '</div>' +
     '</div></div>';
 }
 
 function mdHeatCellLabel(c, dow, hour) {
   const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  const base = days[dow] + ' ' + mdPad2(hour) + ':00 ' + (c && c.tier ? mdTierLabel(c.tier) : '无样本');
+  const base = days[dow] + ' ' + mdPad2(hour) + ':00 ' + (c ? (c.tier ? mdTierLabel(c.tier) : '未定档（样本不足）') : '无样本');
   if (!c) return base;
   const bits = [];
   if (c.input != null) bits.push('输入 ' + fmtPrice(c.input));
   if (c.cache != null) bits.push('缓存 ' + fmtPrice(c.cache));
   if (c.output != null) bits.push('输出 ' + fmtPrice(c.output));
   if (c.effective != null) bits.push('有效 ' + fmtPrice(c.effective));
-  return base + (bits.length ? ' · ' + bits.join(' · ') : '') + ' · 样本 ' + fmtTok(c.n);
+  const lowOnly = c.input == null && c.cache == null && c.output == null && c.effective != null;
+  return base + (bits.length ? ' · ' + bits.join(' · ') : '') + ' · 样本 ' + fmtTok(c.n) + (lowOnly ? '（只给有效价）' : '');
 }
 
 function mdHeatInfoHtml(m, dow, hour) {
@@ -1813,6 +1891,8 @@ function mdHeatInfoHtml(m, dow, hour) {
   const st = (mdSeries && mdSeries.key === mdKeyFromModel(m)) ? mdSeries : null;
   const prof = st && st.profile;
   if (!prof) {
+    if (!mdPxOf(m)) return '本区间没有价格样本，没有时段表。';
+    if (st && st.error) return '时段表读取失败：' + esc(shortErr(st.error));
     if (st && st.loading) return '时段表加载中…';
     return '点格子看该小时三档价';
   }
@@ -1823,8 +1903,9 @@ function mdHeatInfoHtml(m, dow, hour) {
   if (c.cache != null) bits.push('缓存 ' + fmtPrice(c.cache));
   if (c.output != null) bits.push('输出 ' + fmtPrice(c.output));
   if (c.effective != null) bits.push('有效 ' + fmtPrice(c.effective));
-  return '<b>' + days[dow] + ' ' + mdPad2(hour) + ':00 · ' + esc(mdTierLabel(c.tier)) + '</b> · ' +
-    esc(bits.join(' · ')) + ' · 样本 ' + esc(fmtTok(c.n));
+  const lowOnly = c.input == null && c.cache == null && c.output == null && c.effective != null;
+  return '<b>' + days[dow] + ' ' + mdPad2(hour) + ':00 · ' + esc(c.tier ? mdTierLabel(c.tier) : '未定档（样本不足）') + '</b> · ' +
+    esc(bits.join(' · ')) + ' · 样本 ' + esc(fmtTok(c.n)) + (lowOnly ? '（只给有效价）' : '');
 }
 
 function mdHeatHtml(m, px) {
@@ -1832,7 +1913,11 @@ function mdHeatHtml(m, px) {
   const head = '<div class="mdv-heat-title"><span>时段价差（星期 × 小时）</span><span class="note">' +
     esc(mdTodayRanges(m)) + '</span></div>';
   if (!st) {
-    return '<div class="mdv-heat">' + head + '<div class="us-empty">正在读取时段样本…</div></div>';
+    const msg = mdPxOf(m) ? '正在读取时段样本…' : '本区间没有价格样本，没有时段表。';
+    return '<div class="mdv-heat">' + head + '<div class="us-empty">' + esc(msg) + '</div></div>';
+  }
+  if (st && st.state === 'empty') {
+    return '<div class="mdv-heat">' + head + '<div class="us-empty">本区间没有价格样本，没有时段表。</div></div>';
   }
   if (st && st.loading && !st.profile) {
     return '<div class="mdv-heat">' + head + '<div class="us-empty">正在读取时段样本…</div></div>';
@@ -1866,10 +1951,10 @@ function mdHeatHtml(m, px) {
   for (let h = 0; h < 24; h++) out += '<span class="mdv-heat-hour">' + (h % 3 === 0 ? mdPad2(h) : '') + '</span>';
   out += '</div>';
   out += '<div class="mdv-heat-legend">' +
-    '<span><i style="background:var(--warn)"></i>峰时</span>' +
-    '<span><i style="background:var(--accent)"></i>谷时</span>' +
-    '<span><i style="background:var(--ok)"></i>免费</span>' +
-    '<span><i style="background:var(--line-soft)"></i>无样本</span>' +
+    '<span><i class="lg-peak"></i>峰时</span>' +
+    '<span><i class="lg-off"></i>谷时</span>' +
+    '<span><i class="lg-free"></i>免费</span>' +
+    '<span><i class="lg-none"></i>无样本</span>' +
     '<span>点格子看该小时三档价</span></div>';
   out += '<div class="mdv-heat-info" id="mdHourInfo">' + mdHeatInfoHtml(m, nowDow, nowHour) + '</div>';
   out += '</div>';
@@ -1904,8 +1989,13 @@ function mdFreeBody() {
 
 function mdPriceCard(m) {
   const px = mdPxOf(m);
+  const err = mdPrice && mdPrice.error;
   let body;
-  if (!px || px.mode === 'none') {
+  if (err) {
+    // 接口失败和「这个模型确实没有样本」是两件事，别让故障看起来像没数据。
+    body = '<div class="mdv-empty">价格账本读取失败：' + esc(shortErr(err)) + '<br>' +
+      '这次失败不代表模型没有样本，点右上「刷新」重试。</div>';
+  } else if (!px || px.mode === 'none') {
     body = '<div class="mdv-empty">这个模型在本区间没有带 usage.credit 的样本。<br>' +
       '上游不返回 credit 的模型只能显示目录信息；换更长的时间范围，或发起一次对话后再看。</div>';
   } else if (px.mode === 'free') {
@@ -1937,8 +2027,9 @@ function mdValsWindow(px) {
 
 function mdChartCard(m) {
   const tabs = [['output', '输出'], ['input', '输入'], ['cache', '缓存'], ['effective', '有效']]
-    .map(p => '<button type="button" data-metric="' + p[0] + '" class="' + (p[0] === mdMetric ? 'on' : '') + '">' + p[1] + '</button>').join('');
-  return '<div class="box mdv-chart"><header class="mdv-chart-hd"><h3>价格走势<span class="hint">按小时出点；峰段带底纹</span></h3>' +
+    .map(p => '<button type="button" data-metric="' + p[0] + '" aria-pressed="' + (p[0] === mdMetric ? 'true' : 'false') +
+      '" class="' + (p[0] === mdMetric ? 'on' : '') + '">' + p[1] + '</button>').join('');
+  return '<div class="box mdv-chart"><header class="mdv-chart-hd"><h3>价格走势<span class="hint">峰段带底纹 · 长窗口按日</span></h3>' +
     '<span class="grow"></span>' +
     '<span class="vtabs mdv-metrics" id="mdMetrics" role="group" aria-label="价格指标">' + tabs + '</span>' +
     '<span class="note" id="mdChartNote">—</span></header>' +
@@ -1961,13 +2052,14 @@ function mdMetaCard(m) {
     ['首/末观测', mdTimeText(px.first_seen) + ' / ' + mdTimeText(px.last_seen)],
     ['账本', mdPrice.storage && mdPrice.storage.since ? '自 ' + String(mdPrice.storage.since).replace('T', ' ') : '—'],
   ];
+  const mtr = mdLevelMetric(px);
   return '<details class="box mdv-meta"><summary>口径与样本</summary><div class="pad">' +
     '<div class="mdv-kv">' + rows.map(r => mdKv(r[0], esc(r[1]))).join('') + '</div>' +
-    '<div class="note mdv-meta-note">三档：y ≈ 输入×未命中 prompt + 缓存×命中 prompt + 输出×completion，' +
-    '用非负最小二乘拟合；有效价 = Σcredit ÷ Σtoken，不依赖拟合。' +
-    '峰谷：窗口内小时拟合按输出价做对数 2-means，要求倍数 ≥1.15、两簇之间有断层、且两档在时间上交错出现，' +
-    '识别窗口最多最近 14 天。免费小时单独标「免费」，不参与峰谷。' +
-    '缺失档位一律显示 —，不编数字。</div>' +
+    '<div class="note mdv-meta-note">三档：y ≈ 输入×未命中 prompt + 缓存×命中 prompt + 输出×completion（token 以百万计），' +
+    '用非负最小二乘拟合；有效价 = Σcredit ÷ Σtoken（token 以百万计），不依赖拟合。' +
+    '峰谷：窗口内小时拟合按' + esc(mdMetricLabel(mtr)) + '做对数 2-means，要求倍数 ≥1.15、两簇之间有断层、' +
+    '每簇至少 2 个小时拟合且各占 ≥10%，跨度够长时两档还要在时间上交错出现；识别窗口最多最近 14 天。' +
+    '免费小时单独标「免费」，不参与峰谷。缺失档位一律显示 —，不编数字。</div>' +
     '</div></details>';
 }
 
@@ -1992,6 +2084,20 @@ function mdLevelValue(m, metric, which) {
   return (v == null || !Number.isFinite(Number(v))) ? null : Number(v);
 }
 
+/* mdAxisLabel 图表 x 轴刻度：按服务端时区换算，和 tooltip（原始 t）、热力图、现在卡同一口径。
+   直接用浏览器的 getHours() 会在别的时区把 19:00 画成 11:00，同一张图上出现两套时间。 */
+function mdAxisLabel(p, t0, t1) {
+  const off = (Number(mdPrice.tzOffset) || 0) * 1000;
+  const p2 = n => String(n).padStart(2, '0');
+  const d = new Date(Number(p.t) + off);
+  const stamp = p2(d.getUTCMonth() + 1) + '-' + p2(d.getUTCDate());
+  if (p.scope === 'day') return stamp;
+  const day0 = new Date(Number(t0) + off).toISOString().slice(0, 10);
+  const day1 = new Date(Number(t1) + off).toISOString().slice(0, 10);
+  const short = day0 === day1 && (Number(t1) - Number(t0)) <= 20 * 3600000;
+  return (short ? '' : stamp + ' ') + p2(d.getUTCHours()) + ':00';
+}
+
 function mdPointTip(p, label) {
   const tier = p.tier ? mdTierLabel(p.tier) : '';
   return String(p.raw).replace('T', ' ') + '  ' + label + ' ' + fmtPrice(p.v) +
@@ -2004,6 +2110,22 @@ function mdRenderChart(m) {
   if (!host || !m) return;
   const noteEl = $('mdChartNote');
   const st = (mdSeries && mdSeries.key === mdKeyFromModel(m)) ? mdSeries : null;
+  if (mdPrice && mdPrice.error) {
+    // 账本读失败时不能写成「没有价格样本」，那是两回事。
+    host.innerHTML = '<div class="us-empty">价格账本读取失败：' + esc(shortErr(mdPrice.error)) + '，暂时画不出走势。</div>';
+    if (noteEl) noteEl.textContent = '读取失败';
+    return;
+  }
+  if (!mdPxOf(m)) {
+    host.innerHTML = '<div class="us-empty">本区间没有价格样本，画不出走势。换更长的时间范围，或发起一次对话后再看。</div>';
+    if (noteEl) noteEl.textContent = '无样本';
+    return;
+  }
+  if (st && st.state === 'empty') {
+    host.innerHTML = '<div class="us-empty">本区间没有价格样本，画不出走势。</div>';
+    if (noteEl) noteEl.textContent = '无样本';
+    return;
+  }
   if (!st || (st.loading && !(st.points || []).length)) {
     host.innerHTML = '<div class="us-empty">正在读取价格走势…</div>';
     if (noteEl) noteEl.textContent = '—';
@@ -2137,7 +2259,7 @@ function mdRenderChart(m) {
     const cx = xOf(p.t);
     const anchor = cx < PL + 14 ? 'start' : (cx > W - PR - 14 ? 'end' : 'middle');
     out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, cx)).toFixed(1) + '" y="' + (PT + ih + 15) +
-      '" text-anchor="' + anchor + '">' + esc(fmtAxisTimeLabel(p.t, t0, t1, p.scope)) + '</text>';
+      '" text-anchor="' + anchor + '">' + esc(mdAxisLabel(p, t0, t1)) + '</text>';
   }
   out += '</svg>';
   host.innerHTML = out;
@@ -2152,28 +2274,36 @@ function mdRenderChart(m) {
 /* ── 曲线请求（单模型，按「窗口 + 模型」缓存）──────────────────────────── */
 function mdRangeKey() { return trangeQuery('mdRange', true).toString(); }
 function mdSeriesCacheKey(key) { return mdRangeKey() + '|' + key; }
+/* mdSeriesMode 曲线粒度：优先按服务端回的真实窗口跨度决定。
+   「全部历史」时后端会把 window_from 填成账本起点；万一拿不到窗口（接口失败/空账本）
+   就退回按日，避免一口气要几十万个小时点又被 800 点上限截断。 */
+const MD_SERIES_DAY_HOURS = 30 * 24;   // 30 天 × 24h = 720 点，仍在单模型 800 点上限内
 function mdSeriesMode() {
   const wf = parseAPITime(mdPrice.windowFrom);
   const wt = parseAPITime(mdPrice.windowTo);
-  const span = (wf && wt) ? (wt - wf) / 3600000 : (Number(trangeState('mdRange').preset) || 168);
-  return span > 45 * 24 ? 'day' : 'hour';
+  if (!wf || !wt || wt <= wf) return 'day';
+  return (wt - wf) / 3600000 > MD_SERIES_DAY_HOURS ? 'day' : 'hour';
 }
 
 async function mdLoadSeries(m) {
   if (!m) return;
   const key = mdKeyFromModel(m);
-  if (!mdPxOf(m)) { mdSeries = null; return; }
-  const ck = mdSeriesCacheKey(key);
-  if (mdSeriesCache.has(ck)) {
-    mdSeries = Object.assign({ key: key }, mdSeriesCache.get(ck));
+  // 同一模型的请求还在路上就别重发；其它情况一律递增序号，让迟到响应作废。
+  if (mdSeries && mdSeries.key === key && mdSeries.loading) return;
+  const seq = ++mdSeriesSeq;
+  if (!mdPxOf(m)) {
+    mdSeries = { key: key, state: 'empty', loading: false, points: [], profile: null, error: '' };
     mdRenderDetail(m);
     return;
   }
-  if (mdSeries && mdSeries.key === key && mdSeries.loading) return;
-  const seq = ++mdSeriesSeq;
-  mdSeries = { key: key, loading: true, points: [], profile: null, error: '' };
-  const host = $('mdChart');
-  if (host) host.innerHTML = '<div class="us-empty">正在读取价格走势…</div>';
+  const ck = mdSeriesCacheKey(key);
+  if (mdSeriesCache.has(ck)) {
+    mdSeries = Object.assign({ key: key, state: 'ready', loading: false }, mdSeriesCache.get(ck));
+    mdRenderDetail(m);
+    return;
+  }
+  mdSeries = { key: key, state: 'loading', loading: true, points: [], profile: null, error: '' };
+  mdRenderDetail(m);
   const q = trangeQuery('mdRange', true);
   q.set('model', (m.realm || 'cn') + ':' + m.model);
   q.set('series', mdSeriesMode());
@@ -2182,14 +2312,14 @@ async function mdLoadSeries(m) {
     const d = await api('credit_prices?' + q.toString());
     if (seq !== mdSeriesSeq) return;
     const row = (d && Array.isArray(d.models) && d.models[0]) ? d.models[0] : null;
-    const st = { loading: false, error: '', points: (d && d.series) || [], profile: row && row.profile ? row.profile : null };
+    const st = { state: 'ready', loading: false, error: '', points: (d && d.series) || [], profile: row && row.profile ? row.profile : null };
     mdSeriesCache.set(ck, st);
     mdSeries = Object.assign({ key: key }, st);
     if (row) m.px = row;
     if (mdSelectedModel() === m) mdRenderDetail(m);
   } catch (e) {
     if (seq !== mdSeriesSeq) return;
-    mdSeries = { key: key, loading: false, points: [], profile: null, error: e.message };
+    mdSeries = { key: key, state: 'error', loading: false, points: [], profile: null, error: e.message };
     if (mdSelectedModel() === m) mdRenderDetail(m);
   }
 }
@@ -2203,7 +2333,11 @@ function mdResetFilterState() {
   if ($('mdPromo')) $('mdPromo').value = '';
   if ($('mdSort')) $('mdSort').value = 'default';
   if ($('mdRealmTabs')) {
-    for (const b of $('mdRealmTabs').querySelectorAll('button[data-realm]')) b.classList.toggle('on', b.dataset.realm === '');
+    for (const b of $('mdRealmTabs').querySelectorAll('button[data-realm]')) {
+      const on = b.dataset.realm === '';
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
   }
 }
 
@@ -2237,10 +2371,17 @@ function mdOpenDetail() {
   }
   const listEl = $('mdList');
   if (listEl) mdListScroll = listEl.scrollTop;
+  // 必须在加 mdv-open 之前记滚动位置：加上去之后列表被隐藏、页面高度塌陷，
+  // 这时读到的 scrollY 已经不是用户点进来时的位置了。
+  if (!MD_WIDE_MQ.matches) mdPageScroll = window.scrollY || window.pageYOffset || 0;
   if (viewEl) viewEl.classList.add('mdv-open');
   mdRenderDetail(m);
   mdLoadSeries(m);
-  if (!MD_WIDE_MQ.matches) window.scrollTo(0, 0);
+  if (!MD_WIDE_MQ.matches) {
+    window.scrollTo(0, 0);
+    const back = $('mdBack');
+    if (back && back.focus) back.focus({ preventScroll: true });
+  }
 }
 
 function mdCloseDetail() {
@@ -2253,6 +2394,7 @@ function mdCloseDetail() {
     const item = listEl.querySelector('.mdv-item.on');
     if (item && item.focus) item.focus({ preventScroll: true });
   }
+  if (!MD_WIDE_MQ.matches) window.scrollTo(0, mdPageScroll || 0);
 }
 
 function mdOnEnter() {
@@ -2285,7 +2427,10 @@ if ($('mdRealmTabs')) $('mdRealmTabs').addEventListener('click', ev => {
   const b = ev.target.closest('button[data-realm]');
   if (!b) return;
   mdFilter.realm = b.dataset.realm || '';
-  for (const x of $('mdRealmTabs').querySelectorAll('button[data-realm]')) x.classList.toggle('on', x === b);
+  for (const x of $('mdRealmTabs').querySelectorAll('button[data-realm]')) {
+    x.classList.toggle('on', x === b);
+    x.setAttribute('aria-pressed', x === b ? 'true' : 'false');
+  }
   mdOnFilterChange();
 });
 if ($('mdReset')) $('mdReset').onclick = () => { mdResetFilterState(); mdOnFilterChange(); };
@@ -2309,13 +2454,22 @@ if ($('mdList')) $('mdList').addEventListener('click', ev => {
 });
 if ($('mdList')) $('mdList').addEventListener('keydown', ev => {
   if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
-  const items = Array.prototype.slice.call($('mdList').querySelectorAll('.mdv-item'));
-  const i = items.indexOf(document.activeElement);
+  const list = $('mdList');
+  const items = Array.prototype.slice.call(list.querySelectorAll('.mdv-item'));
+  if (!items.length) return;
+  let i = items.indexOf(document.activeElement);
+  if (i < 0) i = items.findIndex(x => x.classList.contains('on'));
+  if (i < 0) i = 0;
   const n = ev.key === 'ArrowDown' ? Math.min(items.length - 1, i + 1) : Math.max(0, i - 1);
-  if (n === i || !items[n]) return;
+  if (n === i && document.activeElement === items[n]) return;
   ev.preventDefault();
-  items[n].focus();
   mdSelectKey(mdFromDataKey(items[n].dataset.key), MD_WIDE_MQ.matches);
+  // mdSelectKey 会整段重建列表，焦点会掉到 body：按位置把焦点放回同一个条目，
+  // 否则方向键只能按一次，第二次 i=-1 又从头开始。
+  const after = list.querySelectorAll('.mdv-item');
+  const target = after[n] || after[0];
+  if (target && target.focus) target.focus({ preventScroll: true });
+  if (target && target.scrollIntoView) target.scrollIntoView({ block: 'nearest' });
 });
 if ($('mdDetailBody')) $('mdDetailBody').addEventListener('click', ev => {
   const cell = ev.target.closest('.mdv-heat-cell');
@@ -2328,7 +2482,11 @@ if ($('mdDetailBody')) $('mdDetailBody').addEventListener('click', ev => {
   const mb = ev.target.closest('[data-metric]');
   if (mb) {
     mdMetric = mb.dataset.metric || 'output';
-    for (const x of $('mdDetailBody').querySelectorAll('[data-metric]')) x.classList.toggle('on', x === mb);
+    for (const x of $('mdDetailBody').querySelectorAll('[data-metric]')) {
+      const active = x === mb;
+      x.classList.toggle('on', active);
+      x.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
     const m = mdSelectedModel();
     if (m) mdRenderChart(m);
   }

@@ -21,8 +21,9 @@ import (
 // 可选参数（模型价格页用）：
 //   - model=cn:deepseek-v4.1-flash：只返回该模型（/ 写法同样解析）；
 //   - series=none|auto|hour|day：曲线粒度。none 不出曲线，列表请求用它把
-//     响应压小；hour 强制小时点（>45 天由前端改请求 day）。
-//   - profile=1：返回该模型的 7×24 时段表（只在单模型请求时需要）。
+//     响应压小（调价与峰谷照算）；hour/day 强制粒度（前端在窗口 >30 天时
+//     改请求 day，避免单模型 800 点上限截断）。
+//   - profile=1：返回该模型的 7×24 时段表；必须同时带 model，不带时忽略。
 func (p *Panel) creditPrices(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.CreditPrice == nil {
 		writeErr(w, http.StatusNotImplemented, "credit price ledger not available")
@@ -47,13 +48,21 @@ func (p *Panel) creditPrices(w http.ResponseWriter, r *http.Request) {
 		if !explicit || realm == "" {
 			realm = modelid.RealmCN
 		}
+		if bare == "" {
+			// model=cn: 这种「指名了域却没给模型」的请求不该退化成「不过滤」，
+			// 否则调用方以为只要一个模型，实际拿到整本账。
+			writeErr(w, http.StatusBadRequest, "model 参数缺少模型名")
+			return
+		}
 		opts.ModelRealm = realm
 		opts.Model = bare
 		// 单条曲线：放开模型数上限与点数上限，长窗口也能画完整。
 		opts.SeriesMaxModels = 1
 		opts.MaxSeriesPoints = 800
 	}
-	opts.IncludeProfile = q.Get("profile") == "1"
+	// 时段表只对单模型有意义：不带 model 时忽略 profile，否则一次响应要塞进
+	// 每个模型 168 格（50 个模型约 1MB）。
+	opts.IncludeProfile = q.Get("profile") == "1" && opts.Model != ""
 
 	cur := p.cfg.CreditPrice.Snapshot(from, to, opts)
 

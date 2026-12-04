@@ -41,19 +41,24 @@ func buildProfile(buckets []bucket, a *levelAnalysis) []ProfileCell {
 			n := cells[d][h]
 			f := fitNormal(n)
 			cell := ProfileCell{DOW: d, Hour: h, Samples: n.n}
-			if f.Has[0] {
-				cell.Input = ptr(round(f.Coef[0], 4))
-			}
-			if f.Has[1] {
-				cell.Cache = ptr(round(f.Coef[1], 4))
-			}
-			if f.Has[2] {
-				cell.Output = ptr(round(f.Coef[2], 4))
+			cell.Tier = a.tierOfFit(f)
+			// 与小时曲线同一口径：样本 < minComponentSamples 时不给三档系数，只留有效价。
+			// 默认 72h 窗口里每个格最多 1 个小时桶，低流量模型的夜间格很容易只有几条样本，
+			// 摊出来的单价会离谱到没法看——宁可显示 —。
+			if n.n >= minComponentSamples {
+				if f.Has[0] {
+					cell.Input = ptr(round(f.Coef[0], 4))
+				}
+				if f.Has[1] {
+					cell.Cache = ptr(round(f.Coef[1], 4))
+				}
+				if f.Has[2] {
+					cell.Output = ptr(round(f.Coef[2], 4))
+				}
 			}
 			if eff, ok := n.effective(); ok {
 				cell.Effective = ptr(round(eff, 4))
 			}
-			cell.Tier = a.tierOfFit(f)
 			out = append(out, cell)
 		}
 	}
@@ -62,9 +67,10 @@ func buildProfile(buckets []bucket, a *levelAnalysis) []ProfileCell {
 
 // nowOf 取「当前星期/小时」的价格档。
 //
-// 优先精确命中；没有样本时按「同一星期找最近小时」→「同一小时找最近星期」
-// 的顺序退让，并在 Fallback 里如实标注，界面据此写「参考 18:00」而不是
-// 把邻近小时说成当前小时。
+// 优先精确命中；没有样本时按绝对时间上最近的格退让（先往后找，再往前找，
+// 跨 23:00 → 次日 00:00 也成立），并在 Fallback / RefDOW / RefHour 里如实
+// 标注参考的是哪一格，界面据此写「按最近 周四 18:00 估算」而不是把邻近格
+// 说成当前格。
 func nowOf(profile []ProfileCell, dow, hour int) *NowPrice {
 	if len(profile) == 0 {
 		return nil
@@ -78,29 +84,24 @@ func nowOf(profile []ProfileCell, dow, hour int) *NowPrice {
 		fillNow(np, c)
 		return np
 	}
-	for d := 1; d < 24; d++ {
-		for _, h := range []int{hour - d, hour + d} {
-			if h < 0 || h > 23 {
+	nowAbs := dow*24 + hour
+	for dist := 1; dist < 168; dist++ {
+		for _, sign := range []int{1, -1} {
+			abs := ((nowAbs+sign*dist)%168 + 168) % 168
+			c := idx[abs]
+			if c == nil {
 				continue
 			}
-			if c := idx[dow*24+h]; c != nil {
+			d2, h2 := abs/24, abs%24
+			np.RefDOW = d2
+			np.RefHour = h2
+			if d2 == dow {
 				np.Fallback = "hour"
-				np.RefHour = h
-				np.RefDOW = dow
-				fillNow(np, c)
-				return np
-			}
-		}
-	}
-	for d := 1; d < 7; d++ {
-		for _, dd := range []int{(dow - d + 7) % 7, (dow + d) % 7} {
-			if c := idx[dd*24+hour]; c != nil {
+			} else {
 				np.Fallback = "dow"
-				np.RefHour = hour
-				np.RefDOW = dd
-				fillNow(np, c)
-				return np
 			}
+			fillNow(np, c)
+			return np
 		}
 	}
 	return nil
@@ -112,4 +113,6 @@ func fillNow(np *NowPrice, c *ProfileCell) {
 	np.Cache = c.Cache
 	np.Output = c.Output
 	np.Effective = c.Effective
+	np.Samples = c.Samples
+	np.LowSample = c.Samples < minComponentSamples
 }
