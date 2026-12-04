@@ -39,7 +39,7 @@ import (
 )
 
 // appVersion 网关版本（fork 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.34.0-panel"
+const appVersion = "1.35.0-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -744,12 +744,14 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		up.SetIdentityMode(mode)
 	}
 	up.SetLegacyCatalogProbe(newCfg.Upstream.LegacyCatalogProbe)
-	// 其余上游身份字段（UA 覆盖 / 版本段）在面板保存后同样热生效：
-	// 版本号错了要能立刻改，而不是等重启。
-	up.UserAgent = newCfg.Upstream.UserAgent
-	up.ClientVersion = newCfg.Upstream.ClientVersion
-	up.CliVersion = newCfg.Upstream.CliVersion
-	up.ClientName = newCfg.Upstream.ClientName
+	// 其余上游身份字段（UA 覆盖 / 版本段）通过 atomic.Pointer 热更新，无数据竞争：
+	// 版本号或 UA 错了能立刻改，且登录端即时同步。
+	up.SetIdentityOverrides(
+		newCfg.Upstream.UserAgent,
+		newCfg.Upstream.ClientVersion,
+		newCfg.Upstream.CliVersion,
+		newCfg.Upstream.ClientName,
+	)
 	p.SetBreaker(newCfg.Pool.BreakerThreshold, newCfg.BreakerCooldownDur, newCfg.BreakerCooldownMaxD)
 	p.SetMaxInFlight(newCfg.Pool.MaxInFlight)
 	p.SetMaxInFlightGlobal(newCfg.Pool.MaxInFlightGlobal)

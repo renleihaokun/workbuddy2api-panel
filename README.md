@@ -311,7 +311,7 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 | 上游改动 | 吸收内容 |
 |---|---|
 | 净化增强 | `tool_calls.arguments` 盲区修复（content=null 的工具调用轮此前完全漏净化）、裸 `11128` 反探测改写、桌面版身份句（逗号形态）漏网修复、反馈句整句改写 |
-| 出站头族 | **对齐真机抓包**：UA 分 chat / RPC / billing **三族**（默认 CN `5.11.3`+`2.176.0`、global `5.9.4`+`2.165.0`，按 realm 各取各的）；chat 带 `x-stainless-*` / `X-Agent-*` / `X-Private-Data` / `b3` / `traceparent` / `baggage` 等真机头族；`X-IDE-*` 用量归属四头 + `X-Agent-Purpose`；`X-Device-Token` 设备风控头（auth 每号 / config / 文件三源，**不自造**）。**不发** `X-Machine-ID`/`X-Session-ID`（官方客户端从不发，设备标识在 `/v2/report` 的 body 里）。`upstream.identity_mode=legacy` 可一键回退改造前形态；`go run ./cmd/hdrprobe capture\|legacy` 可实打实对比两种模式的出站头 |
+| 出站头族 | **对齐真机抓包**：UA 分 chat / RPC / billing **三族**（默认 CN `5.11.3`+`2.176.0`、global `5.11.7`+`2.176.0`，按 realm 各取各的）；登录链路与运行时版本/头族同源（`internal/loginsite`，不再发旧 `CodeBuddy CLI 2.63.2`）；chat 带 `x-stainless-*` / `X-Agent-*` / `X-Private-Data` / `b3` / `traceparent` / `baggage` 等真机头族；`X-IDE-*` 用量归属四头 + `X-Agent-Purpose`；`X-Device-Token` 设备风控头（auth 每号 / config / 文件三源，**不自造**）。**不发** `X-Machine-ID`/`X-Session-ID`（官方客户端从不发，设备标识在 `/v2/report` 的 body 里）。`upstream.identity_mode=legacy` 可一键回退改造前形态；`go run ./cmd/hdrprobe capture\|legacy` 可实打实对比两种模式的出站头 |
 | 并发修复 | 客户端 IP 改按请求参数传递（消除共享字段竞态）；billing 单段 UA 形态 |
 | 签到幂等 | `IsAlreadyCheckin` 识别"今天已签到"（code=10001/14001），调度日志不再把重复签到当失败 |
 | 粘性按模型判活 | 会话绑定的账号被 6004/6000 模型级限额后，换模型请求自动解绑重分配（治"限额后换不动号"）；`/healthz` 探活计入模型豁免形态（治"全号被单模型限流探活误报 503"） |
@@ -571,9 +571,9 @@ curl -s http://localhost:7863/v1/search/messages \
 | `upstream.idle_timeout_seconds` | `300` | 聊天流中空闲上限（活跃续命，静默断流） |
 | `upstream.identity_mode` | `capture` | 出站身份实现模式。`capture`（缺省）= 对齐真机抓包：不发自造头、UA 分三族、补 `x-stainless-*` / `X-Agent-*` / `baggage` 等真机头族、会话 ID 用 UUIDv7。`legacy` = **逐字节还原改造前**形态（含 `X-Machine-ID`/`X-Session-ID`、Origin/Referer/Accept-Language 全覆盖、旧三段式 UA 5.5.4/2.137.1），作为逃生门。**热生效**。可用 `go run ./cmd/hdrprobe capture` / `legacy` 实际对比两种模式的出站头 |
 | `upstream.legacy_catalog_probe` | `false` | 是否在 `/v3/config` 模型目录探测中额外发送历史 UA（`CodeBuddyIDE/4.12.0`、`CLI/2.63.2`）。默认关闭，仅用当前官方桌面 UA 探测，避免真实账号 Bearer 反复携带已暴露旧指纹。**热生效** |
-| `upstream.user_agent` | 空 | 出站 User-Agent 覆盖（空 = 按 realm 的三族默认：CN `WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0`、global `WorkBuddy/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0`；billing 用 `axios/1.16.1`；可用 `client_version` / `cli_version` 调版本段）。官网「使用端」列按出站 UA 服务端归因。**热生效** |
-| `upstream.client_version` | 空 | UA 的品牌段与 `X-IDE-Version`（单一来源）；空 = 按 realm：CN `5.11.3` / global `5.9.4`。**热生效** |
-| `upstream.cli_version` | 空 | UA 的 `CLI/<ver>` 段；空 = 按 realm：CN `2.176.0` / global `2.165.0`。**热生效** |
+| `upstream.user_agent` | 空 | 出站 User-Agent 覆盖（空 = 按 realm 的三族默认：CN `WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0`、global `WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0`；billing 用 `axios/1.16.1`；可用 `client_version` / `cli_version` 调版本段，且登录链路同源联动）。官网「使用端」列按出站 UA 服务端归因。**热生效** |
+| `upstream.client_version` | 空 | UA 的品牌段、`X-IDE-Version` 与 OAuth 登录端版本（单一来源）；空 = 按 realm：CN `5.11.3` / global `5.11.7`。**热生效** |
+| `upstream.cli_version` | 空 | UA 的 `CLI/<ver>` 段；空 = 按 realm：CN `2.176.0` / global `2.176.0`（登录端同步生效）。**热生效** |
 | `upstream.client_name` | 空 | 用量归属头取值：配 `WorkBuddy` 时注入 `X-IDE-Name` / `X-IDE-Type` / `X-IDE-Version` 三头（`X-Product` 恒 `SaaS`，是真机的 SKU 段）；配 `SaaS` = 只发 `X-Product` 不设 `X-IDE-*`。**热生效** |
 | `upstream.device_token` | 空 | `X-Device-Token` 设备风控头全局兜底；每号 auth 文件的 `device_token` 优先。改动需重启 |
 | `upstream.device_token_file` | 空 | 设备 token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。改动需重启 |
@@ -1427,7 +1427,7 @@ wire_api = "responses"
 | `billing/meter/claim-gift` | POST | 新手礼包 / 夜猫子等礼包领取 |
 | `billing/meter/compensation-status` | POST | **补偿活动状态**（`active` / `claimed` / `credit_num` / `validity_period` / `end_time`）；`active=false` 是「当前无活动」的正常 200，不算错误 |
 | `report` | POST | 对话活跃上报（`chat_request_send` 事件数组，必须含 `userId`；点亮连登 / 解锁领养） |
-| `plugin/auth/state?platform=CLI` | POST | OAuth 取授权 URL |
+| `plugin/auth/state?platform=workbuddy`（global 为 `workbuddy-ai`） | POST | OAuth 取授权 URL |
 | `plugin/auth/token?state=` | GET | OAuth 轮询取 token |
 | `plugin/login/account?state=` | GET | OAuth 取账号信息 |
 | `activity/growth/buddy/agreement` | POST | 猫猫旅行：同意协议（幂等） |
@@ -1786,7 +1786,7 @@ sudo chown -R 10001:10001 ./auths ./data ./config.json
 
 ### 如何让官网「使用端」列显示为 WorkBuddy？
 
-官网「使用端」列按出站请求 UA 服务端归因。配置 `upstream.user_agent: "WorkBuddy/2.x.x"`（或环境变量 `WB2A_USER_AGENT`）即可改写全部出站请求的 UA；默认为对齐真机的三族形态（CN `WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0`，global `WorkBuddy/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0`，billing `axios/1.16.1`），版本段可用 `client_version` / `cli_version` 调整；`go run ./cmd/hdrprobe capture` 可打印实际出站头核对。
+官网「使用端」列按出站请求 UA 服务端归因。配置 `upstream.user_agent: "WorkBuddy/2.x.x"`（或环境变量 `WB2A_USER_AGENT`）即可改写全部出站请求的 UA；默认为对齐真机的三族形态（CN `WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0`，global `WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0`，billing `axios/1.16.1`），版本段可用 `client_version` / `cli_version` 调整并与登录端保持同步；`go run ./cmd/hdrprobe capture` 可打印实际出站头核对。
 
 ### 「已省」是怎么算的？和实际支出对不上怎么办？
 
@@ -1848,7 +1848,7 @@ credit ≈ 未命中输入 × 输入价 + 命中输入 × 缓存价 + 输出 × 
 | 6004/6000 模型级限流 code 与重置时间解析 | `internal/upstream/client.go`（`IsModelRateLimit` / `ModelRateLimitReason` / `ParseRateReset`） |
 | `14003` 模型忙 / `6021` 渠道满载 / `502001` 上游基础设施不罚号 | `internal/upstream/client.go` `Classify`；`internal/server/handler.go`（`ErrModelBusy` / `ErrUpstreamBusy` / `ErrUpstreamInfra`） |
 | `11101` 不罚号、不轮转 | `internal/upstream/client.go` `Classify`（`ErrBadParams`）；`internal/server/handler.go` `chatCompletions` fail-fast 分支 |
-| 出站 UA 三族与覆盖（空 = 按 realm：CN `WorkBuddy/5.11.3 … CLI/2.176.0`、global `WorkBuddy/5.9.4 workbuddy-ai/… CLI/2.165.0`、billing `axios/1.16.1`） | `cmd/server/config.go`（`Upstream.UserAgent` / `ClientVersion` / `CliVersion` / `IdentityMode`）；接线 `cmd/server/main.go`；默认值与三族形态 `internal/upstream/identity.go`（`defaultClientVersionCN/Global`、`defaultCliVersionCN/Global`） |
+| 出站 UA 三族与覆盖（空 = 按 realm：CN `WorkBuddy/5.11.3 … CLI/2.176.0`、global `WorkBuddy/5.11.7 workbuddy-ai/… CLI/2.176.0`、billing `axios/1.16.1`；登录端同源同步） | `cmd/server/config.go`（`Upstream.UserAgent` / `ClientVersion` / `CliVersion` / `IdentityMode`）；接线 `cmd/server/main.go`；默认站点与版本源 `internal/loginsite/loginsite.go`；出站头族 `internal/upstream/identity.go` |
 | session-dead 连续阈值 3 才禁用 | `internal/pool/entry.go` `sessionDeadThreshold` |
 | `ReviveDisabled` 人工复活 | `internal/pool/state.go` `Pool.ReviveDisabled` |
 | disabled 账号透出 `disabled_reason` | `internal/pool/entry.go` `Status.DisabledReason` |

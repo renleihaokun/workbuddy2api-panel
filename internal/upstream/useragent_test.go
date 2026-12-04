@@ -178,11 +178,17 @@ func TestClientVersionPerRealm(t *testing.T) {
 
 	gl := &auth.Auth{UID: "u2", Domain: "www.workbuddy.ai"}
 	gl.BackfillRealm()
-	if got, want := c.clientVersion(gl), defaultClientVersionGlobal; got != want {
-		t.Errorf("global clientVersion = %q want %q", got, want)
+	if got, want := c.clientVersion(gl), defaultClientVersionGlobal; got != want || want != "5.11.7" {
+		t.Errorf("global clientVersion = %q want %q (5.11.7)", got, want)
 	}
-	if got, want := c.cliVersion(gl), defaultCliVersionGlobal; got != want {
-		t.Errorf("global cliVersion = %q want %q", got, want)
+	if got, want := c.cliVersion(gl), defaultCliVersionGlobal; got != want || want != "2.176.0" {
+		t.Errorf("global cliVersion = %q want %q (2.176.0)", got, want)
+	}
+	if got, want := c.chatUA(gl), "WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0"; got != want {
+		t.Errorf("global chatUA = %q want %q", got, want)
+	}
+	if got, want := c.rpcUA(gl), "workbuddy-ai/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0"; got != want {
+		t.Errorf("global rpcUA = %q want %q", got, want)
 	}
 
 	// 显式配置覆盖两域。

@@ -25,6 +25,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/batch"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
 )
 
 // ErrKind 错误分类，pool 据此决定冷却时长。
@@ -907,17 +908,19 @@ type Client struct {
 	// 反复向服务端发送已暴露的旧客户端指纹；零值默认 false 以保持单包 &Client{} 测试兼容。
 	disableLegacyCatalogProbe atomic.Bool
 
-	// UserAgent 出站 User-Agent 显式覆盖（非空时全路径生效，优先于默认三段式）。
-	// 空 = 默认官方形态：chat/refresh/FetchModels 走
-	// `WorkBuddy/<ver> WorkBuddy/<ver> CLI/<cliVer>`；billing 走 `WorkBuddy/<ver>`
-	// （仅当 client_name 非空）。
+	// identityHot 保存 SetIdentityOverrides 原子写入的运行时覆盖值（空 = 回落结构体字段），
+	// 消除面板热保存与并发出站/登录读取之间的 Go -race 数据竞争。
+	identityHot atomic.Pointer[identityOverrides]
+
+	// UserAgent 出站 User-Agent 显式覆盖（非空时全路径生效，优先于三族默认 UA）。
 	UserAgent string
 
-	// ClientVersion WorkBuddy 客户端版本段（出站 UA 的 `WorkBuddy/<ver>` + X-IDE-Version）。
-	// 空 = 内置默认（对齐官方 5.5.4 分发包）。
+	// ClientVersion WorkBuddy 客户端版本段（出站 UA 的品牌段、X-IDE-Version 与登录端版本）。
+	// 空 = 按 realm 取内置默认：CN 5.11.3 / global 5.11.7（与 loginsite 同源）。
 	ClientVersion string
 
-	// CliVersion 出站 UA 中 `CLI/<ver>` 段版本。空 = 内置默认（官方内置 CLI 2.137.1）。
+	// CliVersion 出站 UA 中 `CLI/<ver>` 段版本。空 = 按 realm 取内置默认
+	// （CN 2.176.0 / global 2.176.0）。
 	CliVersion string
 
 	// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
@@ -1049,20 +1052,40 @@ func (c *Client) chatHTTP() *http.Client {
 // defaultGlobalBase 缺省 global base（D5：config 未覆盖时默认 workbuddy.ai）。
 const defaultGlobalBase = "https://www.workbuddy.ai"
 
+// globalChatBaseFor 按账号 domain 返回生效的 global chat base（显式 config 覆盖优先）。
+func (c *Client) globalChatBaseFor(a *auth.Auth) string {
+	if c != nil && c.ChatBaseGlobal != "" {
+		return c.ChatBaseGlobal
+	}
+	if a != nil {
+		if base := loginsite.BaseForDomain(a.DomainValue()); base != "" {
+			return base
+		}
+	}
+	return defaultGlobalBase
+}
+
 // globalChatBase 生效的 global chat base：Client.ChatBaseGlobal 非空取之，否则默认。
 func (c *Client) globalChatBase() string {
-	if c.ChatBaseGlobal != "" {
-		return c.ChatBaseGlobal
+	return c.globalChatBaseFor(nil)
+}
+
+// globalBillingBaseFor 按账号 domain 返回生效的 global billing base（显式 config 覆盖优先）。
+func (c *Client) globalBillingBaseFor(a *auth.Auth) string {
+	if c != nil && c.BillingBaseGlobal != "" {
+		return c.BillingBaseGlobal
+	}
+	if a != nil {
+		if base := loginsite.BaseForDomain(a.DomainValue()); base != "" {
+			return base
+		}
 	}
 	return defaultGlobalBase
 }
 
 // globalBillingBase 生效的 global billing base：Client.BillingBaseGlobal 非空取之，否则默认。
 func (c *Client) globalBillingBase() string {
-	if c.BillingBaseGlobal != "" {
-		return c.BillingBaseGlobal
-	}
-	return defaultGlobalBase
+	return c.globalBillingBaseFor(nil)
 }
 
 // globalOn 报告账号是否路由到 global 上游：GlobalEnabled 开且账号 Realm()==global。
@@ -1113,7 +1136,7 @@ func (c *Client) checkinMeterPaths(a *auth.Auth) []string {
 
 func (c *Client) chatBase(a *auth.Auth) string {
 	if c.globalOn(a) {
-		return c.globalChatBase()
+		return c.globalChatBaseFor(a)
 	}
 	return c.ChatBaseCN
 }
@@ -1204,15 +1227,18 @@ func realmKey(realm string) string {
 
 func (c *Client) billingBase(a *auth.Auth) string {
 	if c.globalOn(a) {
-		return c.globalBillingBase()
+		return c.globalBillingBaseFor(a)
 	}
 	return c.BillingBaseCN
 }
 
 // webBase 返回官网域（任务领奖类接口；未注入时回落默认）。
-// realm 感知：global 账号切国际站 workbuddy.ai，CN 用 workbuddy.cn。
+// realm 感知：global 账号按账号 domain 选 codebuddy.ai / workbuddy.ai，CN 用 workbuddy.cn。
 func (c *Client) webBase(a *auth.Auth) string {
 	if c.globalOn(a) {
+		if base := loginsite.BaseForDomain(a.DomainValue()); base != "" {
+			return base
+		}
 		return defaultGlobalBase
 	}
 	if c.WebBaseCN != "" {

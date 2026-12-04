@@ -295,6 +295,15 @@ const maxPendingLogins = 128
 // registerLoginLocked 登记一条待登录会话：先清过期，再按需淘汰最旧，最后写入。
 // 调用方必须已持 p.loginMu。
 func (p *Panel) registerLoginLocked(state, realm string, now time.Time) {
+	p.registerLoginSessionLocked(state, loginSession{created: now, realm: realm}, now)
+}
+
+// registerLoginSessionLocked 登记完整 loginSession（含 site / targetUID），并维持过期清理与容量上限。
+// 调用方必须已持 p.loginMu。
+func (p *Panel) registerLoginSessionLocked(state string, entry loginSession, now time.Time) {
+	if entry.created.IsZero() {
+		entry.created = now
+	}
 	for s, sess := range p.logins {
 		if now.Sub(sess.created) > loginTTL {
 			delete(p.logins, s)
@@ -313,20 +322,22 @@ func (p *Panel) registerLoginLocked(state, realm string, now time.Time) {
 		}
 		delete(p.logins, oldestKey)
 	}
-	p.logins[state] = loginSession{created: now, realm: realm}
+	p.logins[state] = entry
 }
 
-// loginSession 进行中的 OAuth 会话：创建时刻 + realm（cn/global，用于落盘与端点切换）
-// + 可选的重登目标 uid。
+// loginSession 进行中的 OAuth 会话：创建时刻 + realm + site + 可选重登目标 uid + 轮询并发控制。
 //
 // targetUID 非空表示这是「给某个已有账号重登」而不是「添加新账号」：
-//   - realm 由该账号决定（不跟界面的国内/国际开关，否则会把国际版号写成 cn）；
+//   - realm/site 由该账号决定（不跟界面的国内/国际开关，否则会把国际版号写成 cn）；
 //   - 扫回来的 uid 必须与它一致（否则等于又加了一个号，目标号纹丝未动）；
 //   - 落盘走「就地合并」而不是重建（保留 device_token / proxy / weight 等手写键）。
 type loginSession struct {
-	created   time.Time
-	realm     string // "cn" / "global"，缺省 cn
-	targetUID string // 非空 = 重登目标账号
+	created    time.Time
+	realm      string // "cn" / "global"，缺省 cn
+	site       string // "cn" / "intl" / "workbuddy"
+	targetUID  string // 非空 = 重登目标账号
+	processing bool   // 防同 state 并发 poll 竞态
+	lastMsg    string // 上游状态文案变化才落日志
 }
 
 // New 构建面板。

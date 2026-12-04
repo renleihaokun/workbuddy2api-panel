@@ -67,7 +67,7 @@ func (c *Client) CommonHeaders(req *http.Request, a *auth.Auth) {
 	// X-Product 是 SKU 段，恒 SaaS（产品名走 X-IDE-*，见 injectAttribution）。
 	req.Header.Set("X-Product", "SaaS")
 	req.Header.Set("User-Agent", c.rpcUA(a))
-	// X-Client-*：桌面端 5.11.3 起的 origin 级注入，按 realm 隔离（国际版不发）。
+	// X-Client-*：桌面端 5.11.x 起全局注入（CN 用 WorkBuddy，国际版 5.11.7 用 workbuddy-ai）。
 	c.injectClientIdentityHeaders(req, a)
 }
 
@@ -306,8 +306,8 @@ func (c *Client) BillingHeaders(req *http.Request, a *auth.Auth) {
 	req.Header.Set("Content-Type", "application/json")
 	// X-Request-ID：真机 billing 族必带，值为纯随机 32 hex（无时间前缀）。
 	req.Header.Set("X-Request-ID", session.NewMessageID())
-	if c != nil && c.UserAgent != "" {
-		req.Header.Set("User-Agent", c.UserAgent)
+	if ua := c.EffectiveUserAgent(); ua != "" {
+		req.Header.Set("User-Agent", ua)
 	} else if ua := c.billingUA(); ua != "" {
 		req.Header.Set("User-Agent", ua)
 	}
@@ -347,9 +347,11 @@ func (c *Client) RefreshHeaders(req *http.Request, a *auth.Auth) {
 	// X-Auth-Refresh-Source 对齐官方客户端 refresh 渠道标识 "plugin"（D3）。
 	req.Header.Set("X-Auth-Refresh-Source", "plugin")
 	// Authorization：真机 refresh **同时**带旧的 access token 与 refresh token。
-	// 注意与 chat 相反——chat 绝不带 X-Refresh-Token，refresh 则双发。
+	// 注意与 chat 相反——chat 绝不带 X-Refresh-Token，refresh 则双发；缺少 AT 时补哨兵头。
 	if at := a.AccessTokenValue(); at != "" {
 		req.Header.Set("Authorization", "Bearer "+at)
+	} else {
+		req.Header.Set("X-No-Authorization", "true")
 	}
 	req.Header.Set("X-Request-ID", session.NewMessageID())
 	if a.UID != "" {

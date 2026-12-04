@@ -172,11 +172,11 @@ type Config struct {
 		// 全部出站请求生效：chat/refresh/checkin/balance/report/travel/FetchModels。
 		// 默认值已对齐官方 WorkBuddy 桌面形态，用户仍可配完全自定义值改写。
 		UserAgent string `json:"user_agent"`
-		// ClientVersion WorkBuddy 客户端版本段（出站 UA 的品牌段与 X-IDE-Version）。
-		// 空 = 按账号 realm 取内置默认：CN 5.11.3 / global 5.9.4（两个发行档不同）。
+		// ClientVersion WorkBuddy 客户端版本段（出站 UA 的品牌段、X-IDE-Version 与登录端版本）。
+		// 空 = 按账号 realm 取内置默认：CN 5.11.3 / global 5.11.7（与 loginsite 同源）。
 		ClientVersion string `json:"client_version"`
 		// CliVersion 出站 UA 中 `CLI/<ver>` 段的版本。空 = 按 realm 取默认
-		// （CN 2.176.0 / global 2.165.0，随各分发包内置）。
+		// （CN 2.176.0 / global 2.176.0，随各分发包内置）。
 		CliVersion string `json:"cli_version"`
 		// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
 		// 空 = 旧行为 X-Product="SaaS" 不设 X-IDE-*；配 "WorkBuddy" 则四头跟随。

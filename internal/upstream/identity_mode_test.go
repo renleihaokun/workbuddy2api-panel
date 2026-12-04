@@ -207,10 +207,40 @@ func TestChatDomainNeverEmpty(t *testing.T) {
 			t.Errorf("chatDomain(%v) 返回空串（该头必须恒发）", a)
 		}
 	}
-	// global 恒为国际域。
+	// global 按账号 domain 选用（workbuddy.ai / codebuddy.ai），非国际 domain 时回落默认。
 	gl := &auth.Auth{UID: "g1", Domain: "www.workbuddy.ai"}
 	gl.BackfillRealm()
 	if got := c.chatDomain(gl); got != "www.workbuddy.ai" {
 		t.Errorf("global chatDomain = %q want www.workbuddy.ai", got)
+	}
+	glIntl := &auth.Auth{UID: "g2", Domain: "www.codebuddy.ai"}
+	glIntl.BackfillRealm()
+	if got := c.chatDomain(glIntl); got != "www.codebuddy.ai" {
+		t.Errorf("intl chatDomain = %q want www.codebuddy.ai", got)
+	}
+	cGlobal := &Client{ChatBaseCN: "https://copilot.tencent.com", GlobalEnabled: true}
+	if got := cGlobal.chatBase(glIntl); got != "https://www.codebuddy.ai" {
+		t.Errorf("intl chatBase = %q want https://www.codebuddy.ai", got)
+	}
+	if got := originRefererFor(glIntl); got != "https://www.codebuddy.ai" {
+		t.Errorf("intl originRefererFor = %q want https://www.codebuddy.ai", got)
+	}
+	reqLegacy, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
+	newModeClient(ModeLegacy).ChatHeaders(reqLegacy, glIntl, "", ChatMeta{})
+	if got := reqLegacy.Header.Get("X-Domain"); got != "www.codebuddy.ai" {
+		t.Errorf("legacy intl X-Domain = %q want www.codebuddy.ai", got)
+	}
+
+	// Whitespace-only overrides must fall back cleanly and SetIdentityOverrides updates atomically.
+	cWs := &Client{ClientVersion: "   ", CliVersion: " \t "}
+	if got := cWs.EffectiveClientVersion("cn"); got != defaultClientVersionCN {
+		t.Errorf("whitespace ClientVersion = %q want %q", got, defaultClientVersionCN)
+	}
+	if got := cWs.EffectiveCliVersion("global"); got != defaultCliVersionGlobal {
+		t.Errorf("whitespace CliVersion = %q want %q", got, defaultCliVersionGlobal)
+	}
+	cWs.SetIdentityOverrides(" CustomUA/1 ", " 5.13.0 ", " 2.190.0 ", " WorkBuddy ")
+	if cWs.EffectiveUserAgent() != "CustomUA/1" || cWs.EffectiveClientVersion("cn") != "5.13.0" || cWs.EffectiveCliVersion("global") != "2.190.0" {
+		t.Errorf("SetIdentityOverrides trim mismatch: ua=%q ver=%q cli=%q", cWs.EffectiveUserAgent(), cWs.EffectiveClientVersion("cn"), cWs.EffectiveCliVersion("global"))
 	}
 }

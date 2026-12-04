@@ -28,21 +28,19 @@ import (
 	"strings"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 )
 
 const (
-	// defaultClientVersionCN 国内版 WorkBuddy 客户端版本（分发包 appVersion）。
-	defaultClientVersionCN = "5.11.3"
-	// defaultClientVersionGlobal 国际版 WorkBuddy AI 客户端版本。
-	// 国际分发包更新更慢，与国内版不同档；套用国内版本等于给国际链路加一层
-	// 它不存在的指纹。
-	defaultClientVersionGlobal = "5.9.4"
+	// defaultClientVersionCN 国内版 WorkBuddy 客户端版本（分发包 appVersion，与 loginsite 同源）。
+	defaultClientVersionCN = loginsite.DefaultClientVersionCN
+	// defaultClientVersionGlobal 国际版 WorkBuddy AI 客户端版本（2026-12 对齐 5.11.7，与 loginsite 同源）。
+	defaultClientVersionGlobal = loginsite.DefaultClientVersionGlobal
 
-	// defaultCliVersionCN 国内版分发包内置 CLI（@genie/agent-cli）版本。
-	defaultCliVersionCN = "2.176.0"
-	// defaultCliVersionGlobal 国际版分发包内置 CLI 版本。
-	defaultCliVersionGlobal = "2.165.0"
+	// defaultCliVersionCN / defaultCliVersionGlobal 随各分发包内置的 @genie/agent-cli 版本（与 loginsite 同源）。
+	defaultCliVersionCN     = loginsite.DefaultCliVersionCN
+	defaultCliVersionGlobal = loginsite.DefaultCliVersionGlobal
 
 	// billingUADefault billing 域出站 UA：axios 默认串。
 	// 真机双版本实测，billing 层（summary / packages / checkin 等）走 axios
@@ -57,10 +55,11 @@ const (
 	originRefererCN     = "https://www.workbuddy.cn"
 	originRefererGlobal = "https://www.workbuddy.ai"
 
-	// clientIdentityPlatform / clientIdentityProduct 桌面端 5.11.3 新增的
-	// X-Client-* 头里的两段固定值（国内版全量样本恒为 windows / WorkBuddy）。
-	clientIdentityPlatform = "windows"
-	clientIdentityProduct  = "WorkBuddy"
+	// clientIdentityPlatform / clientIdentityProduct* 桌面端 X-Client-* 固定段：
+	// 平台恒为 windows；产品段 CN 用驼峰 WorkBuddy，国际版用 workbuddy-ai（与 UA 第二段同源）。
+	clientIdentityPlatform      = "windows"
+	clientIdentityProduct       = loginsite.DefaultProductCN
+	clientIdentityProductGlobal = loginsite.DefaultProductGlobal
 
 	// agentIntentCraft chat 出站的 X-Agent-Intent 固定值。
 	agentIntentCraft = "craft"
@@ -89,35 +88,102 @@ const (
 	clientSDKRetryCount = "0"
 )
 
-// originRefererFor 按账号 realm 返回 web 层的 Origin/Referer 基础域。
+// originRefererFor 按账号 realm/domain 返回 web 层的 Origin/Referer 基础域。
 func originRefererFor(a *auth.Auth) string {
 	if a != nil && a.IsGlobal() {
+		if base := loginsite.BaseForDomain(a.DomainValue()); base != "" {
+			return base
+		}
 		return originRefererGlobal
 	}
 	return originRefererCN
 }
 
-// clientVersion 生效的 WorkBuddy 客户端版本：Client.ClientVersion 非空取之，
-// 否则按 realm 取内置默认（CN 与国际版分属两个发行档）。
-func (c *Client) clientVersion(a *auth.Auth) string {
-	if c != nil && c.ClientVersion != "" {
-		return c.ClientVersion
+type identityOverrides struct {
+	UserAgent     string
+	ClientVersion string
+	CliVersion    string
+	ClientName    string
+}
+
+// SetIdentityOverrides 原子热更新出站/登录身份覆盖配置（panel saveConfig 调用），
+// 避免并发请求读取与 config 写入形成 Go data race。
+func (c *Client) SetIdentityOverrides(userAgent, clientVersion, cliVersion, clientName string) {
+	if c == nil {
+		return
 	}
+	c.identityHot.Store(&identityOverrides{
+		UserAgent:     strings.TrimSpace(userAgent),
+		ClientVersion: strings.TrimSpace(clientVersion),
+		CliVersion:    strings.TrimSpace(cliVersion),
+		ClientName:    strings.TrimSpace(clientName),
+	})
+}
+
+func (c *Client) effectiveIdentity() identityOverrides {
+	if c == nil {
+		return identityOverrides{}
+	}
+	if p := c.identityHot.Load(); p != nil {
+		return *p
+	}
+	return identityOverrides{
+		UserAgent:     strings.TrimSpace(c.UserAgent),
+		ClientVersion: strings.TrimSpace(c.ClientVersion),
+		CliVersion:    strings.TrimSpace(c.CliVersion),
+		ClientName:    strings.TrimSpace(c.ClientName),
+	}
+}
+
+func realmOfAuth(a *auth.Auth) string {
 	if a != nil && a.IsGlobal() {
+		return loginsite.RealmGlobal
+	}
+	return loginsite.RealmCN
+}
+
+// EffectiveUserAgent 返回显式配置的出站 UA 覆盖（空 = 按路径三族默认）。
+func (c *Client) EffectiveUserAgent() string {
+	return c.effectiveIdentity().UserAgent
+}
+
+// EffectiveClientVersion 返回指定 realm（"cn"/"global"）当前生效的客户端版本段
+// （显式 config/面板覆盖优先，否则回落与 loginsite 共用的内置默认值）。
+func (c *Client) EffectiveClientVersion(realm string) string {
+	if ov := c.effectiveIdentity().ClientVersion; ov != "" {
+		return ov
+	}
+	if strings.EqualFold(strings.TrimSpace(realm), loginsite.RealmGlobal) {
 		return defaultClientVersionGlobal
 	}
 	return defaultClientVersionCN
 }
 
-// cliVersion 生效的内置 CLI 版本：Client.CliVersion 非空取之，否则按 realm 取默认。
-func (c *Client) cliVersion(a *auth.Auth) string {
-	if c != nil && c.CliVersion != "" {
-		return c.CliVersion
+// EffectiveCliVersion 返回指定 realm（"cn"/"global"）当前生效的内置 CLI 版本段。
+func (c *Client) EffectiveCliVersion(realm string) string {
+	if ov := c.effectiveIdentity().CliVersion; ov != "" {
+		return ov
 	}
-	if a != nil && a.IsGlobal() {
+	if strings.EqualFold(strings.TrimSpace(realm), loginsite.RealmGlobal) {
 		return defaultCliVersionGlobal
 	}
 	return defaultCliVersionCN
+}
+
+// ResolveLoginDeviceToken 解析登录/重登请求可用的设备风控令牌（每号 → 全局 config → 文件；空则不发）。
+func (c *Client) ResolveLoginDeviceToken(a *auth.Auth) string {
+	return c.resolveDeviceToken(a)
+}
+
+// clientVersion 生效的 WorkBuddy 客户端版本：Client.ClientVersion 非空取之，
+// 否则按 realm 取内置默认（CN 与国际版分属两个发行档）。
+func (c *Client) clientVersion(a *auth.Auth) string {
+	return c.EffectiveClientVersion(realmOfAuth(a))
+}
+
+// cliVersion 生效的内置 CLI 版本：Client.CliVersion 非空取之，否则按 realm 取默认。
+func (c *Client) cliVersion(a *auth.Auth) string {
+	return c.EffectiveCliVersion(realmOfAuth(a))
 }
 
 // uaBrandFor 出站 UA 的品牌段（chat 的**第二段**与 RPC 的**首段**）。
@@ -140,10 +206,10 @@ func uaBrandFor(a *auth.Auth) string {
 // 首段**恒为驼峰 `WorkBuddy/`**，只有第二段随 realm 换品牌。
 //
 //	CN     5.11.3 → WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0
-//	global 5.9.4  → WorkBuddy/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0
+//	global 5.11.7 → WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0
 func (c *Client) chatUA(a *auth.Auth) string {
-	if c != nil && c.UserAgent != "" {
-		return c.UserAgent
+	if ua := c.EffectiveUserAgent(); ua != "" {
+		return ua
 	}
 	ver := c.clientVersion(a)
 	return "WorkBuddy/" + ver + " " + uaBrandFor(a) + "/" + ver + " CLI/" + c.cliVersion(a)
@@ -153,14 +219,12 @@ func (c *Client) chatUA(a *auth.Auth) string {
 // 与 chat 的差别只在**首段**：RPC 层首段就是品牌 slug（global 是 workbuddy-ai）。
 //
 //	CN     5.11.3 → WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0
-//	global 5.9.4  → workbuddy-ai/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0
+//	global 5.11.7 → workbuddy-ai/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0
 func (c *Client) rpcUA(a *auth.Auth) string {
-	if c != nil && c.UserAgent != "" {
-		return c.UserAgent
+	if ua := c.EffectiveUserAgent(); ua != "" {
+		return ua
 	}
-	ver := c.clientVersion(a)
-	brand := uaBrandFor(a)
-	return brand + "/" + ver + " " + brand + "/" + ver + " CLI/" + c.cliVersion(a)
+	return loginsite.BuildRPCUserAgent(uaBrandFor(a), c.clientVersion(a), c.cliVersion(a))
 }
 
 // billingUA billing 域出站 UA：恒为 axios 默认串（显式 client_name="SaaS" 时
@@ -182,19 +246,22 @@ func (c *Client) v3ConfigUA(a *auth.Auth) string {
 	return "WorkBuddy/" + c.clientVersion(a) + " CLI/" + c.cliVersion(a)
 }
 
-// injectClientIdentityHeaders 注入 X-Client-* 三头（桌面端 5.11.3 起新增）。
+// injectClientIdentityHeaders 注入 X-Client-* 三头（桌面端 5.11.x 起全局注入）。
 //
-// **只对国内版发**：国际分发包停在旧档，app.asar 里没有这层
-// registerOutboundHeaderProvider 注入，官方国际客户端从不发这三个头。
-// 版本号本来就按 realm 各取各的，头集也必须各归各的——不能因为「国内升级」
-// 就让国际链路跟着变形状。
+// CN 与 5.11.7 国际版均发送该三头，差别在 X-Client-Product（CN 为 WorkBuddy，国际版为
+// workbuddy-ai，与 UA 品牌段同源）。nil 账号不注入；小程序端点随后由
+// dropClientIdentityHeaders 撤掉。
 func (c *Client) injectClientIdentityHeaders(req *http.Request, a *auth.Auth) {
-	if a == nil || a.IsGlobal() {
+	if a == nil {
 		return
 	}
 	req.Header.Set("X-Client-Version", c.clientVersion(a))
 	req.Header.Set("X-Client-Platform", clientIdentityPlatform)
-	req.Header.Set("X-Client-Product", clientIdentityProduct)
+	product := clientIdentityProduct
+	if a.IsGlobal() {
+		product = clientIdentityProductGlobal
+	}
+	req.Header.Set("X-Client-Product", product)
 }
 
 // dropClientIdentityHeaders 撤掉 X-Client-* 三头，供**小程序口径**的请求使用。
@@ -272,8 +339,8 @@ func (c *Client) injectBaggage(req *http.Request, conv, reqID string) {
 
 // attributionClientName 生效的用量归属名：ClientName 非空取之；空默认 WorkBuddy。
 func (c *Client) attributionClientName() string {
-	if c != nil && c.ClientName != "" {
-		return c.ClientName
+	if name := c.effectiveIdentity().ClientName; name != "" {
+		return name
 	}
 	return "WorkBuddy"
 }
@@ -507,10 +574,10 @@ func (c *Client) injectLegacyChatHeaders(req *http.Request, a *auth.Auth, client
 	} else {
 		req.Header.Set("X-No-User-Id", "1")
 	}
-	// 改造前的企业/域头分支：CN 用 X-No-* 哨兵，global 声明国际域。
+	// 改造前的企业/域头分支：CN 用 X-No-* 哨兵，global 按账号 domain/默认国际域声明 X-Domain。
 	if a != nil && a.IsGlobal() {
 		req.Header.Set("X-No-Enterprise-Id", "1")
-		req.Header.Set("X-Domain", "www.workbuddy.ai")
+		req.Header.Set("X-Domain", hostOf(originRefererFor(a), "www.workbuddy.ai"))
 	} else {
 		if a != nil && a.EnterpriseID != "" {
 			req.Header.Set("X-Enterprise-Id", a.EnterpriseID)
@@ -601,11 +668,16 @@ func (c *Client) chatHost(a *auth.Auth) string {
 // chatDomain chat 出站的 X-Domain 取值（裸主机名）。**恒非空**——真机每条 chat
 // 都带该头，缺了本身就是可判别形态。
 //
-//   - global：固定 www.workbuddy.ai（与 Origin/Referer 同域）；
+//   - global：若账号 domain 指向官方国际站（codebuddy.ai / workbuddy.ai）则取之，否则回落 chat base 主机名；
 //   - CN：优先 auth 文件声明的 domain，空则回落 chat base 的主机名。
 func (c *Client) chatDomain(a *auth.Auth) string {
 	if a != nil && a.IsGlobal() {
-		return "www.workbuddy.ai"
+		if d := a.DomainValue(); d != "" && loginsite.BaseForDomain(d) != "" {
+			if h := hostOf("https://"+strings.TrimPrefix(strings.TrimPrefix(d, "https://"), "http://"), ""); h != "" {
+				return h
+			}
+		}
+		return hostOf(c.globalChatBaseFor(a), "www.workbuddy.ai")
 	}
 	if a != nil {
 		if d := a.DomainValue(); d != "" {

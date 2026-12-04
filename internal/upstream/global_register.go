@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
@@ -38,17 +39,13 @@ type GlobalCountry struct {
 	Code   string `json:"Code"` // 数字码（countryCode）
 }
 
-// globalRegisterBase 注册激活端点的 base（注册链路在 www.workbuddy.ai，与 globalBillingBase 同域）。
-// 独立成方法便于测试替换。
-func (c *Client) globalRegisterBase() string {
-	if c.BillingBaseGlobal != "" {
-		return c.BillingBaseGlobal
-	}
-	return defaultGlobalBase
+// globalRegisterBaseFor 注册激活端点的 base（与账号 domain 对应的 globalBillingBase 同域）。
+func (c *Client) globalRegisterBaseFor(a *auth.Auth) string {
+	return c.globalBillingBaseFor(a)
 }
 
 // globalRegisterReq 注册链路通用请求构造：web 指纹 UA + Origin/Referer 同域 + Bearer。
-func (c *Client) globalRegisterReq(method, url, token string, body any) (*http.Request, error) {
+func (c *Client) globalRegisterReq(a *auth.Auth, method, path string, body any) (*http.Request, error) {
 	var rdr io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -57,17 +54,17 @@ func (c *Client) globalRegisterReq(method, url, token string, body any) (*http.R
 		}
 		rdr = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, url, rdr)
+	base := c.globalRegisterBaseFor(a)
+	req, err := http.NewRequest(method, base+path, rdr)
 	if err != nil {
 		return nil, err
 	}
-	base := c.globalRegisterBase()
 	req.Header.Set("User-Agent", globalWebUA)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", base)
 	req.Header.Set("Referer", base+"/")
-	if token != "" {
+	if token := a.AccessTokenValue(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	return req, nil
@@ -75,12 +72,21 @@ func (c *Client) globalRegisterReq(method, url, token string, body any) (*http.R
 
 // globalRegisterJSON 发注册链路请求并解外层信封（code/msg）。
 func (c *Client) globalRegisterJSON(req *http.Request) (code int, msg string, raw json.RawMessage, err error) {
+	if c == nil || c.HTTP == nil {
+		return 0, "", nil, fmt.Errorf("global register: nil http client")
+	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return 0, "", nil, err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if readErr != nil {
+		return 0, "", nil, fmt.Errorf("global register read: %w", readErr)
+	}
+	if resp.StatusCode >= 300 {
+		return 0, "", nil, fmt.Errorf("global register http %d", resp.StatusCode)
+	}
 	var env struct {
 		Code int             `json:"code"`
 		Msg  string          `json:"msg"`
@@ -98,7 +104,7 @@ func (c *Client) GlobalFetchCountries(a *auth.Auth, intlOnly bool) ([]GlobalCoun
 	if a == nil || a.Realm() != "global" {
 		return nil, fmt.Errorf("fetch countries: only global accounts")
 	}
-	req, err := c.globalRegisterReq(http.MethodPost, c.globalRegisterBase()+"/billing/area/get-country-code", a.AccessTokenValue(), map[string]any{"filterForbidden": 1})
+	req, err := c.globalRegisterReq(a, http.MethodPost, "/billing/area/get-country-code", map[string]any{"filterForbidden": 1})
 	if err != nil {
 		return nil, err
 	}
@@ -149,9 +155,7 @@ func (c *Client) GlobalRegisterStatus(a *auth.Auth) (activated bool, needsRegion
 	if a == nil || a.Realm() != "global" {
 		return false, false, "", fmt.Errorf("register status: only global accounts")
 	}
-	req, err := c.globalRegisterReq(http.MethodGet,
-		c.globalRegisterBase()+"/auth/realms/copilot/overseas/user/register?userId="+a.UID,
-		a.AccessTokenValue(), nil)
+	req, err := c.globalRegisterReq(a, http.MethodGet, "/auth/realms/copilot/overseas/user/register?userId="+url.QueryEscape(a.UID), nil)
 	if err != nil {
 		return false, false, "", err
 	}
@@ -180,8 +184,7 @@ func (c *Client) GlobalSubmitRegion(a *auth.Auth, country GlobalCountry) error {
 		"countryFullName": []string{country.EnName},
 		"countryName":     []string{country.IOS2},
 	}
-	req, err := c.globalRegisterReq(http.MethodPost, c.globalRegisterBase()+"/console/login/account",
-		a.AccessTokenValue(), map[string]any{"attributes": attrs})
+	req, err := c.globalRegisterReq(a, http.MethodPost, "/console/login/account", map[string]any{"attributes": attrs})
 	if err != nil {
 		return err
 	}

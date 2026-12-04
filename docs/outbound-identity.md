@@ -46,13 +46,15 @@
 
 `brand` 按 realm：CN `WorkBuddy`、global `workbuddy-ai`（Electron asciiSlug 把 `WorkBuddy AI` 转成小写连字符）。
 
-版本默认：CN `5.11.3` / CLI `2.176.0`；global `5.9.4` / CLI `2.165.0`。两个发行档不同，不能互相套用。
+版本默认：CN `5.11.3` / CLI `2.176.0`；global `5.11.7` / CLI `2.176.0`（与 `internal/loginsite` 登录链路同源，且面板修改 `upstream.client_version` / `cli_version` 后登录端同步跟随）。
 
 ### 2.2 各域头族
 
 **chat**（唯一走 SDK 形态的路径）：`Accept: application/json`、`X-Requested-With`、`X-CodeBuddy-Request: 1`、`X-Agent-Intent: craft`、`X-Agent-Type: main|auxiliary`、`X-Agent-Runtime: local-agent`、`X-Agent-Purpose: conversation`、8 个 `x-stainless-*`、`X-Private-Data`、`X-Product: SaaS`、`X-IDE-*`、`X-Domain`（裸主机名）、完整会话头族。
 
-**RPC/REST**：`Accept: application/json, text/plain, */*`、`X-Product: SaaS`、RPC 族 UA、`X-Client-*`（仅 CN）。**不带** Origin/Referer/Accept-Language/X-Requested-With/X-CodeBuddy-Request。
+**RPC/REST**：`Accept: application/json, text/plain, */*`、`X-Product: SaaS`、RPC 族 UA、`X-Client-*`（CN `WorkBuddy` / global `workbuddy-ai`）。**不带** Origin/Referer/Accept-Language/X-Requested-With/X-CodeBuddy-Request。
+
+**OAuth 登录三端点**（`plugin/auth/state`、`auth/token`、`login/account`，见 `internal/loginsite`）：与桌面端 RPC 族对齐（`platform=workbuddy` / `workbuddy-ai`、RPC 族 UA、`X-Product: SaaS`、`X-Request-ID`、`X-No-*` 哨兵、`auth/state` 附 `X-Custom-Channel-Id: unknown` 与可选 `X-Device-Token`），不再发送遗留的 `CLI/2.63.2 CodeBuddy/2.63.2` 或 `Origin: https://www.codebuddy.cn`；授权 URL 自动补全 `version` 与 `loginSessionId`（CN）。
 
 **billing**：axios UA、`X-Request-ID`（随机 32 hex）、`X-Domain`、`X-Tenant-Id`（企业号）、`X-Client-*`。
 
@@ -118,7 +120,7 @@ go run ./cmd/hdrprobe legacy    # 29 个头（含自造头，属预期）
 ## 6. 已知局限
 
 1. **没有自己的抓包**。以上口径全部来自同类项目对官方分发包的解包与真机抓包（`misakano7545/workbuddy2api-panel` 的 app.asar + cli/dist 逆向、`workbuddy2api-hub` 的 mitmproxy 记录）。我们无法本地自证，这是本方案的核心风险点——所以必须有 `identity_mode` 这条退路。
-2. **版本号会过期**。`5.11.3 / 5.9.4` 是 2026-11 的分发包版本；上游发新版后需重新核对，改配置即可，不用改代码。
+2. **版本号会过期**。CN `5.11.3` / global `5.11.7` 是截至 2026-12 的分发包版本；上游发新版后需重新核对，改 `upstream.client_version` / `cli_version` 配置即可（运行时与登录端已同源联动），不必每次改代码。
 3. **`/v3/config` 的探测 UA 与身份分离**。当开启 `legacy_catalog_probe` 时，不同 UA 路与企业端点之间会顺序探测并加入微短停顿（历史 UA **只在探测里出现**，不进任何用户链路）；默认仅使用当前官方桌面 UA 与企业端点顺序合并。
 4. **TLS 指纹未对齐**。Go 的 ClientHello 与 Electron/Node 不同。同类项目有 `tls_fingerprint: node`（uTLS），我们未做——header 做到满分仍可被 TLS 层区分。属独立议题。
 5. **迁移会改变 `/v2/report` body 里的 machineId 形态**（36 hex → 带连字符 UUID）。该字段只影响行为事件的设备标识，不影响鉴权与计费。
@@ -127,6 +129,7 @@ go run ./cmd/hdrprobe legacy    # 29 个头（含自造头，属预期）
 
 | 内容 | 位置 |
 |---|---|
+| 登录站点域表 / 默认版本 / 设备码协议 | `internal/loginsite/loginsite.go` |
 | UA 三族 / 版本 / 归属头 / 身份三头 / 出站身份模式 | `internal/upstream/identity.go` |
 | 头族拼装（Chat/Common/Billing/Refresh） | `internal/upstream/headers.go` |
 | 会话 ID 生成（UUIDv7 / SpanID） | `internal/session/ids.go` |

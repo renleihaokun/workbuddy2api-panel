@@ -2520,7 +2520,7 @@ button.ghost.danger:hover:not(:disabled) {
             <div class="hr"></div>
             <div class="grid2">
               <label class="fld"><span class="lb">出站 User-Agent</span>
-                <input name="user_agent" placeholder="留空 = 按 realm 自动（CN WorkBuddy/5.11.3…，global workbuddy-ai/5.9.4…）">
+                <input name="user_agent" placeholder="留空 = 按 realm 自动（CN WorkBuddy/5.11.3…，global workbuddy-ai/5.11.7…）">
                 <span class="hint">完全覆盖三族 UA；留空则 chat/RPC/billing 各自按真机形态。改动即时生效</span></label>
               <label class="fld"><span class="lb">出站身份模式</span>
                 <select name="identity_mode">
@@ -2531,11 +2531,11 @@ button.ghost.danger:hover:not(:disabled) {
             </div>
             <div class="grid2">
               <label class="fld"><span class="lb">客户端版本段</span>
-                <input name="client_version" placeholder="留空 = CN 5.11.3 / global 5.9.4">
-                <span class="hint">同时决定 UA 的品牌段与 X-IDE-Version（单一来源）。改动即时生效</span></label>
+                <input name="client_version" placeholder="留空 = CN 5.11.3 / global 5.11.7">
+                <span class="hint">同时决定 UA 的品牌段、X-IDE-Version 与登录端版本。改动即时生效</span></label>
               <label class="fld"><span class="lb">内置 CLI 版本段</span>
-                <input name="cli_version" placeholder="留空 = CN 2.176.0 / global 2.165.0">
-                <span class="hint">UA 的 CLI/&lt;ver&gt; 段；跟随官方分发包内置版本。改动即时生效</span></label>
+                <input name="cli_version" placeholder="留空 = CN 2.176.0 / global 2.176.0">
+                <span class="hint">UA 的 CLI/&lt;ver&gt; 段；跟随官方分发包内置版本，与登录端同步。改动即时生效</span></label>
             </div>
             <div class="hr"></div>
             <div class="grid2">
@@ -2752,7 +2752,12 @@ button.ghost.danger:hover:not(:disabled) {
             <label class="realm-opt"><input type="radio" name="addRealm" value="cn" checked> 国内版（CN）</label>
             <label class="realm-opt"><input type="radio" name="addRealm" value="global"> 国际版（Global）</label>
           </div>
-          <div class="hint mt-1">国际版登录后，网关自动完成注册地区、激活与试用额度领取，全程无需手动操作。</div>
+          <div class="realm-row mt-1" id="addSiteRow" hidden>
+            <span class="hint">站点：</span>
+            <label class="realm-opt"><input type="radio" name="addSite" value="workbuddy" checked> workbuddy.ai</label>
+            <label class="realm-opt"><input type="radio" name="addSite" value="intl"> codebuddy.ai（官方国际站）</label>
+          </div>
+          <div class="hint mt-1" id="addGlobalHint" hidden>国际版登录后，网关自动完成注册地区、激活与试用额度领取，全程无需手动操作。</div>
         </div>
         <div id="addLoad" class="state" hidden><span class="dots">正在获取授权链接</span></div>
         <div id="addReady" hidden>

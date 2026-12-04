@@ -2,9 +2,16 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
 )
 
 // TestParseRealmArgs 覆盖 --realm 参数解析：缺省 cn、等号/分离式写法、
@@ -152,6 +159,7 @@ func TestBuildLoginOutputRealmAlwaysSet(t *testing.T) {
 		{name: "显式 cn 优先", realm: "cn", domain: "www.workbuddy.ai", wantRealm: "cn"},
 		{name: "缺省按 domain 推断 global", realm: "", domain: "www.workbuddy.ai", wantRealm: "global"},
 		{name: "缺省空 domain 回落 cn", realm: "", domain: "", wantRealm: "cn"},
+		{name: "缺省 codebuddy.ai 推断 global", realm: "", domain: "www.codebuddy.ai", wantRealm: "global"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -165,5 +173,104 @@ func TestBuildLoginOutputRealmAlwaysSet(t *testing.T) {
 				t.Errorf("realm=%q want %q", m, c.wantRealm)
 			}
 		})
+	}
+}
+
+func TestParseSiteArgsAndSiteMismatch(t *testing.T) {
+	s, rest, err := parseSiteArgs([]string{"--site=intl", "--realm=cn", "url"})
+	if err != nil {
+		t.Fatalf("parseSiteArgs error: %v", err)
+	}
+	if s.ID != loginsite.SiteIntl || s.Realm != loginsite.RealmGlobal {
+		t.Errorf("explicit --site should win over --realm: got %+v", s)
+	}
+	if !reflect.DeepEqual(rest, []string{"url"}) {
+		t.Errorf("rest=%v want [url]", rest)
+	}
+
+	if _, _, err := parseSiteArgs([]string{"--site=bad", "url"}); err == nil {
+		t.Error("invalid --site should fail")
+	}
+	if err := validateSiteMatch("cn", "intl"); err == nil {
+		t.Error("site mismatch should fail")
+	}
+}
+
+func TestRunURLAndRunPollUseDesktopIdentity(t *testing.T) {
+	var statePlatform, stateUA, stateDomain, stateOrigin string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/auth/state"):
+			statePlatform = r.URL.Query().Get("platform")
+			stateUA = r.Header.Get("User-Agent")
+			stateDomain = r.Header.Get("X-Domain")
+			stateOrigin = r.Header.Get("Origin")
+			fmt.Fprintf(w, `{"code":0,"data":{"state":"st-cli","authUrl":"http://%s/login?state=st-cli"}}`, r.Host)
+		case strings.Contains(r.URL.Path, "/auth/token"):
+			fmt.Fprint(w, `{"code":0,"data":{"accessToken":"at-cli","refreshToken":"rt-cli","expiresIn":3600,"domain":"www.workbuddy.cn"}}`)
+		case strings.Contains(r.URL.Path, "/login/account"):
+			fmt.Fprint(w, `{"code":0,"data":{"uid":"u-cli","nickname":"cli-user"}}`)
+		}
+	}))
+	defer srv.Close()
+
+	site := loginsite.For(loginsite.SiteCN)
+	site.API = srv.URL
+	site.Origin = srv.URL
+	sf := filepath.Join(t.TempDir(), "state.json")
+
+	var outURL bytes.Buffer
+	runURL(site, sf, srv.Client(), &outURL)
+	if statePlatform != "workbuddy" || stateDomain != "www.workbuddy.cn" || stateOrigin != "" {
+		t.Fatalf("unexpected auth/state identity platform=%q domain=%q origin=%q", statePlatform, stateDomain, stateOrigin)
+	}
+	if !strings.HasPrefix(stateUA, "WorkBuddy/5.11.3 ") || !strings.Contains(outURL.String(), "version=5.11.3") {
+		t.Fatalf("expected WorkBuddy desktop UA and version param: ua=%q url=%q", stateUA, outURL.String())
+	}
+
+	var outPoll bytes.Buffer
+	runPoll(site, sf, srv.Client(), &outPoll)
+	if !strings.Contains(outPoll.String(), `"uid":"u-cli"`) || !strings.Contains(outPoll.String(), `"realm":"cn"`) {
+		t.Fatalf("unexpected poll output: %s", outPoll.String())
+	}
+}
+
+func TestRunPollPreservesStateOnAccountFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/auth/token") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"accessToken":"at-cli","refreshToken":"rt-cli","expiresIn":3600}}`)
+			return
+		}
+		http.Error(w, "upstream down", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	site := loginsite.For(loginsite.SiteCN)
+	site.API = srv.URL
+	site.Origin = srv.URL
+	sf := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(sf, []byte(`{"state":"st-1","realm":"cn","site":"cn"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origExit := exitFunc
+	type fatalBail struct{}
+	exitFunc = func(int) { panic(fatalBail{}) }
+	defer func() { exitFunc = origExit }()
+
+	var out bytes.Buffer
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected fatal exit when /login/account fails")
+			}
+		}()
+		runPoll(site, sf, srv.Client(), &out)
+	}()
+
+	if _, err := os.Stat(sf); err != nil {
+		t.Fatalf("state file should be preserved on /login/account failure: %v", err)
 	}
 }

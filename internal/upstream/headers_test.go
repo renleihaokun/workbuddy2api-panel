@@ -223,3 +223,30 @@ func TestChatHeadersDerivedKeySanitizedAndIsolated(t *testing.T) {
 func testAuth() *auth.Auth {
 	return &auth.Auth{UID: "u1", AccessToken: "at"}
 }
+
+func TestGlobalClientIdentityHeadersAndRefreshNoAuth(t *testing.T) {
+	c := &Client{}
+	gl := &auth.Auth{UID: "g1", Domain: "www.codebuddy.ai", AccessToken: "at-gl"}
+	gl.BackfillRealm()
+
+	req, _ := http.NewRequest(http.MethodGet, "https://www.codebuddy.ai/v3/config", nil)
+	c.CommonHeaders(req, gl)
+	if got := req.Header.Get("X-Client-Version"); got != "5.11.7" {
+		t.Errorf("global X-Client-Version = %q want 5.11.7", got)
+	}
+	if got := req.Header.Get("X-Client-Platform"); got != "windows" {
+		t.Errorf("global X-Client-Platform = %q want windows", got)
+	}
+	if got := req.Header.Get("X-Client-Product"); got != "workbuddy-ai" {
+		t.Errorf("global X-Client-Product = %q want workbuddy-ai", got)
+	}
+
+	reqRef, _ := http.NewRequest(http.MethodPost, "https://www.codebuddy.ai/v2/plugin/auth/token/refresh", nil)
+	c.RefreshHeaders(reqRef, &auth.Auth{UID: "g1", Domain: "www.codebuddy.ai", RefreshToken: "rt-1"})
+	if got := reqRef.Header.Get("X-No-Authorization"); got != "true" {
+		t.Errorf("refresh without AT should set X-No-Authorization=true, got %q", got)
+	}
+	if got := reqRef.Header.Get("X-Domain"); got != "www.codebuddy.ai" {
+		t.Errorf("refresh X-Domain = %q want www.codebuddy.ai", got)
+	}
+}

@@ -59,6 +59,14 @@ Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.s
 
 ## 版本记录
 
+### 1.35.0（2026-12-04）
+
+- **登录身份与运行时身份同源对齐**（`internal/loginsite`）：抽离官方站点域表、默认客户端版本（CN `5.11.3` / GL `5.11.7`，内置 CLI 统一 `2.176.0`）、分端点出站头族（`HeadersForState` / `HeadersForToken` / `HeadersForAccount`）与业务码表，供面板（`internal/panel/login.go`）与 CLI（`cmd/login`）共同消费。
+- 移除登录链路遗留的 `CLI/2.63.2 CodeBuddy/2.63.2`、`platform=CLI` 与 `Origin: https://www.codebuddy.cn`，改为 WorkBuddy Desktop 口径（CN `platform=workbuddy`、`X-Domain: www.workbuddy.cn`；GL `platform=workbuddy-ai`），不再对设备码 JSON 请求发送 `Origin`/`Referer`/`X-Requested-With`，授权链接自动补充 `version` 与（CN）`loginSessionId`。
+- **运行时覆盖联动与无竞态热更**：面板修改 `upstream.user_agent`、`client_version`、`cli_version` 后经 `atomic.Pointer`（`SetIdentityOverrides`）热生效，并与登录/重登链路即时同步；`CLEARABLE_CFG` 补齐 `client_version` / `cli_version` 清空回落默认。
+- **国际版全量升级与 `codebuddy.ai` 支持**：Global 默认升至 `5.11.7 / 2.176.0` 并补发 `X-Client-*`（`workbuddy-ai`）；`internal/auth` 与 `internal/upstream` 同时识别/路由 `workbuddy.ai` 与 `codebuddy.ai`，面板添加国际版时支持选站，重登与轮询补齐域名继承、`12151` 待落库重试、`12005/11212/11216` 终态透传、`410` 过期与非重叠轮询防覆盖。
+- 发布前经独立子代理复核并修复域名丢失、前端并发轮询覆盖、`Pool==nil` 保护、`CLEARABLE_CFG`、`codebuddy.ai` Origin/X-Domain 与 `-race` 热更等问题。
+
 ### 1.34.0（2026-12-04）
 
 - 账号池 CN / Global 分域：账号表按域分组，组头汇总账号数 / 可用 / 冷却 / 禁用（含待重登）/

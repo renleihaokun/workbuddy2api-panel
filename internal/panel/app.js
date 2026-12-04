@@ -13,7 +13,7 @@ let overviewData = null, cfgLoaded = null;
 let cfgReady = false;
 let cfgDirty = 0;
 let cfgBaseline = null; // 表单回填后的快照：dirty 判定只看用户是否改过，不把 HTML 默认值算进去
-let logPin = true, loginState = null, loginTimer = null;
+let logPin = true, loginState = null, loginTimer = null, loginPollGen = 0, pollErrCount = 0, pollInFlight = false;
 // reloginUID 非空 = 当前弹窗是「给这个账号重登」而不是「添加新账号」：
 // realm 跟账号走（不让选）、落盘就地改写、成功后自动解禁。
 let reloginUID = null;
@@ -119,7 +119,11 @@ async function api(path, opts = {}) {
   const r = await fetch('/panel/api/' + path, Object.assign({}, opts, { headers: h }));
   if (r.status === 401) { openKey(); throw new Error('密钥无效或未填写'); }
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  if (!r.ok) {
+    const err = new Error(d.error || ('HTTP ' + r.status));
+    err.status = r.status;
+    throw err;
+  }
   return d;
 }
 /* toast：分级 + 可关闭 + 合并重复 + 最多 3 条。
@@ -3207,7 +3211,7 @@ const CFG_MAP = {
  * 刻意不含 api_key：清空它 = 关闭整个鉴权，误触代价是网关变成无鉴权公开服务。
  * 该字段（以及提示文案"留空 = 不鉴权"与现状不符的问题）单独处理。
  */
-const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file']);
+const CLEARABLE_CFG = new Set(['user_agent', 'client_version', 'cli_version', 'prompt_file']);
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
@@ -3421,8 +3425,17 @@ $('cfgForm').onsubmit = async ev => {
 };
 
 /* ── 添加账号 ─────────────────────────────────────────────────────── */
+function syncAddSiteRow() {
+  const realm = (document.querySelector('input[name="addRealm"]:checked') || {}).value || 'cn';
+  const row = $('addSiteRow'); if (row) row.hidden = realm !== 'global';
+  const hint = $('addGlobalHint'); if (hint) hint.hidden = realm !== 'global';
+}
+document.querySelectorAll('input[name="addRealm"]').forEach(el => {
+  el.onchange = syncAddSiteRow;
+});
 function openAdd(presetRealm) {
   reloginUID = null;
+  pollErrCount = 0;
   const t = $('addTitle'); if (t) t.textContent = '添加账号';
   const tabs = $('addTabs'); if (tabs) tabs.hidden = false;
   // 从域筛选 / 域空态进来时预选对应域；顶部「添加账号」在筛选为全部时不改
@@ -3431,6 +3444,7 @@ function openAdd(presetRealm) {
     const r = document.querySelector('input[name="addRealm"][value="' + presetRealm + '"]');
     if (r) r.checked = true;
   }
+  syncAddSiteRow();
   openVeil('addVeil');
   // 重置到登录标签
   switchAddTab('login');
@@ -3463,23 +3477,38 @@ function switchAddTab(tab) {
 document.querySelectorAll('#addTabs .tab').forEach(b => {
   b.onclick = () => switchAddTab(b.dataset.tab);
 });
+function schedulePoll() {
+  if (!loginState) return;
+  if (loginTimer) clearTimeout(loginTimer);
+  const gen = loginPollGen;
+  loginTimer = setTimeout(() => {
+    if (gen !== loginPollGen) return;
+    pollLogin();
+  }, 3000);
+}
 function startAddLogin() {
   const realm = (document.querySelector('input[name="addRealm"]:checked') || {}).value || 'cn';
+  const site = realm === 'global'
+    ? ((document.querySelector('input[name="addSite"]:checked') || {}).value || 'workbuddy')
+    : 'cn';
   const relogin = !!reloginUID;
   const url = relogin
     ? 'accounts/' + encodeURIComponent(reloginUID) + '/relogin/start'
     : 'login/start';
-  const body = relogin ? '{}' : JSON.stringify({ realm });
+  const body = relogin ? '{}' : JSON.stringify({ realm, site });
+  stopPoll();
+  pollErrCount = 0;
   $('btnStartLogin').disabled = true;
   $('addLoad').hidden = false; $('addErr').hidden = true;
   api(url, { method: 'POST', body }).then(r => {
     loginState = r.state;
+    loginPollGen++;
     $('addUrl').textContent = r.url;
     $('addPick').hidden = true; // 选域锁定（会话已按该域发起）
     $('addLoad').hidden = true; $('addReady').hidden = false;
     $('btnStartLogin').hidden = true;
     $('btnCopyUrl').hidden = false; $('btnOpenUrl').hidden = false;
-    loginTimer = setInterval(pollLogin, 3000);
+    schedulePoll();
   }).catch(e => {
     $('addLoad').hidden = true;
     $('btnStartLogin').disabled = false;
@@ -3487,13 +3516,33 @@ function startAddLogin() {
     $('addErr').textContent = shortErr(e.message);
   });
 }
-function stopPoll() { if (loginTimer) { clearInterval(loginTimer); loginTimer = null; } }
+function stopPoll() {
+  loginPollGen++;
+  if (loginTimer) { clearTimeout(loginTimer); loginTimer = null; }
+}
+function hideLoginUrlActions() {
+  $('btnCopyUrl').hidden = true;
+  $('btnOpenUrl').hidden = true;
+}
 async function pollLogin() {
-  if (!loginState) return;
+  if (!loginState || pollInFlight) return;
+  const gen = loginPollGen;
+  pollInFlight = true;
   try {
     const r = await api('login/poll?state=' + encodeURIComponent(loginState));
+    if (gen !== loginPollGen) return;
+    pollErrCount = 0;
+    if (r.fatal) {
+      stopPoll();
+      hideLoginUrlActions();
+      $('addReady').hidden = true;
+      $('addErr').hidden = false;
+      $('addErr').textContent = shortErr(r.message || '登录被上游拒绝');
+      return;
+    }
     if (r.done) {
       stopPoll();
+      hideLoginUrlActions();
       $('addReady').hidden = true;
       $('addDone').hidden = false;
       $('addDone').textContent = r.relogin
@@ -3511,12 +3560,24 @@ async function pollLogin() {
         closeAdd();
         loadOverview(true);
       }, 1600);
+      return;
     }
+    schedulePoll();
   } catch (e) {
+    if (gen !== loginPollGen) return;
+    pollErrCount++;
+    const terminal = e && (e.status === 410 || e.status === 404 || e.status === 409 || e.status === 400);
+    if (!terminal && pollErrCount < 5) {
+      schedulePoll();
+      return;
+    }
     stopPoll();
+    hideLoginUrlActions();
     $('addReady').hidden = true;
     $('addErr').hidden = false;
-    $('addErr').textContent = e.message + '（关闭后重新添加）';
+    $('addErr').textContent = shortErr(e.message) + (e && e.status === 409 ? '' : '（关闭后重新添加）');
+  } finally {
+    pollInFlight = false;
   }
 }
 function closeAdd() { stopPoll(); loginState = null; reloginUID = null; closeVeil('addVeil'); }
