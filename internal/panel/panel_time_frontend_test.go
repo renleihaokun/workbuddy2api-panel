@@ -144,7 +144,8 @@ const cases = [
 ];
 let bad = 0;
 for (const [got, want] of cases) { if (got !== want) { bad++; console.log('got', JSON.stringify(got), 'want', JSON.stringify(want)); } }
-process.exit(bad ? 1 : 0);
+// 用 exitCode 而不是 process.exit()：stdout 是 Go 的管道，立刻退出可能丢输出。
+process.exitCode = bad ? 1 : 0;
 `
 	f, err := os.CreateTemp(t.TempDir(), "ago-*.js")
 	if err != nil {

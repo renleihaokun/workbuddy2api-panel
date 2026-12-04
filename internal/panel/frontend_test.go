@@ -90,6 +90,9 @@ const inert = new Proxy(function () {}, {
 const sandbox = new Proxy({
   location: { hash: process.env.SMOKE_HASH || '#taskscenter' },
   history: { replaceState() {}, pushState() {} },
+  // go() 里会有 setTimeout(go, ...) + window.scrollTo：真实浏览器都有，沙箱也补上，
+  // 否则定时器一响就 TypeError（以前的 process.exit(0) 恰好把它盖住了）。
+  scrollTo() {}, scrollY: 0, pageYOffset: 0,
   localStorage: { getItem: () => null, setItem() {} },
   navigator: { clipboard: { writeText: () => Promise.resolve() } },
   document: { querySelectorAll: () => [], querySelector: () => inert, getElementById: () => inert, addEventListener() {}, documentElement: inert, head: inert, body: inert, createElement: () => inert, cookie: '' },
@@ -106,11 +109,12 @@ sandbox.window = sandbox; sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
 try {
   vm.runInContext(src, sandbox, { filename: 'app.js' });
-  console.log('SMOKE OK');
-  process.exit(0);
+  // 等 stdout 刷新完再退出：stdout 是 Go 的管道，直接 process.exit() 可能丢输出。
+  // 这里保持「立刻退出」的语义（app.js 还有 pending 定时器），只是把退出挂在写完之后。
+  process.stdout.write('SMOKE OK\n', function () { process.exit(0); });
 } catch (e) {
-  console.log('SMOKE FAIL:', (e && e.stack ? e.stack : e).toString().split('\n').slice(0, 5).join('\n'));
-  process.exit(1);
+  const msg = 'SMOKE FAIL: ' + (e && e.stack ? e.stack : e).toString().split('\n').slice(0, 5).join('\n') + '\n';
+  process.stdout.write(msg, function () { process.exit(1); });
 }
 `
 	hf, err := os.CreateTemp(t.TempDir(), "smoke-*.cjs")

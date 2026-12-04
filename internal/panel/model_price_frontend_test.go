@@ -356,11 +356,12 @@ const key = 'cn\u0000deepseek-v4.1-flash';
     out.ratio = sandbox.mdRatioText(2.01);
     out.priceFmt = sandbox.fmtPrice(136.097);
     out.escaped = els.mdList.innerHTML.indexOf('&lt;img') >= 0 && els.mdList.innerHTML.indexOf('<img src') < 0;
-    console.log(JSON.stringify(out));
-    process.exit(0);
+    // 等 stdout 真正写完再退出：stdout 是 Go 的管道，直接 process.exit() 有可能
+    // 在刷新前退出（CI 实测过「退出码 0 + 空输出」，这里就成了 unexpected end of JSON）。
+    const payload = JSON.stringify(out) + '\n';
+    process.stdout.write(payload, function () { process.exit(0); });
   } catch (e) {
-    console.log('HARNESS FAIL: ' + ((e && e.stack) || e));
-    process.exit(1);
+    process.stdout.write('HARNESS FAIL: ' + ((e && e.stack) || e) + '\n', function () { process.exit(1); });
   }
 })();`
 
