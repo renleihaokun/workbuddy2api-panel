@@ -631,7 +631,9 @@ function go(v) {
   // 完整逐包明细由卡片上的「检查」按钮显式触发（loadPackages/loadExpiry）。
   if (v === 'taskscenter') reattachQueueView();
   // 视图从 hidden 变可见后才有真实宽度：此时再判定一次表格是否溢出。
-  setTimeout(markScrollables, 30);
+  // 账号池的组头行高 / 绝对定位也依赖真实布局；切回账号池时一并重算，
+  // 避免「在别的视图加载、切回来时组头内容停在表头下方」。
+  setTimeout(() => { markScrollables(); layoutAcctGroupRows(); }, 30);
 }
 document.querySelectorAll('.nav a').forEach(a => a.onclick = e => {
   e.preventDefault();
@@ -678,6 +680,71 @@ setTimeout(() => {
 }, 0);
 
 /* ── 账号池 ───────────────────────────────────────────────────────── */
+/* 域筛选状态：默认「全部」；选择只记本机浏览器，且只影响账号表视图。
+   读取失败或历史脏值一律回退全部。声明放在账号区块开头而不是文件顶部：
+   go() 的首次调用在文件尾部 setTimeout(0) 里，整个脚本求值完才执行，不会踩
+   TDZ；Node 前端测试也可以从这一行起切片。 */
+const LS_ACCT_REALM = 'wb2api.acctrealm.v1';
+let acctRealmFilter = '';
+try {
+  const v = localStorage.getItem(LS_ACCT_REALM);
+  if (v === 'cn' || v === 'global') acctRealmFilter = v;
+} catch (e) { /* localStorage 不可用：保持全部 */ }
+let acctLastList = [];
+
+function acctRealmFilterValue() {
+  return (typeof acctRealmFilter !== 'undefined' && (acctRealmFilter === 'cn' || acctRealmFilter === 'global'))
+    ? acctRealmFilter : '';
+}
+/* syncAcctRealmTabs 同步分段控件的选中态与三个计数；list=null 表示还没有
+   overview 数据（只同步选中态，计数留空，避免首屏闪 0）。 */
+function syncAcctRealmTabs(list) {
+  if (Array.isArray(list)) {
+    let cn = 0, global = 0;
+    for (const s of list) {
+      if (s && s.realm === 'global') global++;
+      else cn++;
+    }
+    const counts = { '': list.length, cn, global };
+    const ids = { '': 'accCntAll', cn: 'accCntCn', global: 'accCntGl' };
+    for (const k of ['', 'cn', 'global']) {
+      const el = $(ids[k]);
+      if (el) el.textContent = String(counts[k]);
+    }
+  }
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  const filter = acctRealmFilterValue();
+  document.querySelectorAll('#accRealmTabs button[data-realm]').forEach(b => {
+    const r = b.dataset && b.dataset.realm ? b.dataset.realm : '';
+    const on = r === filter;
+    if (b.classList) b.classList.toggle('on', on);
+    if (b.setAttribute) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+/* setAcctRealmFilter 统一入口：写 localStorage → 重渲染 → 同步控件 → 表格回顶。
+   opts.render=false 供「刚添加完账号、马上要拉新 overview」时避免一次旧数据重绘。 */
+function setAcctRealmFilter(v, opts) {
+  v = (v === 'cn' || v === 'global') ? v : '';
+  acctRealmFilter = v;
+  try { localStorage.setItem(LS_ACCT_REALM, v); } catch (e) { /* 忽略写入失败 */ }
+  if (!opts || opts.render !== false) renderAccounts(acctLastList);
+  syncAcctRealmTabs(acctLastList);
+  if (typeof document !== 'undefined' && document.querySelector) {
+    const wrap = document.querySelector('.tbl-wrap.acct-tall');
+    if (wrap) wrap.scrollTop = 0;
+  }
+}
+(function bindAcctRealmTabs() {
+  const tabs = $('accRealmTabs');
+  if (!tabs || typeof tabs.addEventListener !== 'function') return;
+  tabs.addEventListener('click', ev => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('button[data-realm]') : null;
+    if (!b || !tabs.contains(b)) return;
+    setAcctRealmFilter(b.dataset.realm || '');
+  });
+})();
+syncAcctRealmTabs(null);
+
 /* 账号名消歧：重名昵称追加 uid4；长邮箱保留 @ 前本地段，只缩域名。
    1280/1024 的账号列只有 170px，直接省略号会把 renleihaokun1..5 截成同一个
    "renleihaoku…"，用户无法分辨。备注优先（remarkName 会覆盖这里的显示名）。 */
@@ -717,122 +784,330 @@ function acctDisplayName(a, counts) {
 }
 function renderAccounts(list) {
   const tb = $('accBody');
-  const nameCounts = typeof acctNameCounts === 'function' ? acctNameCounts(list) : new Map();
-  if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="9"><div class="empty">' +
-      '<div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="5.5" r="2.6"/><path d="M2.8 13.5c.6-2.6 2.7-4 5.2-4s4.6 1.4 5.2 4"/></svg></div>' +
-      '<div class="big">账号池是空的</div>' +
-      '添加一个 WorkBuddy 账号后，这里会显示它的可用状态、积分与用量' +
-      '<div class="cta"><button class="primary" data-a="add">添加账号</button></div>' +
-      '</div></td></tr>';
+  const all = (Array.isArray(list) ? list : []).filter(s => s && typeof s === 'object');
+  acctLastList = all;
+  if (!tb) return;
+  const filter = (typeof acctRealmFilter !== 'undefined' && (acctRealmFilter === 'cn' || acctRealmFilter === 'global'))
+    ? acctRealmFilter : '';
+  if (!all.length) {
+    tb.innerHTML = emptyPoolHtml(filter);
     return;
   }
+  const nameCounts = typeof acctNameCounts === 'function' ? acctNameCounts(all) : new Map();
+  const now = Date.now();
+  // 无总额度的旧数据按「池内最高 = 100%」画量条；跨域仍用全池最高，
+  // 避免切换域筛选时同一账号的进度条百分比变来变去。企业版不限量的 1<<40
+  // 哨兵必须排除，否则会把所有旧数据账号的量条压成 0。
+  const maxCred = Math.max(1, ...all
+    .filter(s => Number(s.credits_total) !== -1)
+    .map(s => Number(s.credits) || 0));
+  tb.innerHTML = acctGroups(all, filter).map(g =>
+    acctGroupHeadHtml(g, now) +
+    (g.rows.length
+      ? g.rows.map(s => acctRowHtml(s, nameCounts, now, maxCred)).join('')
+      : acctDomainEmptyHtml(g.realm))
+  ).join('');
+  layoutAcctGroupRows();
+}
+
+/* ── 账号池分域：分组、组头汇总与行渲染 ─────────────────────────────
+   分组只影响展示：数据仍来自同一个 overview.accounts 数组，行操作 / 选号 /
+   计费完全不变。组头与行共用同一个 acctStateOf + now，避免汇总与标签漂移。 */
+function acctRealm(s) { return s && s.realm === 'global' ? 'global' : 'cn'; }
+
+/* acctCoolInfo 把常规冷却 / 熔断 / 连败降权三个截止时间归一成同一份读数。
+   口径与行内原实现一致：三者取剩余最长者；b/d 同时给行标签判断「熔断/降权」。 */
+function acctCoolInfo(s, now) {
+  now = typeof now === 'number' ? now : Date.now();
+  const base = Number(s.cool_remaining_sec) || 0;
+  const bl = (new Date(s.breaker_until || 0) - now) / 1000;
+  const dg = (new Date(s.degrade_until || 0) - now) / 1000;
+  const sec = Math.max(base, bl > 0 ? bl : 0, dg > 0 ? dg : 0);
+  return { sec, bl, dg, base };
+}
+/* 与后端口径一致：disabled → paused → cooling → available。 */
+function acctStateOf(s, now) {
+  if (s.disabled) return 'disabled';
+  if (s.paused) return 'paused';
+  if (acctCoolInfo(s, now).sec > 0) return 'cooling';
+  return 'available';
+}
+/* acctGroupStats 组头汇总。积分只统计有限数字：缺失 / null 显示 —，不伪造 0；
+   credits_total=-1 是「企业版不限量」透出值，单独计数且不计入积分合计（剩余 / 总额）。 */
+function acctGroupStats(rows, now) {
+  const st = {
+    total: 0, available: 0, cooling: 0, disabled: 0, paused: 0,
+    relogin: 0, rem: 0, tot: 0, hasCred: false, unlimited: 0,
+  };
+  for (const s of rows || []) {
+    st.total++;
+    const k = acctStateOf(s, now);
+    if (k === 'available') st.available++;
+    else if (k === 'cooling') st.cooling++;
+    else if (k === 'disabled') st.disabled++;
+    else if (k === 'paused') st.paused++;
+    if (s.needs_relogin) st.relogin++;
+    // credits_total=-1 是企业版不限量哨兵（上游 limitNum=-1）：此时 credits 是
+    // 1<<40 的占位值，不是余额。只计数，不并入域级剩余/总额（与 creditline.Snapshot 同口径）。
+    const unlimited = Number(s.credits_total) === -1;
+    if (unlimited) st.unlimited++;
+    if (!unlimited && s.credits != null) {
+      const c = Number(s.credits);
+      if (Number.isFinite(c)) { st.rem += c; st.hasCred = true; }
+    }
+    const t = Number(s.credits_total);
+    if (Number.isFinite(t) && t > 0) st.tot += t;
+  }
+  return st;
+}
+/* acctGroups 按域分组：CN 在前、Global 在后；筛选到某域时即使 0 个也返回
+   该组（配合域空态解释为什么没有账号）。 */
+function acctGroups(list, filter) {
+  const cn = [], global = [];
+  for (const s of list || []) {
+    if (acctRealm(s) === 'global') global.push(s); else cn.push(s);
+  }
+  if (filter === 'cn') return [{ realm: 'cn', rows: cn }];
+  if (filter === 'global') return [{ realm: 'global', rows: global }];
+  const out = [];
+  if (cn.length) out.push({ realm: 'cn', rows: cn });
+  if (global.length) out.push({ realm: 'global', rows: global });
+  return out;
+}
+/* realmTag 只给 Global 加「国际版」：CN 是默认域，逐行再加「国内版」只会增加噪音。 */
+function realmTag(realm, cls) {
+  if (realm !== 'global') return '';
+  return '<span class="realm-tag' + (cls ? ' ' + cls : '') + '">国际版</span>';
+}
+
+function acctRowHtml(s, nameCounts, now, maxCred) {
+  if (!(maxCred > 0)) maxCred = 1;
+  const uid = String(s.uid || '');
+  const dispName = typeof acctDisplayName === 'function'
+    ? acctDisplayName(s, nameCounts)
+    : (s.nickname || uid.slice(0, 8));
+  const ci = acctCoolInfo(s, now);
+  const cool = ci.sec;
+  const state = acctStateOf(s, now);
+  let cls = '', tag;
+  if (state === 'disabled') {
+    cls = 'off';
+    // needs_relogin：refresh token 已被上游作废，解冻/等时间都救不回，只能重登。
+    // 必须与「封禁 / 人工停用」在标签上分开，否则运维会去点解冻、或者干等它自己好。
+    tag = s.needs_relogin
+      ? '<span class="tag bad" title="refresh token 已被上游作废：revive 救不回，只能重新登录">待重登</span>'
+      : '<span class="tag bad">已禁用</span>';
+  }
+  else if (state === 'paused') { cls = 'cool'; tag = '<span class="tag warn">已暂停选号</span>'; }
+  else if (state === 'cooling') {
+    cls = 'cool';
+    const kind = ci.bl > Math.max(ci.base, ci.dg > 0 ? ci.dg : 0) ? '熔断'
+      : (ci.dg > ci.base ? '连败降权' : (s.cool_kind === 'hard_credit' ? '积分冷却' : '限流冷却'));
+    tag = '<span class="tag warn">' + kind + ' · ' + dur(cool) + '</span>';
+  } else tag = '<span class="tag ok">可用</span>';
+  // RT 判死但 AT 还活着：号此刻仍可用（chat 不受影响），黄标提醒趁 AT 没过期赶紧重登——
+  // AT 一过期这个号就真的不能用了。与「已禁用」是两个维度，所以单独一枚标签。
+  let rtTag = '';
+  if (!s.disabled && s.refresh_token_dead) {
+    const expMs = parseAPITime(s.access_token_expires_at);
+    const left = expMs ? Math.max(0, Math.round((expMs - now) / 1000)) : 0;
+    rtTag = '<span class="tag warn" title="refresh token 已失效（无法续期）；access token 到期后只能重新登录">RT 已失效' +
+      (left > 0 ? ' · AT 剩 ' + dur(left) : '') + '</span>';
+  }
+  const note = s.reason ? '<div class="sub-note">' + esc(s.reason) + '</div>' : '';
+  const rateLimits = rateLimitRowsHtml(s.rate_limited_models, now);
+  const short = uid.length > 16 ? uid.slice(0, 16) + '…' : uid;
+  // 企业版不限量：上游 limitNum == -1，网关以 credits_total=-1 透出（见 upstream
+  // enterpriseUnlimitedTotal）。此时剩余额度不参与展示，直接标「不限」。
+  const unlimited = s.credits_total === -1;
+  const cred = unlimited ? '不限'
+    : (s.credits == null ? '—' : (s.credits_total > 0 ? creditNum(s.credits) + '<span class="of">/' + creditNum(s.credits_total) + '</span>' : creditNum(s.credits)));
   // 有总额度（credits_total）→ 进度条按自身 剩余/总额 百分比；旧数据无总额 → 退回池内最高=100%
-  const maxCred = Math.max(1, ...list.map(s => s.credits || 0));
-  tb.innerHTML = list.map(s => {
-    const dispName = typeof acctDisplayName === 'function'
-      ? acctDisplayName(s, nameCounts)
-      : (s.nickname || String(s.uid || '').slice(0, 8));
-    const bl = (new Date(s.breaker_until || 0) - Date.now()) / 1000;
-    const dg = (new Date(s.degrade_until || 0) - Date.now()) / 1000;
-    const cool = Math.max(s.cool_remaining_sec || 0, bl > 0 ? bl : 0, dg > 0 ? dg : 0);
-    let cls = '', tag;
-    if (s.disabled) {
-      cls = 'off';
-      // needs_relogin：refresh token 已被上游作废，解冻/等时间都救不回，只能重登。
-      // 必须与「封禁 / 人工停用」在标签上分开，否则运维会去点解冻、或者干等它自己好。
-      tag = s.needs_relogin
-        ? '<span class="tag bad" title="refresh token 已被上游作废：revive 救不回，只能重新登录">待重登</span>'
-        : '<span class="tag bad">已禁用</span>';
+  const pct = unlimited ? 100
+    : (s.credits_total > 0
+      ? Math.min(100, Math.round((s.credits || 0) / s.credits_total * 100))
+      : Math.round((s.credits || 0) / maxCred * 100));
+  // 成本台账 tooltip（model_costs）：每模型实测单价（≤0 = 实测免费），运维据此
+  // 看「为什么总选它」——免费号垄断 / 单价排序一眼可见。
+  let credTip;
+  if (unlimited) credTip = '企业版不限量（上游 limitNum=-1）';
+  else if (s.credits_total > 0) {
+    credTip = (s.enterprise ? '企业版剩余额度 ' : '剩余 ')
+      + s.credits + ' / ' + (s.enterprise ? '分配 ' : '总额 ') + s.credits_total + '（' + pct + '%）';
+  } else credTip = '积分（相对池内最高）';
+  const costs = (s.model_costs || []).filter(c => c.model);
+  if (costs.length) {
+    credTip += '\n实测单价（credits/1K）：\n' + costs.map(c =>
+      '  ' + c.model + '：' + (c.cost_per_1k <= 0 ? '免费' : c.cost_per_1k)).join('\n');
+  }
+  const frozen = s.disabled || cool > 0;
+  // 操作按钮取舍：needs_relogin / RT 判死时主按钮是「重登」——解冻点了也没用
+  // （凭证已经作废），摆在那是误导；其余号维持解冻/暂停的既有语义。
+  const reloginBtn = (s.needs_relogin || s.refresh_token_dead)
+    ? '<button class="xs primary" data-a="relogin" data-u="' + esc(uid) + '" title="重新扫码登录该账号：凭证就地更新，保留 device_token">重登</button>'
+    : '';
+  const freezeBtn = s.needs_relogin
+    ? ''
+    : (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(uid) + '" title="解冻，恢复参与选号">解冻</button>'
+              : (s.paused ? '<button class="xs primary" data-a="resume" data-u="' + esc(uid) + '" title="恢复选号">恢复</button>'
+                          : '<button class="xs ghost" data-a="pause" data-u="' + esc(uid) + '" title="' + (s.enterprise ? '退出选号，但照常保活 / 刷新额度' : '暂停选号：退出选号，但照常签到 / 活跃上报 / 保活 / 刷新余额') + '">暂停</button>'));
+  const tu = s.token_usage || {};
+  const req = tu.request_count || 0;
+  const totalTok = fmtTok(tu.total_tokens);
+  const totalTokUnit = totalTok === '—' ? '' : '<em>tok</em>';
+  const latency = fmtMs(tu.last_latency_ms);
+  const rate = fmtRate(tu.last_tokens_per_second);
+  const usageTitle = '最近一次：' + req + ' 次 / ' + totalTok + ' / 延迟 ' + latency + ' / ' + rate;
+  // 国际版与 CN 是两套上游：签到 / 成长任务在 international 侧不存在（scheduler 的
+  // D4 门控同样跳过），行内不渲染这两个入口；余额 / 重登 / 暂停 / 禁用等照常。
+  const cnPersonal = !s.enterprise && acctRealm(s) === 'cn';
+  const moreTitle = (s.enterprise || acctRealm(s) === 'global') ? '禁用 / 移除' : '任务 / 禁用 / 移除';
+  return '<tr class="' + cls + '" data-realm="' + acctRealm(s) + '" title="uid: ' + esc(uid) + '">' +
+    '<td class="mark" aria-hidden="true"><i></i></td>' +
+    // 名字单独包一层 .nm-text：省略号只作用于名字，realm 徽标固定不收缩——
+    // 否则长邮箱名会把徽标一起裁掉（2026-11-06 面板截图反馈）。
+    '<td class="who"><div class="nm"><span class="nm-text" title="' + esc(s.nickname || '') + '">' + remarkName(uid, esc(dispName)) + '</span>' + realmTag(acctRealm(s)) + (s.enterprise ? '<span class="realm-tag">企业版</span>' : '') + '</div><div class="id">' + esc(short) + '</div></td>' +
+    '<td>' + tag + rtTag + note + rateLimits + '</td>' +
+    '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
+    '<td class="num">' + (s.success_count || 0) + ' <span class="sep-dim">/</span> ' + (Number(s.err_total) > 0 ? '<span class="txt-bad">' + s.err_total + '</span>' : '<span class="muted">0</span>') + '</td>' +
+    '<td class="num">' + (s.in_flight || 0) + '</td>' +
+    '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
+      '<span class="usage-item usage-count"><b>' + req + '</b><em>次</em></span>' +
+      '<span class="usage-item usage-total"><b>' + totalTok + '</b>' + totalTokUnit + '</span>' +
+      '<span class="usage-item usage-latency' + (Number(tu.last_latency_ms) > 2000 ? ' slow' : '') + '"><b>' + latency + '</b></span>' +
+      '<span class="usage-item usage-rate' + (Number(tu.last_tokens_per_second) > 0 && Number(tu.last_tokens_per_second) < 10 ? ' slow' : '') + '"><b>' + rate + '</b></span>' +
+    '</span></td>' +
+    '<td class="num muted">' + ago(s.last_success) + '</td>' +
+    '<td class="acts">' +
+      // 企业版无个人成长体系（签到 400「企业账号不支持该操作」/ 成长任务 403）：
+      // 不渲染「签到」「任务」按钮，只留「额度」——点它走 /balance，企业额度由
+      // upstream 的 get-enterprise-user-usage 口径填充。
+      // 国际版同样没有 CN 签到 / 成长任务；只保留余额、重登、暂停/恢复、更多。
+      // v5：行内只留「签到 / 余额 / 暂停·恢复」三个高频动作，「任务」并入 ⋯ 菜单
+      // （操作列 219 → 176px，把宽度让给账号名；企业版菜单里同样不出现任务项）。
+      (cnPersonal ?
+        '<button class="xs ghost" data-a="checkin" data-u="' + esc(uid) + '"' + (s.checkin_done ? ' title="今日已签到；点击可重新签到并刷新余额"' : '') + '>' + (s.checkin_done ? '已签' : '签到') + '</button>' : '') +
+      '<button class="xs ghost" data-a="balance" data-u="' + esc(uid) + '"' + (s.enterprise ? ' title="刷新企业版已分配额度（上游 get-enterprise-user-usage）"' : '') + '>' + (s.enterprise ? '额度' : '余额') + '</button>' +
+      reloginBtn + freezeBtn +
+      '<button class="xs ghost more-btn" data-a="more" data-u="' + esc(uid) + '" aria-haspopup="menu" aria-expanded="false" title="更多操作：' + moreTitle + '">⋯</button>' +
+    '</td></tr>';
+}
+
+/* acctGroupHeadHtml 生成 tbody 内的整行组头（th[scope=rowgroup] + 8 个空 td）。
+   组头不是数据行：状态色点 + 文本给出域级汇总，积分只汇总有限数字。 */
+function acctGroupHeadHtml(g, now) {
+  const st = acctGroupStats(g.rows, now);
+  const gl = g.realm === 'global';
+  const chips = [];
+  if (st.total) {
+    chips.push('<span class="gstat ' + (st.available ? 'ok' : 'bad') + '"><i></i>可用 ' + st.available + '</span>');
+    if (st.cooling) chips.push('<span class="gstat warn"><i></i>冷却 ' + st.cooling + '</span>');
+    if (st.disabled) {
+      const label = '禁用 ' + st.disabled + (st.relogin ? '（待重登 ' + st.relogin + '）' : '');
+      const title = st.relogin
+        ? ' title="已禁用；其中 ' + st.relogin + ' 个只能重新登录恢复"'
+        : '';
+      chips.push('<span class="gstat bad"' + title + '><i></i>' + label + '</span>');
     }
-    else if (s.paused) { cls = 'cool'; tag = '<span class="tag warn">已暂停选号</span>'; }
-    else if (cool > 0) {
-      cls = 'cool';
-      const kind = bl > Math.max(s.cool_remaining_sec || 0, dg > 0 ? dg : 0) ? '熔断'
-        : (dg > (s.cool_remaining_sec || 0) ? '连败降权' : (s.cool_kind === 'hard_credit' ? '积分冷却' : '限流冷却'));
-      tag = '<span class="tag warn">' + kind + ' · ' + dur(cool) + '</span>';
-    } else tag = '<span class="tag ok">可用</span>' + (s.in_flight ? '' : '');
-    // RT 判死但 AT 还活着：号此刻仍可用（chat 不受影响），黄标提醒趁 AT 没过期赶紧重登——
-    // AT 一过期这个号就真的不能用了。与「已禁用」是两个维度，所以单独一枚标签。
-    let rtTag = '';
-    if (!s.disabled && s.refresh_token_dead) {
-      const expMs = parseAPITime(s.access_token_expires_at);
-      const left = expMs ? Math.max(0, Math.round((expMs - Date.now()) / 1000)) : 0;
-      rtTag = '<span class="tag warn" title="refresh token 已失效（无法续期）；access token 到期后只能重新登录">RT 已失效' +
-        (left > 0 ? ' · AT 剩 ' + dur(left) : '') + '</span>';
+    if (st.paused) chips.push('<span class="gstat warn"><i></i>暂停 ' + st.paused + '</span>');
+  }
+  let credText;
+  if (st.total && st.unlimited === st.total) {
+    credText = '积分 不限量';
+  } else if (!st.hasCred) {
+    // 只有不限量号（或剩余积分全缺失）时也保留「N 不限量」计数，不能只剩一个「—」。
+    credText = '积分 —' +
+      (st.unlimited ? ' <span class="grp-unlim">· ' + st.unlimited + ' 不限量</span>' : '');
+  } else {
+    credText = '积分 <b>' + creditNum(st.rem) + '</b>' +
+      (st.tot > 0 ? '<span class="of"> / ' + creditNum(st.tot) + '</span>' : '') +
+      (st.unlimited ? ' <span class="grp-unlim">· ' + st.unlimited + ' 不限量</span>' : '');
+  }
+  const note = gl
+    ? '<span class="grp-note" title="国际版无 CN 签到 / 旅行巡检 / 官方补偿体系，成长任务同样不适用；活跃上报与 token 保活照常。">签到 / 旅行 / 补偿不适用</span>'
+    : '';
+  // 注意：tbody 里不能再用 colspan=9。Chrome 的 table-layout:fixed 会把这种
+  // 跨列单元格纳进列宽计算，账号列会被压成 ~49px（2026-12-04 实测）。这里用
+  // 9 个真实单元格：首列 th 宽 0，内容绝对定位横跨整行；其余 8 个空 td 只提供
+  // 背景 / 分隔线。组头高度由 layoutAcctGroupRows 按内容量一次，兼容折行。
+  return '<tr class="grp ' + (gl ? 'grp-global' : 'grp-cn') + '" data-realm="' + (gl ? 'global' : 'cn') + '">' +
+    '<th class="grp-head" scope="rowgroup">' +
+      '<div class="grp-main">' +
+        '<span class="sr-only">账号分组：</span>' +
+        '<span class="grp-badge">' + (gl ? 'Global' : 'CN') + '</span>' +
+        '<span class="grp-name">' + (gl ? '国际版' : '国内版') + '</span>' +
+        '<span class="grp-count">' + st.total + ' 个账号</span>' +
+        (st.total ? '<span class="grp-stats">' + chips.join('') + '</span>' : '') +
+        note +
+        '<span class="grp-credits" title="该域账号剩余积分 / 已知总额；企业版不限量账号不计入积分合计（剩余 / 总额）">' + credText + '</span>' +
+      '</div>' +
+    '</th>' + '<td></td>'.repeat(8) + '</tr>';
+}
+
+/* layoutAcctGroupRows 给组头行补上真实高度：.grp-main 是绝对定位（为了绕开
+   fixed 表格的 colspan 列宽 bug），不参与行高；内容折行时把行高撑到实际高度。
+   手机端 .grp-main 改回静态布局，这里清掉内联高度交给卡片自适应。 */
+function layoutAcctGroupRows() {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  document.querySelectorAll('#accBody tr.grp').forEach(tr => {
+    const main = tr.querySelector('.grp-main');
+    if (!main) return;
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(main) : null;
+    if (!cs || cs.position !== 'absolute') {
+      // 手机端组头改回静态布局：清掉桌面量出来的行高 / 偏移。
+      tr.style.height = '';
+      main.style.top = '';
+      return;
     }
-    const note = s.reason ? '<div class="sub-note">' + esc(s.reason) + '</div>' : '';
-    const rateLimits = rateLimitRowsHtml(s.rate_limited_models, Date.now());
-    const short = s.uid.length > 16 ? s.uid.slice(0, 16) + '…' : s.uid;
-    // 企业版不限量：上游 limitNum == -1，网关以 credits_total=-1 透出（见 upstream
-    // enterpriseUnlimitedTotal）。此时剩余额度不参与展示，直接标「不限」。
-    const unlimited = s.credits_total === -1;
-    const cred = unlimited ? '不限'
-      : (s.credits == null ? '—' : (s.credits_total > 0 ? creditNum(s.credits) + '<span class="of">/' + creditNum(s.credits_total) + '</span>' : creditNum(s.credits)));
-    const pct = unlimited ? 100
-      : (s.credits_total > 0
-        ? Math.min(100, Math.round((s.credits || 0) / s.credits_total * 100))
-        : Math.round((s.credits || 0) / maxCred * 100));
-    // 成本台账 tooltip（model_costs）：每模型实测单价（≤0 = 实测免费），运维据此
-    // 看「为什么总选它」——免费号垄断 / 单价排序一眼可见。
-    let credTip;
-    if (unlimited) credTip = '企业版不限量（上游 limitNum=-1）';
-    else if (s.credits_total > 0) {
-      credTip = (s.enterprise ? '企业版剩余额度 ' : '剩余 ')
-        + s.credits + ' / ' + (s.enterprise ? '分配 ' : '总额 ') + s.credits_total + '（' + pct + '%）';
-    } else credTip = '积分（相对池内最高）';
-    const costs = (s.model_costs || []).filter(c => c.model);
-    if (costs.length) {
-      credTip += '\n实测单价（credits/1K）：\n' + costs.map(c =>
-        '  ' + c.model + '：' + (c.cost_per_1k <= 0 ? '免费' : c.cost_per_1k)).join('\n');
+    // .grp-main 的包含块是 position:relative 的表格；top:0 会把它钉在表头下方，
+    // 这里按「组头行相对表格顶部的偏移」逐个定位。不依赖 tr{position:relative}
+    //（部分内核不支持），窗口滚动 / 表格内部滚动都不影响 rect 差值。
+    const table = tr.closest ? tr.closest('table') : null;
+    if (table) {
+      const top = Math.round(tr.getBoundingClientRect().top - table.getBoundingClientRect().top);
+      main.style.top = Math.max(0, top) + 'px';
     }
-    const frozen = s.disabled || cool > 0;
-    // 操作按钮取舍：needs_relogin / RT 判死时主按钮是「重登」——解冻点了也没用
-    // （凭证已经作废），摆在那是误导；其余号维持解冻/暂停的既有语义。
-    const reloginBtn = (s.needs_relogin || s.refresh_token_dead)
-      ? '<button class="xs primary" data-a="relogin" data-u="' + esc(s.uid) + '" title="重新扫码登录该账号：凭证就地更新，保留 device_token">重登</button>'
-      : '';
-    const freezeBtn = s.needs_relogin
-      ? ''
-      : (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(s.uid) + '" title="解冻，恢复参与选号">解冻</button>'
-                : (s.paused ? '<button class="xs primary" data-a="resume" data-u="' + esc(s.uid) + '" title="恢复选号">恢复</button>'
-                            : '<button class="xs ghost" data-a="pause" data-u="' + esc(s.uid) + '" title="' + (s.enterprise ? '退出选号，但照常保活 / 刷新额度' : '暂停选号：退出选号，但照常签到 / 活跃上报 / 保活 / 刷新余额') + '">暂停</button>'));
-    const tu = s.token_usage || {};
-    const req = tu.request_count || 0;
-    const totalTok = fmtTok(tu.total_tokens);
-    const totalTokUnit = totalTok === '—' ? '' : '<em>tok</em>';
-    const latency = fmtMs(tu.last_latency_ms);
-    const rate = fmtRate(tu.last_tokens_per_second);
-    const usageTitle = '最近一次：' + req + ' 次 / ' + totalTok + ' / 延迟 ' + latency + ' / ' + rate;
-    return '<tr class="' + cls + '" title="uid: ' + esc(s.uid) + '">' +
-      '<td class="mark" aria-hidden="true"><i></i></td>' +
-      // 名字单独包一层 .nm-text：省略号只作用于名字，realm 徽标固定不收缩——
-      // 否则长邮箱名会把徽标一起裁掉（2026-11-06 面板截图反馈）。
-      '<td class="who"><div class="nm"><span class="nm-text" title="' + esc(s.nickname || '') + '">' + remarkName(s.uid, esc(dispName)) + '</span>' + (s.realm === 'global' ? '<span class="realm-tag">国际版</span>' : '') + (s.enterprise ? '<span class="realm-tag">企业版</span>' : '') + '</div><div class="id">' + esc(short) + '</div></td>' +
-      '<td>' + tag + rtTag + note + rateLimits + '</td>' +
-      '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
-      '<td class="num">' + (s.success_count || 0) + ' <span class="sep-dim">/</span> ' + (Number(s.err_total) > 0 ? '<span class="txt-bad">' + s.err_total + '</span>' : '<span class="muted">0</span>') + '</td>' +
-      '<td class="num">' + (s.in_flight || 0) + '</td>' +
-      '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
-        '<span class="usage-item usage-count"><b>' + req + '</b><em>次</em></span>' +
-        '<span class="usage-item usage-total"><b>' + totalTok + '</b>' + totalTokUnit + '</span>' +
-        '<span class="usage-item usage-latency' + (Number(tu.last_latency_ms) > 2000 ? ' slow' : '') + '"><b>' + latency + '</b></span>' +
-        '<span class="usage-item usage-rate' + (Number(tu.last_tokens_per_second) > 0 && Number(tu.last_tokens_per_second) < 10 ? ' slow' : '') + '"><b>' + rate + '</b></span>' +
-      '</span></td>' +
-      '<td class="num muted">' + ago(s.last_success) + '</td>' +
-      '<td class="acts">' +
-        // 企业版无个人成长体系（签到 400「企业账号不支持该操作」/ 成长任务 403）：
-        // 不渲染「签到」「任务」按钮，只留「额度」——点它走 /balance，企业额度由
-        // upstream 的 get-enterprise-user-usage 口径填充。
-        // v5：行内只留「签到 / 余额 / 暂停·恢复」三个高频动作，「任务」并入 ⋯ 菜单
-        // （操作列 219 → 176px，把宽度让给账号名；企业版菜单里同样不出现任务项）。
-        (s.enterprise ? '' :
-          '<button class="xs ghost" data-a="checkin" data-u="' + esc(s.uid) + '"' + (s.checkin_done ? ' title="今日已签到；点击可重新签到并刷新余额"' : '') + '>' + (s.checkin_done ? '已签' : '签到') + '</button>') +
-        '<button class="xs ghost" data-a="balance" data-u="' + esc(s.uid) + '"' + (s.enterprise ? ' title="刷新企业版已分配额度（上游 get-enterprise-user-usage）"' : '') + '>' + (s.enterprise ? '额度' : '余额') + '</button>' +
-        reloginBtn + freezeBtn +
-        '<button class="xs ghost more-btn" data-a="more" data-u="' + esc(s.uid) + '" aria-haspopup="menu" aria-expanded="false" title="更多操作：' + (s.enterprise ? '禁用 / 移除' : '任务 / 禁用 / 移除') + '">⋯</button>' +
-      '</td></tr>';
-  }).join('');
+    const h = Math.ceil(main.getBoundingClientRect().height);
+    tr.style.height = Math.max(38, h) + 'px';
+  });
+}
+/* 窗口跨 1000px 断点或组头文案折行时重算一次行高；120ms 防抖避免拖动窗口
+   时连续强制布局。手机端 .grp-main 是静态布局，函数会清掉内联高度。
+   前端 harness 会单独切片求值这段代码，没有 addEventListener 全局，故加守卫。 */
+if (typeof addEventListener === 'function') {
+  addEventListener('resize', () => {
+    clearTimeout(layoutAcctGroupRows._t);
+    layoutAcctGroupRows._t = setTimeout(layoutAcctGroupRows, 120);
+  });
+}
+
+/* acctDomainEmptyHtml 筛选到某域但没有账号：保留组头（解释当前筛选），下面给
+   带域预选的 CTA；全池为空时走 emptyPoolHtml，不出现「组头 + 空态」双层空。 */
+function acctDomainEmptyHtml(realm) {
+  const gl = realm === 'global';
+  const name = gl ? '国际版' : '国内版';
+  return '<tr class="grp-empty" data-realm="' + realm + '"><td colspan="9"><div class="empty inline">' +
+    '<div class="big">还没有' + name + '账号</div>' +
+    '<div class="d">' + (gl
+      ? '国际版账号独立分池，走 workbuddy.ai 上游；登录后会自动完成注册激活与试用额度领取。若配置关闭了 global.enabled，国际版账号会并入 CN 显示。'
+      : '国内版账号走 CN 上游；添加后即可参与选号、签到与成长任务。') + '</div>' +
+    '<div class="cta"><button class="primary" data-a="add" data-realm="' + realm + '">添加' + name + '账号</button></div>' +
+    '</div></td></tr>';
+}
+
+/* emptyPoolHtml 全池为空：CTA 跟随当前筛选预选域，避免用户点「添加账号」后
+   在另一端找不到刚加的号。 */
+function emptyPoolHtml(filter) {
+  const gl = filter === 'global', cn = filter === 'cn';
+  const label = gl ? '添加国际版账号' : cn ? '添加国内版账号' : '添加账号';
+  const realmAttr = gl ? ' data-realm="global"' : cn ? ' data-realm="cn"' : '';
+  return '<tr class="empty-pool"><td colspan="9"><div class="empty">' +
+    '<div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="5.5" r="2.6"/><path d="M2.8 13.5c.6-2.6 2.7-4 5.2-4s4.6 1.4 5.2 4"/></svg></div>' +
+    '<div class="big">账号池是空的</div>' +
+    (gl || cn ? '<div class="d">当前只显示' + (gl ? '国际版' : '国内版') + '账号。' + (gl ? '若配置关闭了 global.enabled，国际版账号会并入 CN 显示。' : '') + '</div>' : '') +
+    '添加一个 WorkBuddy 账号后，这里会显示它的可用状态、积分与用量' +
+    '<div class="cta"><button class="primary" data-a="add"' + realmAttr + '>' + label + '</button></div>' +
+    '</div></td></tr>';
 }
 
 // renderModelLocks 模型锁池：哪些模型不能用、锁了几个号、还要锁多久。
@@ -903,9 +1178,14 @@ async function loadOverview(quiet) {
     // 企业版不限量账号的 credits_total = -1（上游 limitNum=-1），不是真实额度：
     // 算进「总积分」会把分母做小、剩余率算错（plan P0-A3）。
     const accts = d.accounts || [];
-    const remSum = accts.reduce((a, s) => a + (Number(s.credits) || 0), 0);
+    // credits_total=-1 的企业不限量账号，credits 是 1<<40 哨兵而不是余额：
+    // 剩余/总额都不能把它算进去（与 creditline.Snapshot 同口径）。
+    const unlimitedCount = accts.reduce((n, s) => n + (Number(s.credits_total) === -1 ? 1 : 0), 0);
+    const allUnlimited = accts.length > 0 && unlimitedCount === accts.length;
+    const remSum = accts.reduce((a, s) => a + (Number(s.credits_total) === -1 ? 0 : (Number(s.credits) || 0)), 0);
     const totSum = accts.reduce((a, s) => a + (Number(s.credits_total) > 0 ? Number(s.credits_total) : 0), 0);
-    setStat('sCredits', totSum > 0 ? creditNum(remSum) + ' / ' + creditNum(totSum) : (accts.length ? creditNum(remSum) : '—'));
+    setStat('sCredits', allUnlimited ? '不限量'
+      : (totSum > 0 ? creditNum(remSum) + ' / ' + creditNum(totSum) : (accts.length ? creditNum(remSum) : '—')));
     const healthySub = $('sHealthySub');
     if (healthySub) {
       healthySub.textContent = Number(d.total) > 0
@@ -914,7 +1194,9 @@ async function loadOverview(quiet) {
     }
     const creditsSub = $('sCreditsSub');
     if (creditsSub) {
-      if (totSum > 0) {
+      if (allUnlimited) {
+        creditsSub.textContent = '全部为不限量账号';
+      } else if (totSum > 0) {
         const pct = Math.max(0, Math.min(100, remSum / totSum * 100));
         creditsSub.textContent = '剩余 ' + pct.toFixed(1) + '% · 已用 ' + creditNum(Math.max(0, totSum - remSum));
       } else {
@@ -944,6 +1226,7 @@ async function loadOverview(quiet) {
     const sep = $('subMeta').previousElementSibling;
     if (sep && sep.classList.contains('sep')) sep.hidden = !metaText;
     renderAccounts(d.accounts || []);
+    syncAcctRealmTabs(d.accounts || []);
     renderModelLocks(d.model_locks);
     // 到期卡片跟随首页统计同步刷新（用同一份响应里的按日批次，不额外发请求）。
     // 2 分钟内的实时明细最新且更全，保留；过期后由 state 快照接管，避免点过一次
@@ -1023,8 +1306,9 @@ function openAccountMenu(btn, uid) {
   if (window.WBControls && typeof WBControls.menu === 'function') {
     const items = [];
     // v5：「任务」从行内按钮收进这里。企业版没有个人成长体系（成长任务 403），
-    // 菜单里也不能出现该项，否则点开永远是错误提示。
-    if (!s.enterprise) items.push({ label: '成长任务', onPick: () => runAccountAction('tasks', uid, btn) });
+    // 国际版同样没有 CN 成长任务（taskcenter 的 D4 门控），菜单里都不能出现该项，
+    // 否则点开永远是错误提示。
+    if (!s.enterprise && acctRealm(s) === 'cn') items.push({ label: '成长任务', onPick: () => runAccountAction('tasks', uid, btn) });
     // 刷新令牌：手动问一次上游，立刻知道「还能不能自愈」（回包带 needs_relogin）。
     items.push({ label: '刷新令牌', onPick: () => runAccountAction('refresh', uid, btn) });
     if (s.needs_relogin || s.refresh_token_dead) {
@@ -1044,7 +1328,7 @@ $('accBody').addEventListener('click', async ev => {
   const b = ev.target.closest('button[data-a]');
   if (!b) return;
   const u = b.dataset.u, a = b.dataset.a;
-  if (a === 'add') { openAdd(); return; }
+  if (a === 'add') { openAdd(b.dataset.realm || ''); return; }
   if (a === 'relogin') { openRelogin(u); return; }
   if (a === 'more') { openAccountMenu(b, u); return; }
   await runAccountAction(a, u, b);
@@ -3137,10 +3421,16 @@ $('cfgForm').onsubmit = async ev => {
 };
 
 /* ── 添加账号 ─────────────────────────────────────────────────────── */
-function openAdd() {
+function openAdd(presetRealm) {
   reloginUID = null;
   const t = $('addTitle'); if (t) t.textContent = '添加账号';
   const tabs = $('addTabs'); if (tabs) tabs.hidden = false;
+  // 从域筛选 / 域空态进来时预选对应域；顶部「添加账号」在筛选为全部时不改
+  // 用户上一次的选择（radio 的 checked 由浏览器保留）。
+  if (presetRealm === 'cn' || presetRealm === 'global') {
+    const r = document.querySelector('input[name="addRealm"][value="' + presetRealm + '"]');
+    if (r) r.checked = true;
+  }
   openVeil('addVeil');
   // 重置到登录标签
   switchAddTab('login');
@@ -3211,7 +3501,16 @@ async function pollLogin() {
           + (r.credits >= 0 ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '')
           + '，凭证已就地更新，账号已回到池中'
         : '已添加 ' + (r.nickname || r.uid) + (r.realm === 'global' ? '（国际版）' : '') + (r.credits >= 0 ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + '，账号已载入池中';
-      setTimeout(() => { closeAdd(); loadOverview(true); }, 1600);
+      setTimeout(() => {
+        // 新号落在当前筛选之外时切到它的域：刚添加完却在表里找不到最让人困惑。
+        // render:false → 等紧接着的 overview 一起画，避免先闪一帧旧数据。
+        if (!r.relogin && (r.realm === 'cn' || r.realm === 'global') &&
+            acctRealmFilterValue() && acctRealmFilterValue() !== r.realm) {
+          setAcctRealmFilter(r.realm, { render: false });
+        }
+        closeAdd();
+        loadOverview(true);
+      }, 1600);
     }
   } catch (e) {
     stopPoll();
@@ -3253,7 +3552,7 @@ $('importFile').onchange = async () => {
 };
 
 /* ── 顶部动作 ─────────────────────────────────────────────────────── */
-$('btnAdd').onclick = openAdd;
+$('btnAdd').onclick = () => openAdd(acctRealmFilterValue());
 $('btnRefresh').onclick = async () => {
   const b = $('btnRefresh');
   if (b._localBusy) return;
@@ -5592,15 +5891,18 @@ function expiryRowsHtml(list) {
     const name = typeof acctDisplayName === 'function'
       ? acctDisplayName(a, nameCounts)
       : (a.nickname || String(a.uid || '').slice(0, 8));
+    // 分域后到期提醒仍按紧急度混排；Global 行加前置域标，避免把国际版余额
+    // 当成 CN 的。realmTag 由账号池区块定义；独立切片测试里可能不存在，故兜底。
+    const tag = typeof realmTag === 'function' ? realmTag(a.realm, 'lead') : '';
     if (a.error) {
       return '<div class="exp-row"><span class="exp-dot mute"></span>' +
-        '<span class="exp-nm">' + esc(name) + '</span>' +
+        '<span class="exp-nm" title="' + esc(name) + '">' + tag + esc(name) + '</span>' +
         '<span class="exp-main err">查询失败：' + esc(shortErr(a.error)) + '</span></div>';
     }
     const bs = expBatches(a.packages).filter(b => expDaysLeft(b.date, today) >= 0);
     if (!bs.length) {
       return '<div class="exp-row"><span class="exp-dot ok"></span>' +
-        '<span class="exp-nm">' + esc(name) + '</span>' +
+        '<span class="exp-nm" title="' + esc(name) + '">' + tag + esc(name) + '</span>' +
         '<span class="exp-main">7 天内无到期积分</span></div>';
     }
     const first = bs[0];
@@ -5617,7 +5919,7 @@ function expiryRowsHtml(list) {
     const rest = bs.slice(1, 4).map(b =>
       '随后 ' + esc(b.date.slice(5)) + ' · ' + fmtTok(b.remain)).join('　') + more;
     return '<div class="exp-row"><span class="exp-dot ' + cls + '"></span>' +
-      '<span class="exp-nm" title="' + esc(name) + '">' + esc(name) + '</span>' +
+      '<span class="exp-nm" title="' + esc(name) + '">' + tag + esc(name) + '</span>' +
       '<span class="exp-main">最近到期 <b>' + esc(first.date) + '</b>（' + dayWord +
       '）· 该批 <b>' + fmtTok(first.remain) + '</b> 积分 · 到期前日均需耗 ≥<b>' +
       fmtTok(daily) + '</b> 积分/天' +
@@ -5708,9 +6010,10 @@ function renderExpirySnapshot(d) {
   });
   const rows = keyed.map(({ a, ms }) => {
     const nm = esc(a.nickname || String(a.uid || '').slice(0, 8));
+    const tag = typeof realmTag === 'function' ? realmTag(a.realm, 'lead') : '';
     if (!ms || !a.credits_earliest_remaining) {
       return '<div class="exp-row"><span class="exp-dot ok"></span>' +
-        '<span class="exp-nm" title="' + nm + '">' + nm + '</span>' +
+        '<span class="exp-nm" title="' + nm + '">' + tag + nm + '</span>' +
         '<span class="exp-main">无近期到期批次</span></div>';
     }
     // 与 expDaysLeft 同口径：按本地自然日算，而不是对精确时间戳 ceil（后者会把
@@ -5724,7 +6027,7 @@ function renderExpirySnapshot(d) {
     const cls = days <= 3 ? 'bad' : days <= 7 ? 'warn' : 'ok';
     const dayWord = days === 0 ? '今天到期' : days === 1 ? '明天到期' : days + ' 天后到期';
     return '<div class="exp-row"><span class="exp-dot ' + cls + '"></span>' +
-      '<span class="exp-nm" title="' + nm + '">' + nm + '</span>' +
+      '<span class="exp-nm" title="' + nm + '">' + tag + nm + '</span>' +
       '<span class="exp-main">最近到期 <b>' + esc(when) + '</b>（' + dayWord +
       '）· 该批 <b>' + fmtTok(remain) + '</b> 积分 · 到期前日均需耗 ≥<b>' +
       fmtTok(daily) + '</b> 积分/天' +
@@ -5821,10 +6124,10 @@ function storeRemarks(map) {
    没有」的键，避免账号被移除后备注看起来凭空消失。 */
 function remarkFormRows() {
   const rows = ((overviewData && overviewData.accounts) || [])
-    .map(s => ({ uid: remarkKey(s.uid), who: s.nickname || remarkKey(s.uid) }))
+    .map(s => ({ uid: remarkKey(s.uid), who: s.nickname || remarkKey(s.uid), realm: s.realm }))
     .filter(r => r.uid);
   for (const k of Object.keys(remarksAll())) {
-    if (!rows.some(r => r.uid === k)) rows.push({ uid: k, who: k });
+    if (!rows.some(r => r.uid === k)) rows.push({ uid: k, who: k, realm: '' });
   }
   return rows;
 }
@@ -5833,7 +6136,7 @@ function renderRemarkBody() {
   if (!box) return;
   const rows = remarkFormRows();
   box.innerHTML = rows.length
-    ? rows.map(r => '<div class="rm-row"><span class="rm-who" title="' + esc(r.who) + '">' + esc(r.who) + '</span>' +
+    ? rows.map(r => '<div class="rm-row"><span class="rm-who" title="' + esc(r.who) + '">' + realmTag(r.realm, 'lead') + esc(r.who) + '</span>' +
         '<input type="text" data-uid="' + esc(r.uid) + '" value="' + esc(remarksAll()[r.uid] || '') + '" placeholder="备注（留空即清除）" maxlength="24"></div>').join('')
     : '<div class="empty">暂无账号：先在「账号池」加载一次账号列表。</div>';
 }

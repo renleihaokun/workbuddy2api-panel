@@ -59,6 +59,22 @@ Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.s
 
 ## 版本记录
 
+### 1.34.0（2026-12-04）
+
+- 账号池 CN / Global 分域：账号表按域分组，组头汇总账号数 / 可用 / 冷却 / 禁用（含待重登）/
+  暂停 / 域级积分；顶部 KPI、到期提醒、模型锁池保持全池口径。
+- 组头与顶部积分 KPI 排除企业版不限量的 `1<<40` 哨兵余额（与 `creditline.Snapshot`
+  同口径），避免显示成万亿级「剩余积分」。
+- 工具栏新增「全部 / CN / Global」筛选（`localStorage: wb2api.acctrealm.v1`，只影响表格）；
+  Global 行不再渲染签到与成长任务；批量按钮 tooltip 与 Global 组头注记说明作用域。
+- 空态、到期提醒、备注弹窗补 Global 域标；添加账号按当前筛选预选域，新号不在当前筛选时
+  自动切到它的域。
+- 修复 `table-layout: fixed` 下 tbody 组头 `colspan=9` 压窄账号列的问题：组头改为 9 个真实
+  单元格 + 绝对定位 `.grp-main`，`layoutAcctGroupRows()` 按内容写回行高；1024 / 1440 账号列
+  约 195 / 291px。
+- 手机端筛选三等分、动作按钮 40px 换行，组头退成 `surface-2` 卡片。
+- 文档新增 `docs/ui-v6/`（设计、断点、截图、验证）；发布前经三位独立复核。
+
 ### 1.33.0（2026-12-04）
 
 - 新增峰谷识别（`internal/creditprice/levels.go`）：取最近 14 天逐小时拟合，整次分析统一按

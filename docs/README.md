@@ -27,6 +27,7 @@
 | [ui-v3/README.md](ui-v3/README.md) | v1.20.0 面板视觉归档 | 历史截图，不承诺对应当前面板 |
 | [ui-v4/README.md](ui-v4/README.md) | v1.23 前后面板响应式与交互改造记录 | 设计决策记录 |
 | [ui-v5/README.md](ui-v5/README.md) | 模型与价格主从页（峰谷 / 7×24 时段表 / 走势）设计与截图 | 设计决策记录；当前行为以代码与根 README 为准 |
+| [ui-v6/README.md](ui-v6/README.md) | 账号池 CN / Global 分域（分组组头 / 域筛选 / 域级汇总）设计与截图 | 设计决策记录；当前行为以代码与根 README 为准 |
 
 ## 文档边界
 

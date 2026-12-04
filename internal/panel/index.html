@@ -605,9 +605,10 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
    高度交给 --tbl-max-h，各页按自己的头部高度覆盖。 */
 .tbl-wrap.tall { max-height: var(--tbl-max-h, calc(100vh - 250px)); overflow: auto; }
 .tbl-wrap.tall thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-2); }
-/* 账号池的高度预算：上方还有统计卡（~2 行）+ 到期提醒 + 卡片头，合计约 300px；
-   留出的部分才是行区。窗口很矮时不低于 260px，否则一屏只剩两行可看。 */
-.tbl-wrap.acct-tall { --tbl-max-h: max(260px, calc(100vh - 300px)); }
+/* 账号池的高度预算：上方有统计卡（~2 行）+ 到期提醒 + 卡片头 + 域筛选工具栏，
+   合计约 360px；1024 下工具栏可能折成两行，再留一点余量。窗口很矮时不低于
+   260px，否则一屏只剩两行可看。 */
+.tbl-wrap.acct-tall { --tbl-max-h: max(260px, calc(100vh - 380px)); }
 .acc { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fs-table); min-width: 640px; }
 .acc th {
   text-align: left; font-weight: 500; font-size: var(--fs-label); color: var(--ink-3);
@@ -655,6 +656,8 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 .acc.md .who .nm { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .acc.md .who .nm .mid { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .realm-tag { display: inline-block; margin-left: 6px; padding: 1px 5px; border-radius: var(--r-xs); font: 500 var(--fs-kicker)/1 var(--sans); color: var(--accent); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); vertical-align: 1px; }
+/* 到期提醒 / 备注弹窗把域标放在名字前面：去掉左外边距，改成右间距。 */
+.realm-tag.lead { margin-left: 0; margin-right: 5px; }
 /* realm 单选：原生圆点在深色面板里像没做完。做成胶囊分段控件，
    原生 radio 视觉隐藏但保留 name/value 与键盘可用性（label 包裹）。 */
 .realm-row {
@@ -759,7 +762,7 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
      1024 → 204（再藏在途 + 用量）
    四档都 ≥ 200px，≥1001 全程不出现横向滚动（上列为浏览器实测值，与预算差 ~10px
    来自滚动条宽度）。 */
-.acc.pool { table-layout: fixed; }
+.acc.pool { table-layout: fixed; position: relative; }
 .acc.pool .who { width: auto; max-width: none; }
 .acc.pool th:nth-child(1) { width: 0; }        /* 健康色条：绝对定位导轨，不占列宽 */
 .acc.pool th:nth-child(2) { width: auto; }     /* 账号：吃掉全部余量 */
@@ -803,10 +806,91 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
     background: color-mix(in srgb, var(--accent) 6%, var(--surface-2));
   }
 }
+/* ── 账号池域筛选 / 分组（CN / Global）────────────────────────────────
+   一张表内分组：组头是 tbody 里的 th[scope=rowgroup] + 8 个空 td，
+   工具栏只做视图筛选；行/列结构与既有账号表完全一致。 */
+.acct-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px;
+  padding: 10px var(--pad-x); border-bottom: 1px solid var(--line-soft);
+}
+.acct-bar .vtabs { flex: none; }
+.acct-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.acct-bar button.xs { height: var(--h-ctl); }
+
+/* 组头：tint + 3px 域色导轨。
+   注意：tbody 里不能用 colspan=9——Chrome 的 table-layout:fixed 会把它算进列宽，
+   账号列会被压成 ~49px。这里用 9 个真实单元格：首列 th 宽 0，.grp-main 绝对定位
+   横跨整行；其余 8 个空 td 只负责背景与分隔线。组头高度由 JS 量内容后写回行高。 */
+.acc tr.grp { --realm-c: var(--accent); }
+.acc tr.grp-global { --realm-c: var(--chart-4); }
+/* 渐变放在 tr 上（单元格透明）：单元格各画自己的渐变会在列边界出现竖直接缝。 */
+.acc.pool tbody tr.grp {
+  background: linear-gradient(90deg,
+    color-mix(in srgb, var(--realm-c) 10%, var(--surface-2)) 0,
+    var(--surface-2) 46%);
+}
+.acc.pool tbody tr.grp > th,
+.acc.pool tbody tr.grp > td {
+  height: 38px; padding: 0; border: 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-soft);
+  background: transparent; box-shadow: none;
+  /* 账号表最后一列的 sticky/right 与首列 width:0 规则都会命中组头单元格，复位。 */
+  position: static; right: auto; z-index: auto; width: auto;
+}
+.acc.pool tbody tr.grp > th.grp-head {
+  width: 0; min-width: 0; vertical-align: middle;
+  box-shadow: inset 3px 0 0 var(--realm-c);
+}
+.acc.pool tbody tr.grp:first-child > th,
+.acc.pool tbody tr.grp:first-child > td { border-top: 0; }
+/* 上一组末行不画底线：组头的 border-top 才是分隔线，避免叠成 2px。 */
+.acc.pool tbody tr:has(+ tr.grp) > td { border-bottom: 0; }
+.acc.pool tbody tr.grp .grp-main {
+  position: absolute; left: var(--pad-x); right: var(--pad-x); top: 0;
+  min-height: 38px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-width: 0;
+}
+.grp-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 38px; height: 20px; padding: 0 7px; flex: none;
+  border-radius: var(--r-xs);
+  font: 600 var(--fs-kicker)/1 var(--mono);
+  letter-spacing: .04em; color: var(--ink);
+  background: color-mix(in srgb, var(--realm-c) 16%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--realm-c) 38%, var(--line));
+}
+.grp-name { font-size: var(--fs-emph); font-weight: 620; color: var(--ink); white-space: nowrap; }
+.grp-count { font-size: var(--fs-label); color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.grp-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.gstat { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-label); color: var(--ink-2); white-space: nowrap; }
+.gstat i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex: none; }
+.gstat.ok i { background: var(--ok); }
+.gstat.warn i { background: var(--warn); }
+.gstat.bad i { background: var(--bad); }
+.gstat.mute i { background: var(--ink-3); }
+.grp-note { font-size: var(--fs-label); color: var(--ink-3); white-space: nowrap; }
+.grp-credits {
+  margin-left: auto; font-family: var(--mono); font-variant-numeric: tabular-nums;
+  font-size: var(--fs-label); color: var(--ink-2); white-space: nowrap;
+}
+.grp-credits b { font-weight: 600; font-size: var(--fs-table); color: var(--ink); }
+.grp-credits .of { color: var(--ink-3); }
+.grp-unlim { color: var(--ink-3); font-weight: 400; font-family: var(--sans); }
+
+/* 域空态 / 全池空态：跨列 td 同样会被账号表最后一列 sticky 规则命中，复位。 */
+.acc.pool tbody tr.grp-empty td,
+.acc.pool tbody tr.empty-pool td {
+  position: static; right: auto; z-index: auto; background: transparent; box-shadow: none;
+}
+.acc tr.grp-empty td { padding: 0; }
+.acc tr.grp-empty .empty { padding: 18px var(--pad-x); }
+
 /* 触摸设备（含 1024 触摸平板）统一放大可点区域；鼠标设备保持现有密度。 */
 @media (pointer: coarse) {
   .topbar button, .topbar a.btn { min-height: 40px; }
   .box > header button { min-height: 36px; }
+  .acct-bar button.xs, .acct-bar .vtabs button { min-height: 36px; }
   .acc .acts button, .savebar button, .dlg footer button { min-height: 40px; }
   input, select { min-height: 40px; }
 }
@@ -1792,20 +1876,31 @@ button.ghost.danger:hover:not(:disabled) {
 
       <div class="box">
         <header>
-          <h3>账号池</h3>
+          <h3>账号池<span class="hint">CN / Global 分域 · 可按域筛选</span></h3>
           <span class="grow"></span>
           <span class="note" id="accNote"></span>
-          <button class="xs" id="btnRemarks">备注</button>
-          <button class="xs" id="btnCompCheck" title="串行检查全池 CN 个人号是否有待领官方补偿">检查补偿</button>
-          <button class="xs" id="btnNickSync" title="串行同步账号昵称（跳过 24h 内已同步过的账号）">同步昵称</button>
-          <button class="xs" id="btnCheckinAll">全部签到</button>
-          <button class="xs" id="btnTravelAll">旅行巡检</button>
-          <button class="xs" id="btnActivityAll">活跃上报</button>
-          <button class="xs" id="btnKeepaliveAll">全部保活</button>
         </header>
+        <!-- 账号池工具栏：先分域筛选，再放全池动作。按钮从 header 移到这里，
+             1024 下 header 不再被 7 个按钮挤成两行；域筛选只影响表格，不影响顶部 KPI。 -->
+        <div class="acct-bar">
+          <span class="vtabs" id="accRealmTabs" role="group" aria-label="按域筛选账号">
+            <button type="button" data-realm="" class="on" aria-pressed="true" aria-controls="accBody" title="显示全部账号（CN + Global）">全部<span class="cnt" id="accCntAll"></span></button>
+            <button type="button" data-realm="cn" aria-pressed="false" aria-controls="accBody" title="只看国内版账号；签到 / 旅行 / 补偿仅 CN 适用">CN<span class="cnt" id="accCntCn"></span></button>
+            <button type="button" data-realm="global" aria-pressed="false" aria-controls="accBody" title="只看国际版账号；国际版无 CN 签到 / 旅行 / 补偿">Global<span class="cnt" id="accCntGl"></span></button>
+          </span>
+          <div class="acct-actions">
+            <button class="xs" id="btnRemarks" title="编辑本机账号备注（只存 localStorage，不写回服务器）">备注</button>
+            <button class="xs" id="btnCompCheck" title="串行检查全池 CN 个人号是否有待领官方补偿（国际版 / 企业版无补偿体系）">检查补偿</button>
+            <button class="xs" id="btnNickSync" title="串行同步账号昵称（CN + Global，跳过 24h 内已同步过的账号）">同步昵称</button>
+            <button class="xs" id="btnCheckinAll" title="CN 账号签到；国际版无签到体系，自动跳过（串行防探测）">全部签到</button>
+            <button class="xs" id="btnTravelAll" title="CN 账号猫猫旅行巡检；国际版自动跳过（串行防探测）">旅行巡检</button>
+            <button class="xs" id="btnActivityAll" title="CN 与 Global 账号都会上报（串行防探测）">活跃上报</button>
+            <button class="xs" id="btnKeepaliveAll" title="全池 token 保活，含国际版（仅刷临期，串行）">全部保活</button>
+          </div>
+        </div>
         <!-- 账号池：19 行 ≈ 1140px，整页滚两屏就丢表头。挂 .tall 让它自带滚动条
              （sticky 表头只在自带滚动容器里生效，见 .tbl-wrap.tall 注释），
-             高度在 .acct-tall 里按「统计卡 + 到期提醒 + 卡片头」预留 300px。 -->
+             高度在 .acct-tall 里按「统计卡 + 到期提醒 + 卡片头 + 工具栏」预留约 360px。 -->
         <div class="tbl-wrap tall acct-tall">
         <table class="acc pool">
           <thead><tr>

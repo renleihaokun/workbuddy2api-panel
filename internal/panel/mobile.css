@@ -183,6 +183,35 @@
   #accBody tr > td:nth-child(8) { grid-column: 1 / 13; grid-row: 5; }
   #accBody tr > .acts { grid-column: 1 / 13; grid-row: 6; order: 0; }
 
+  /* ── 账号池分域工具栏 / 组头（≤1000）──────────────────────────────
+     工具栏从卡片头移出后，手机端整行铺开：筛选三等分、动作按钮换行。
+     组头退成「分组小标题」块，不再是账号卡片；组空态也退成无边框块。 */
+  .acct-bar { flex-wrap: wrap; gap: 8px; padding: 0 2px 10px; border-bottom: 0; }
+  .acct-actions { width: 100%; margin-left: 0; gap: 6px; }
+  .acct-bar button.xs { height: 40px; }
+  #accRealmTabs { width: 100%; }
+  #accRealmTabs button { flex: 1 1 0; min-width: 0; height: 40px; padding: 0 8px; }
+  /* 带 tbody 与桌面组头选择器同特异性，mobile.css 后加载才能把渐变覆盖成卡片底色。 */
+  .acc.pool tbody tr.grp { display: block; margin: 14px 0 8px; padding: 9px 11px;
+    background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 11px; }
+  .acc.pool tbody tr.grp:first-child { margin-top: 0; }
+  .acc tr.grp > td { display: none; }  /* 组头 9 个单元格：桌面用于撑行，手机只留 th */
+  /* 桌面组头规则选择器带 .pool，手机端必须同样带 .pool 才压得住（否则背景/高度
+     仍按桌面单元格规则走）。 */
+  .acc.pool tbody tr.grp > th.grp-head { display: block; width: auto; height: auto;
+    padding: 0; border: 0; position: static; background: none; box-shadow: none; }
+  .acc.pool tbody tr.grp .grp-main { position: static; left: auto; right: auto; top: auto;
+    min-height: 0; gap: 5px 9px; }
+  .acc tr.grp .grp-name { font-size: var(--fs-title); }
+  .acc tr.grp .grp-note { white-space: normal; }
+  .acc tr.grp .grp-credits { width: 100%; margin-left: 0; padding-top: 3px;
+    border-top: 1px dashed var(--line-soft); }
+  .acc tr.grp-empty { display: block; margin: 0 0 8px; padding: 0;
+    background: none; border: 0; }
+  .acc tr.grp-empty td { display: block; width: auto; padding: 0; border: 0; }
+  .acc tr.grp-empty td::before { content: none; }
+  .acc tr.grp-empty .empty { padding: 16px 10px; }
+
   /* 模型锁池（v1.12.0 新增，8 列）：模型 / 域 / 状态 / 可选·总数 / 锁定账号 / 最早解锁 / 全池解锁 / 原因 */
   #mlBody tr > td:nth-child(1) { grid-column: 1 / 9; }
   #mlBody tr > td:nth-child(2) { grid-column: 9 / 13; justify-content: flex-end; }

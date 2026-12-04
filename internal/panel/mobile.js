@@ -122,7 +122,9 @@ function labelTable(table) {
       tr.setAttribute('role', 'row');
       let col = 0;
       for (const td of tr.cells) {
-        td.setAttribute('role', 'cell');
+        // 账号池分域组头是 tbody 里的 <th scope="rowgroup">，保持 rowheader；
+        // 一律写 cell 会让读屏把它当成普通数据格，也会触发 td-has-header 审计。
+        td.setAttribute('role', td.tagName === 'TH' ? 'rowheader' : 'cell');
         const span = td.colSpan > 1 ? td.colSpan : 1;
         const full = span === 1 ? (labels[col] || '') : '';
         const label = SHORT_LABEL[full] || full;

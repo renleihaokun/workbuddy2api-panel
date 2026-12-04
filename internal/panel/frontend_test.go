@@ -2836,8 +2836,9 @@ func TestCSSKpiGridNoOrphan(t *testing.T) {
 	}
 }
 
-// TestAppJSAccountMenuOwnsTasks 「任务」入口必须在 ⋯ 菜单里，且企业版不出现。
-// v5 把行内按钮从 5 个收到 4 个，操作列才有空间让给账号名。
+// TestAppJSAccountMenuOwnsTasks 「任务」入口必须在 ⋯ 菜单里，且企业版 / 国际版不出现。
+// v5 把行内按钮从 5 个收到 4 个，操作列才有空间让给账号名；国际版没有 CN 成长
+// 任务（taskcenter 的 D4 门控），菜单里同样不能出现，否则点开永远是错误提示。
 func TestAppJSAccountMenuOwnsTasks(t *testing.T) {
 	b, err := os.ReadFile("app.js")
 	if err != nil {
@@ -2847,8 +2848,8 @@ func TestAppJSAccountMenuOwnsTasks(t *testing.T) {
 	if strings.Contains(js, `data-a="tasks"`) {
 		t.Fatal("行内仍然渲染 data-a=\"tasks\" 按钮：操作列会被重新撑宽（应并入 ⋯ 菜单）")
 	}
-	if !regexp.MustCompile(`(?s)function openAccountMenu[\s\S]*?if \(!s\.enterprise\) items\.push\(\{ label: '成长任务'`).MatchString(js) {
-		t.Fatal("openAccountMenu 缺少「成长任务」菜单项（且必须带企业版守卫）")
+	if !regexp.MustCompile(`(?s)function openAccountMenu[\s\S]*?if \(!s\.enterprise && acctRealm\(s\) === 'cn'\) items\.push\(\{ label: '成长任务'`).MatchString(js) {
+		t.Fatal("openAccountMenu 缺少「成长任务」菜单项（且必须同时带企业版 / 国际版守卫）")
 	}
 }
 
