@@ -505,7 +505,7 @@ func TestSnapshotPricingPeakHours(t *testing.T) {
 	if s.Totals.SavedYuan <= 0 || s.Totals.SavedYuan >= 18 {
 		t.Fatalf("峰谷计价未生效：saved=%v（应介于 9~18 之间）", s.Totals.SavedYuan)
 	}
-	if len(s.Pricing.PeakModels) != 3 {
-		t.Fatalf("peak_models=%v want 3 个 deepseek 系列", s.Pricing.PeakModels)
+	if len(s.Pricing.PeakModels) != 5 {
+		t.Fatalf("peak_models=%v want 5 个 deepseek 系列", s.Pricing.PeakModels)
 	}
 }

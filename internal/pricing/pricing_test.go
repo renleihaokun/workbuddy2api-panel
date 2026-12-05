@@ -264,8 +264,45 @@ func TestSeedTableSane(t *testing.T) {
 			t.Fatalf("%s 缺 source（出处必须可追溯）", name)
 		}
 	}
-	if len(m.PeakModels) != 3 {
-		t.Fatalf("峰谷模型 = %v, want 3 个 deepseek 系列", m.PeakModels)
+	if len(m.PeakModels) != 5 {
+		t.Fatalf("峰谷模型 = %v, want 5 个 deepseek 系列", m.PeakModels)
+	}
+}
+
+// 2026-12-05 复核补录的新模型：必须能查到价，且三档数字与官网一致。
+// 生产上 glm-5.4 / minimax-m4 / hy4flash-free / deepseek-v4.1-flash-sg 都已有
+// 真实用量，缺价会让这些 token 落到「未定价」、金额被漏算。
+func TestSeedHasNewModels(t *testing.T) {
+	tbl := Seed()
+	cases := []struct {
+		model                string
+		input, output, cache float64
+		peak                 bool
+	}{
+		{"glm-5.4", 8, 28, 2, false},
+		{"minimax-m4", 5, 20, 0.3, false},
+		{"hy4flash-free", 0.5, 2, 0.02, false},
+		{"deepseek-flash", 2, 8, 0.04, true},
+		{"deepseek-v4.1-flash-sg", 2, 8, 0.04, true},
+	}
+	for _, c := range cases {
+		p, ok := tbl.Lookup("cn", c.model)
+		if !ok {
+			t.Fatalf("%s 不在种子牌价表里", c.model)
+		}
+		if p.Input != c.input || p.Output != c.output || p.CacheHit == nil || *p.CacheHit != c.cache {
+			t.Fatalf("%s = %+v, want 入 %v / 出 %v / 缓存 %v", c.model, p, c.input, c.output, c.cache)
+		}
+		if (p.Peak != nil) != c.peak {
+			t.Fatalf("%s peak=%v, want %v", c.model, p.Peak != nil, c.peak)
+		}
+		if p.Source == "" {
+			t.Fatalf("%s 缺 source（出处必须可追溯）", c.model)
+		}
+	}
+	// -sg 是国际版目录专属 id，裸名键对两域都生效（面板按 global 域查）。
+	if _, ok := tbl.Lookup("global", "deepseek-v4.1-flash-sg"); !ok {
+		t.Fatal("global 域查不到 deepseek-v4.1-flash-sg")
 	}
 }
 
@@ -288,6 +325,11 @@ func TestExampleFileParses(t *testing.T) {
 	}
 	if len(rows) < 9 {
 		t.Fatalf("示例文件模型行 = %d, want >= 9", len(rows))
+	}
+	// 示例是给用户抄的完整快照：种子加一条，示例就得跟着加，否则用户复制过去会
+	// 缺行（缺价的行在面板上只会显示「未定价」，很容易被忽略）。
+	if len(rows) != len(seedPrices) {
+		t.Fatalf("示例文件模型行 = %d, 内置种子 = %d，两处必须同步", len(rows), len(seedPrices))
 	}
 	// 示例文件里 deepseek 系列必须带峰谷规则（这条是用户最可能踩的坑）
 	if p, ok := rows["deepseek-v4-pro"]; !ok || p.Peak == nil {

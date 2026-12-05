@@ -3,12 +3,18 @@
   "_comment_字段": "input=缓存未命中的输入价，output=输出价，cache_hit=缓存命中价（省略=没有单独缓存档位，按 input 算；写 0=缓存免费）。单位：人民币 / 每百万 tokens。数值必须非负；写错的行会被剔除并打 WARN，整份文件坏则保留上一版。",
   "_comment_键": "裸模型名对 cn/global 两域都生效；cn:xxx 或 global:xxx（斜杠写法也认）只覆盖该域。",
   "_comment_峰谷": "peak = 峰谷价：input/output/cache_hit 写高峰价，非高峰时段乘 factor；hours 是北京时间高峰时段（左闭右开），weekdays_only=true 让周末全天低谷，holidays 里列出的日期整天低谷（法定节假日只能手填，不填则该日按工作日算、金额偏高）。DeepSeek 系列内置已按此配置。",
-  "_comment_来源": "下面 19 条均按厂商官网人民币牌价核对（2026-11-17；DeepSeek 取高峰价）。厂商调价后请自己更新。fast-model / balanced-model / deep-model 是 WorkBuddy 自己的档位别名、没有官方对应型号，故未收录（面板显示未定价）；查不到就留空，别把估值当官方价。",
+  "_comment_来源": "下面 24 条均按厂商官网人民币牌价核对（2026-12-05；DeepSeek 取高峰价）。厂商调价后请自己更新。fast-model / balanced-model / deep-model 是 WorkBuddy 自己的档位别名、没有官方对应型号，故未收录（面板显示未定价）；查不到就留空，别把估值当官方价。",
   "version": 1,
-  "updated": "2026-11-17",
+  "updated": "2026-12-05",
   "currency": "CNY",
   "unit": "per_1m_tokens",
   "models": {
+    "glm-5.4": {
+      "input": 8,
+      "output": 28,
+      "cache_hit": 2,
+      "source": "docs.bigmodel.cn/cn/guide/start/pricing"
+    },
     "glm-5.3": {
       "input": 8,
       "output": 28,
@@ -26,6 +32,28 @@
       "output": 28,
       "cache_hit": 2,
       "source": "docs.bigmodel.cn/cn/guide/start/pricing"
+    },
+    "deepseek-flash": {
+      "input": 2,
+      "output": 8,
+      "cache_hit": 0.04,
+      "peak": {
+        "factor": 0.5,
+        "hours": [
+          [
+            9,
+            12
+          ],
+          [
+            14,
+            18
+          ]
+        ],
+        "weekdays_only": true,
+        "holidays": []
+      },
+      "source": "api-docs.deepseek.com/zh-cn/quick_start/pricing",
+      "note": "DeepSeek 官方新模型 id，等同 V4.1-Flash；旧 id deepseek-v4-flash 仍可调用、按同价计费"
     },
     "deepseek-v4.1-flash": {
       "input": 2,
@@ -47,6 +75,28 @@
         "holidays": []
       },
       "source": "api-docs.deepseek.com/zh-cn/quick_start/pricing"
+    },
+    "deepseek-v4.1-flash-sg": {
+      "input": 2,
+      "output": 8,
+      "cache_hit": 0.04,
+      "peak": {
+        "factor": 0.5,
+        "hours": [
+          [
+            9,
+            12
+          ],
+          [
+            14,
+            18
+          ]
+        ],
+        "weekdays_only": true,
+        "holidays": []
+      },
+      "source": "api-docs.deepseek.com/zh-cn/quick_start/pricing",
+      "note": "WorkBuddy 国际版目录的 -sg 别名，官方价目表无此 id；按 V4.1-Flash 高峰价折"
     },
     "deepseek-v4-flash": {
       "input": 2,
@@ -105,6 +155,12 @@
       "source": "platform.kimi.com/docs/pricing/chat",
       "note": "缓存写入 5min 20 / 1h 40 元/百万另行计费"
     },
+    "minimax-m4": {
+      "input": 5,
+      "output": 20,
+      "cache_hit": 0.3,
+      "source": "platform.minimaxi.com/docs/pricing/overview"
+    },
     "minimax-m3.1-flash": {
       "input": 1,
       "output": 4,
@@ -142,6 +198,13 @@
       "cache_hit": 0.25,
       "source": "cloud.tencent.com/document/product/1823/130055",
       "note": "WorkBuddy 的付费档别名，按 Hy3 官方牌价折"
+    },
+    "hy4flash-free": {
+      "input": 0.5,
+      "output": 2,
+      "cache_hit": 0.02,
+      "source": "cloud.tencent.com/document/product/1823/130055",
+      "note": "WorkBuddy 内的 Hy4 flash 免费档别名；官方 5 折促销 2026-11-30 已结束，按刊例价折"
     },
     "hy4std": {
       "input": 6,
