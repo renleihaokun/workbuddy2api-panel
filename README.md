@@ -1638,7 +1638,7 @@ python3 scripts/probe_max_tokens.py   --base http://127.0.0.1:7863/v1 --key sk-x
 |---|---|---|
 | 思考档位 | `internal/upstream/effort_catalog.go` | CN 取官方 WorkBuddy 客户端 product-config 快照（`%USERPROFILE%\.workbuddy\storage\*\scoped\*\wb-product-config.json`，当前基线 `captured_at=2026-11-05T14:45:53Z`）；global 取线上实测。按 realm 分表，不混用 |
 | 上下文 / 输出上限 | `internal/upstream/context_catalog.go` + `internal/upstream/model.json` | 同一快照的 `maxInputTokens`/`maxOutputTokens`（产品生效上限）；context 遵循「宁可高估不低估」，maxOutput 取官方值。两文件必须逐条一致 |
-| 官方 API 牌价（面板「已省」折算） | `internal/pricing/prices.go`（内置种子）+ `data/prices.json`（本地覆盖） | 厂商**中国区官网**定价页快照，人民币 / 百万 tokens（输入 / 输出 / 缓存命中），2026-12-05 复核（存量 19 条未调价，补 5 条新模型）：GLM-5.4 = 8 / 28 / 2、GLM-5.3 = 8 / 28 / 2、GLM-5.3-Flash = 0.8 / 2.8 / 0.23、GLM-5.2 = 8 / 28 / 2、DeepSeek-V4.1-Flash = 2 / 8 / 0.04、DeepSeek-V4-Pro = 9 / 27 / 0.30（DeepSeek 取**高峰价**，空闲时段 ×0.5；`deepseek-flash` 是官方新 id、`deepseek-v4.1-flash-sg` 是国际版 -sg 别名，都按 V4.1-Flash 同价折）、Kimi K3.1 Pro = 13 / 68 / 1.3、Kimi K3 = 20 / 100 / 2（`kimi-k3-1` 按 K3 折：那是 WorkBuddy 侧加的 -1 后缀，官方价目表无此 id）、Kimi K2.8 Preview = 6.5 / 27 / 1.7（K2.8 是 K3 之后的新预览版，价目取自腾讯 TokenHub 计费页）、MiniMax-M4 = 5 / 20 / 0.30、MiniMax-M3.1-Flash = 1 / 4 / 0.10（`space-bunny` 是其早期匿名版）、MiMo-V2.6-Pro = 3 / 6 / 0.025、Step 5 Preview = 7 / 20 / 0.70、混元 Hy3 = 1 / 4 / 0.25（`hy3` / `hy3-x`）、混元 Hy4 = 6 / 18 / 0.3（`hy4std` / `hy4free` / `hy4-preview-x`）、混元 Hy4 flash = 0.5 / 2 / 0.02（`hy4flash-free`，官方 5 折促销 2026-11-30 已结束，按刊例价）。**只做展示**，不参与 `ModelRate` / credit-floor / 选号。只有 `fast-model` / `balanced-model` / `deep-model` 三个 WorkBuddy 自有档位别名没有官方对应型号，保持「未定价」（按任何官方型号近似都算编，要填就自己在 `data/prices.json` 覆盖） |
+| 官方 API 牌价（面板「已省」折算） | `internal/pricing/prices.go`（内置种子）+ `data/prices.json`（本地覆盖） | 厂商**中国区官网**定价页快照，人民币 / 百万 tokens（输入 / 输出 / 缓存命中），2026-12-05 复核（存量 19 条未调价，补 5 条新模型）：GLM-5.4 = 8 / 28 / 2、GLM-5.3 = 8 / 28 / 2、GLM-5.3-Flash = 0.8 / 2.8 / 0.23、GLM-5.2 = 8 / 28 / 2、DeepSeek-V4.1-Flash = 2 / 8 / 0.04、DeepSeek-V4-Pro = 9 / 27 / 0.30（DeepSeek 取**高峰价**，空闲时段 ×0.5；`deepseek-flash` 是官方新 id、`deepseek-v4.1-flash-sg` 是国际版 -sg 别名，都按 V4.1-Flash 同价折）、Kimi K3.1 Pro = 13 / 68 / 1.3、Kimi K3 = 20 / 100 / 2（`kimi-k3-1` 按 K3 折：那是 WorkBuddy 侧加的 -1 后缀，官方价目表无此 id）、Kimi K2.8 Preview = 6.5 / 27 / 1.7（K2.8 是 K3 之后的新预览版，价目取自腾讯 TokenHub 计费页）、MiniMax-M4 = 5 / 20 / 0.30、MiniMax-M3.1-Flash = 1 / 4 / 0.10（`space-bunny` 是其早期匿名版）、MiMo-V2.6-Pro = 3 / 6 / 0.025、Step 5 Preview = 7 / 20 / 0.70（缓存价 2026-10-14 起调整；TokenHub 仍列 0.35）、混元 Hy3 = 1 / 4 / 0.25（`hy3` / `hy3-x`）、混元 Hy4 = 6 / 18 / 0.3（`hy4std` / `hy4free` / `hy4-preview-x`；官网 2026-12-31 前按目录价 5 折，本表按刊例价）、混元 Hy4 flash = 0.5 / 2 / 0.02（`hy4flash-free`，官方 5 折促销 2026-11-30 已结束，按刊例价）。**只做展示**，不参与 `ModelRate` / credit-floor / 选号。只有 `fast-model` / `balanced-model` / `deep-model` 三个 WorkBuddy 自有档位别名没有官方对应型号，保持「未定价」（按任何官方型号近似都算编，要填就自己在 `data/prices.json` 覆盖） |
 | 定价（牌价/促销） | `internal/upstream/rate_catalog.go`（仅展示兜底） | `credits` 与 `modelPromotions` 由 `/v3/config` **实时**解析（1h 缓存），面板展示「生效价 + 划线牌价」；促销按当前时间窗计算。**远端永远优先**；只有上游缺 `credits` 时才用 2026-11-05 官方快照牌价补位并标 `credits_reference`。静态牌价不参与 `ModelRate` / credit-floor / 选号 |
 
 更新流程（改完三处后）：
@@ -1670,7 +1670,7 @@ WB2A_AUDIT_URL=http://127.0.0.1:7863 WB2A_AUDIT_KEY=sk-xxx \
     "deepseek-v4-pro": {
       "input": 9, "output": 27, "cache_hit": 0.3,
       "peak": { "factor": 0.5, "hours": [[9, 12], [14, 18]], "weekdays_only": true,
-                "holidays": ["2026-11-17"] }
+                "holidays": ["2027-01-01"] }
     },
     "global:glm-5.3": { "input": 10, "output": 32, "cache_hit": 2.6, "note": "国际版按美元价折人民币" }
   }

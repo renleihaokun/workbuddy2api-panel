@@ -12,7 +12,7 @@
 // 周一至周五（不含法定节假日）9:00–12:00、14:00–18:00 为高峰。Price.Peak 描述这条
 // 规则；Input/Output/CacheHit 一律写**高峰价**，非高峰时段整体乘 Factor。小时桶按
 // 该小时是否高峰精确计价；90 天前折叠出的日桶按当天高峰小时数加权折算（周末全天
-// 空闲；法定节假日无法离线识别，按工作日处理 → 偏高，界面上写明）。
+// 空闲；法定节假日无法离线识别，按工作日处理 → 偏高，README 与 prices.example.json 里写明）。
 package pricing
 
 import (
@@ -108,11 +108,11 @@ var seedPrices = map[string]Price{
 	"deepseek-flash": {
 		Input: 2, Output: 8, CacheHit: ptr(0.04), Peak: deepSeekPeak(),
 		Source: "api-docs.deepseek.com/zh-cn/quick_start/pricing（高峰价，2026-12-05 复核）",
-		Note:   "DeepSeek 官方新模型 id，等同 V4.1-Flash；旧 id deepseek-v4-flash 仍可调用、按同价计费",
+		Note:   "DeepSeek 官方新 id，等同 V4.1-Flash；WorkBuddy 目录目前仍上报 deepseek-v4.1-flash，此条为官方改名预留",
 	},
 	"deepseek-v4.1-flash": {
 		Input: 2, Output: 8, CacheHit: ptr(0.04), Peak: deepSeekPeak(),
-		Source: "api-docs.deepseek.com/zh-cn/quick_start/pricing（高峰价，2026-12-05）",
+		Source: "api-docs.deepseek.com/zh-cn/quick_start/pricing（高峰价，2026-12-05；WorkBuddy 上报名，官方 id 现为 deepseek-flash）",
 	},
 	// 国际版目录专属 id（cn 目录没有它），底层同为 DeepSeek-V4.1-Flash，
 	// 按官方人民币高峰价折；若认为国际线路该按别的价，在 data/prices.json 里
@@ -120,12 +120,12 @@ var seedPrices = map[string]Price{
 	"deepseek-v4.1-flash-sg": {
 		Input: 2, Output: 8, CacheHit: ptr(0.04), Peak: deepSeekPeak(),
 		Source: "api-docs.deepseek.com/zh-cn/quick_start/pricing（按 V4.1-Flash 高峰价折，2026-12-05）",
-		Note:   "WorkBuddy 国际版目录的 -sg 别名，官方价目表无此 id",
+		Note:   "WorkBuddy 国际版目录的 -sg 别名，官方价目表无此 id；底层型号按命名推断为 V4.1-Flash",
 	},
 	"deepseek-v4-flash": {
 		Input: 2, Output: 8, CacheHit: ptr(0.04), Peak: deepSeekPeak(),
 		Source: "api-docs.deepseek.com/zh-cn/quick_start/pricing（高峰价，2026-12-05）",
-		Note:   "官方已下线，请求由 DeepSeek-V4.1-Flash 承接并按 Flash 价计费",
+		Note:   "官方价目表已下架该 id；WorkBuddy 仍接受调用，请求由 V4.1-Flash 承接并按 Flash 价计费",
 	},
 	"deepseek-v4-pro": {
 		Input: 9, Output: 27, CacheHit: ptr(0.3), Peak: deepSeekPeak(),
@@ -147,7 +147,7 @@ var seedPrices = map[string]Price{
 	"step-5-preview": {
 		Input: 7, Output: 20, CacheHit: ptr(0.7),
 		Source: "platform.stepfun.com/docs/zh/guides/pricing/details（2026-12-05）",
-		Note:   "缓存命中价 2026-10-14 起由 0.35 调到 0.70（腾讯 TokenHub 价目表仍显示 0.35，可能未同步）",
+		Note:   "缓存命中价 2026-10-14 起由 0.35 调到 0.70；StepFun 公告称此前调用过的老用户仍适用 0.35，WorkBuddy 适用哪档未确认（TokenHub 仍列 0.35）",
 	},
 	// Kimi（Moonshot）：K3 系列的缓存写入按 TTL 另计（5min 档与输入同价、1h 档双倍），
 	// 本统计只算「命中 / 未命中 / 输出」三段，不单列缓存写入 —— 近似但不会虚高。
@@ -170,7 +170,8 @@ var seedPrices = map[string]Price{
 		Note:   "WorkBuddy 侧加的 -1 后缀，官方价目表无此 id；按 Kimi K3 牌价折算，如实际档位不同可覆盖",
 	},
 	// K2.8 是 K3 之后发的新一代预览模型，月之暗面自家定价页还没列，但腾讯 TokenHub
-	// （WorkBuddy 走的渠道）已按量计费，价目与 K3 系列同口径。
+	// （WorkBuddy 走的渠道）已按量计费；三段计费结构与 K3 系列同口径，但价格档位不同
+	// （6.5 / 27 / 1.7，不是 K3 的 20 / 100 / 2）。
 	"kimi-k2.8-preview": {
 		Input: 6.5, Output: 27, CacheHit: ptr(1.7),
 		Source: "cloud.tencent.com/document/product/1823/130055（TokenHub 计费页，2026-12-05）",
@@ -180,8 +181,11 @@ var seedPrices = map[string]Price{
 		Input: 3, Output: 6, CacheHit: ptr(0.025),
 		Source: "mimo.mi.com/models/zh-CN/mimo-v2.6-pro（2026-12-05，人民币价）",
 	},
-	// 腾讯混元（TokenHub 按量计费）。WorkBuddy 的 hy4free/hy4std/hy4flash-free/hy3-x
-	// 是自家档位名，官方模型分别是 Hy4 / Hy4 flash / Hy3，按对应官方牌价折。
+	// 腾讯混元（TokenHub 按量计费）。WorkBuddy 的档位名按下面三组映射到官方型号：
+	//   hy4free / hy4std / hy4-preview-x → Hy4（hy4-preview-x 按 Hy4 preview）
+	//   hy4flash-free → Hy4 flash
+	//   hy3 / hy3-x → Hy3
+	// 均按对应官方牌价折。
 	"hy3": {
 		Input: 1, Output: 4, CacheHit: ptr(0.25),
 		Source: "cloud.tencent.com/document/product/1823/130055（Hy3 按量计费，2026-12-05）",
@@ -196,20 +200,22 @@ var seedPrices = map[string]Price{
 	"hy4flash-free": {
 		Input: 0.5, Output: 2, CacheHit: ptr(0.02),
 		Source: "cloud.tencent.com/document/product/1823/130055（Hy4 flash 按量计费，2026-12-05）",
-		Note:   "WorkBuddy 内的 Hy4 flash 免费档别名，官方按 Hy4 flash 刊例价折",
+		Note:   "WorkBuddy 内的 Hy4 flash 免费档别名（按命名推断），官方按 Hy4 flash 刊例价折",
 	},
 	"hy4std": {
 		Input: 6, Output: 18, CacheHit: ptr(0.3),
 		Source: "cloud.tencent.com/document/product/1823/130055（Hy4 按量计费，2026-12-05）",
+		Note:   "官网 2026-12-31 23:59 前按目录价 5 折（3 / 9 / 0.15）；本表按刊例价折，促销期内金额偏高约 2 倍",
 	},
 	"hy4free": {
 		Input: 6, Output: 18, CacheHit: ptr(0.3),
 		Source: "cloud.tencent.com/document/product/1823/130055（Hy4 按量计费，2026-12-05）",
-		Note:   "WorkBuddy 内为免费档，官方按 Hy4 牌价折",
+		Note:   "WorkBuddy 内为免费档；官网 2026-12-31 前按目录价 5 折，本表按 Hy4 刊例价折",
 	},
 	"hy4-preview-x": {
 		Input: 6, Output: 18, CacheHit: ptr(0.3),
 		Source: "cloud.tencent.com/document/product/1823/130055（Hy4 preview 按量计费，2026-12-05）",
+		Note:   "官网 2026-12-31 前按目录价 5 折，本表按 Hy4 preview 刊例价折",
 	},
 }
 

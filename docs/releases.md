@@ -59,6 +59,20 @@ Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.s
 
 ## 版本记录
 
+### 1.36.0（2026-12-05）
+
+- 官方 API 牌价（面板「已省」折算）补 5 条并全表复核：新增 GLM-5.4（8 / 28 / 2）、
+  MiniMax-M4（5 / 20 / 0.30）、混元 Hy4 flash（0.5 / 2 / 0.02，`hy4flash-free`）、
+  DeepSeek `deepseek-flash` 与 `deepseek-v4.1-flash-sg`（均按 V4.1-Flash 高峰价
+  2 / 8 / 0.04 折）；存量 19 条经 2026-12-05 复核未调价。
+- 生产 `data/usage.json` 里已在用的 `glm-5.4` / `minimax-m4` / `deepseek-v4.1-flash-sg` /
+  `hy4flash-free` 不再落「未定价」，覆盖率缺口随之缩小；Hy4 当前 5 折促销只在 note
+  里注明，金额仍按刊例价折（促销期内偏高约 2 倍）。
+- 测试：锁死 24 条种子与示例逐条一致（键 / 三档 / 峰谷），示例峰谷不再只校验单条；
+  `TestSnapshotPricingPeakHours` 改为显式北京时间工作日 10 点 / 13 点，断言 13.5 元。
+- 发版前经两位独立子代理复核（牌价数据准确性 / 代码与发版就绪度），修复别名 note、
+  示例注释与峰谷测试口径问题。
+
 ### 1.35.0（2026-12-04）
 
 - **登录身份与运行时身份同源对齐**（`internal/loginsite`）：抽离官方站点域表、默认客户端版本（CN `5.11.3` / GL `5.11.7`，内置 CLI 统一 `2.176.0`）、分端点出站头族（`HeadersForState` / `HeadersForToken` / `HeadersForAccount`）与业务码表，供面板（`internal/panel/login.go`）与 CLI（`cmd/login`）共同消费。

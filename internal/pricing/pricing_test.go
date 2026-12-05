@@ -128,7 +128,7 @@ func TestPeakFactorDailyWeighted(t *testing.T) {
 	approx(t, got, 4.5, "周末日桶半价")
 }
 
-// 法定节假日：配置了日期就按空闲价，不配则按工作日算（偏高，界面已说明）。
+// 法定节假日：配置了日期就按空闲价，不配则按工作日算（偏高，README 与示例里写明）。
 func TestPeakHolidayOverride(t *testing.T) {
 	tbl := NewTable(map[string]Price{
 		"peak-with-holiday": {
@@ -253,8 +253,10 @@ func TestSeedTableSane(t *testing.T) {
 	if !m.Enabled || m.Currency != CurrencyCNY || m.Unit != UnitPer1M {
 		t.Fatalf("种子 meta = %+v", m)
 	}
-	if m.Models != len(seedPrices) {
-		t.Fatalf("models = %d, want %d", m.Models, len(seedPrices))
+	// 显式写 24：种子少一条或多一条都要在这里显式改一次，避免「悄悄少一个模型」
+	// 只体现在面板覆盖率上。
+	if m.Models != 24 {
+		t.Fatalf("models = %d, want 24（新增模型要同步种子、示例、README 与本断言）", m.Models)
 	}
 	for name, p := range seedPrices {
 		if err := validatePrice(p); err != nil {
@@ -264,8 +266,20 @@ func TestSeedTableSane(t *testing.T) {
 			t.Fatalf("%s 缺 source（出处必须可追溯）", name)
 		}
 	}
-	if len(m.PeakModels) != 5 {
-		t.Fatalf("峰谷模型 = %v, want 5 个 deepseek 系列", m.PeakModels)
+	wantPeaks := []string{
+		"deepseek-flash",
+		"deepseek-v4-flash",
+		"deepseek-v4-pro",
+		"deepseek-v4.1-flash",
+		"deepseek-v4.1-flash-sg",
+	}
+	if len(m.PeakModels) != len(wantPeaks) {
+		t.Fatalf("峰谷模型 = %v, want %v", m.PeakModels, wantPeaks)
+	}
+	for i := range wantPeaks {
+		if m.PeakModels[i] != wantPeaks[i] {
+			t.Fatalf("峰谷模型 = %v, want %v", m.PeakModels, wantPeaks)
+		}
 	}
 }
 
@@ -326,14 +340,40 @@ func TestExampleFileParses(t *testing.T) {
 	if len(rows) < 9 {
 		t.Fatalf("示例文件模型行 = %d, want >= 9", len(rows))
 	}
-	// 示例是给用户抄的完整快照：种子加一条，示例就得跟着加，否则用户复制过去会
-	// 缺行（缺价的行在面板上只会显示「未定价」，很容易被忽略）。
+	// 示例是给用户抄的完整快照，复制到 data/prices.json 后会**覆盖**种子，所以
+	// 只比条数不够：键集合、三档价、缓存档位、峰谷规则都必须逐条与种子一致，
+	// 否则示例里写错一个数，用户抄过去就是实打实的金额错。
 	if len(rows) != len(seedPrices) {
 		t.Fatalf("示例文件模型行 = %d, 内置种子 = %d，两处必须同步", len(rows), len(seedPrices))
 	}
-	// 示例文件里 deepseek 系列必须带峰谷规则（这条是用户最可能踩的坑）
-	if p, ok := rows["deepseek-v4-pro"]; !ok || p.Peak == nil {
-		t.Fatal("示例文件缺 deepseek-v4-pro 的峰谷配置")
+	for name, want := range seedPrices {
+		got, ok := rows[name]
+		if !ok {
+			t.Fatalf("示例文件缺 %s", name)
+		}
+		if got.Input != want.Input || got.Output != want.Output {
+			t.Fatalf("%s 示例 = %v / %v, 种子 = %v / %v", name, got.Input, got.Output, want.Input, want.Output)
+		}
+		if (got.CacheHit == nil) != (want.CacheHit == nil) ||
+			(got.CacheHit != nil && *got.CacheHit != *want.CacheHit) {
+			t.Fatalf("%s 缓存价与种子不一致: 示例=%v 种子=%v", name, got.CacheHit, want.CacheHit)
+		}
+		if (got.Peak == nil) != (want.Peak == nil) {
+			t.Fatalf("%s 峰谷配置与种子不一致: 示例=%v 种子=%v", name, got.Peak, want.Peak)
+		}
+		if want.Peak == nil {
+			continue
+		}
+		if got.Peak.Factor != want.Peak.Factor ||
+			got.Peak.WeekdaysOnly != want.Peak.WeekdaysOnly ||
+			len(got.Peak.Hours) != len(want.Peak.Hours) {
+			t.Fatalf("%s 峰谷规则与种子不一致: 示例=%+v 种子=%+v", name, got.Peak, want.Peak)
+		}
+		for i := range want.Peak.Hours {
+			if got.Peak.Hours[i] != want.Peak.Hours[i] {
+				t.Fatalf("%s 峰谷时段与种子不一致: 示例=%v 种子=%v", name, got.Peak.Hours, want.Peak.Hours)
+			}
+		}
 	}
 }
 

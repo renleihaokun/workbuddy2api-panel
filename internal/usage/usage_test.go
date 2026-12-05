@@ -488,24 +488,38 @@ func TestSnapshotPricingDisabled(t *testing.T) {
 	}
 }
 
-// 峰谷价在聚合层同样生效：同一模型上午（高峰）与午休（空闲）单价不同。
+// 峰谷价在聚合层同样生效：同一模型工作日 10 点（高峰）与 13 点（午休）单价不同。
+// 两个桶都显式按北京时间造，并取「最近一个工作日」，避免原来的
+// time.Now().Truncate(24h)（UTC 零点）在非 +08 机器上漂成两个谷时还擦边通过。
 func TestSnapshotPricingPeakHours(t *testing.T) {
 	tbl := pricing.Seed()
 	r := New("")
-	day := time.Now().Truncate(24 * time.Hour)
-	peak := day.Add(10 * time.Hour) // 北京时间 10 点由 pricing.FactorAt 换算
-	off := day.Add(13 * time.Hour)  // 13 点（午休）
+	zone := time.FixedZone("CST", 8*3600)
+	day := time.Now().In(zone).AddDate(0, 0, -1)
+	for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+		day = day.AddDate(0, 0, -1)
+	}
+	peak := time.Date(day.Year(), day.Month(), day.Day(), 10, 0, 0, 0, zone)
+	off := time.Date(day.Year(), day.Month(), day.Day(), 13, 0, 0, 0, zone)
 	r.Add(peak, "cn", "u1", "deepseek-v4-pro", Delta{PromptTokens: 1_000_000, HasPromptTokens: true}, true)
 	r.Add(off, "cn", "u1", "deepseek-v4-pro", Delta{PromptTokens: 1_000_000, HasPromptTokens: true}, true)
 
-	s := r.SnapshotWindowPricing(Window{Hours: 48}, nil, nil, tbl)
-	// 两个桶按各自时刻的系数计价：峰 9 元 + 谷 4.5 元（若两个都在同一时区口径下）
-	// 这里不硬编码整点（now 依赖运行时刻），只校验"峰谷规则被用上了"：
-	// 上限 = 两桶都按高峰 18 元；若都用高峰说明峰谷没生效。
-	if s.Totals.SavedYuan <= 0 || s.Totals.SavedYuan >= 18 {
-		t.Fatalf("峰谷计价未生效：saved=%v（应介于 9~18 之间）", s.Totals.SavedYuan)
+	// 窗口放 7 天：最近工作日最多回退到 3 天前（周一的上一工作日是周五）。
+	s := r.SnapshotWindowPricing(Window{Hours: 24 * 7}, nil, nil, tbl)
+	// deepseek-v4-pro 高峰 9 元/百万、空闲 4.5 元/百万：9 + 4.5 = 13.5。
+	// 峰谷没生效时会是 18（都按高峰）或 9（都按空闲）。
+	if math.Abs(s.Totals.SavedYuan-13.5) > 1e-9 {
+		t.Fatalf("峰谷计价未生效：saved=%v，want 13.5（峰 9 + 谷 4.5）", s.Totals.SavedYuan)
 	}
-	if len(s.Pricing.PeakModels) != 5 {
-		t.Fatalf("peak_models=%v want 5 个 deepseek 系列", s.Pricing.PeakModels)
+	// 峰谷模型清单以 pricing 种子为准，这里不重复硬编码个数/名单。
+	wantPeaks := pricing.Seed().Meta().PeakModels
+	gotPeaks := s.Pricing.PeakModels
+	if len(gotPeaks) != len(wantPeaks) {
+		t.Fatalf("peak_models=%v want %v", gotPeaks, wantPeaks)
+	}
+	for i := range wantPeaks {
+		if gotPeaks[i] != wantPeaks[i] {
+			t.Fatalf("peak_models=%v want %v", gotPeaks, wantPeaks)
+		}
 	}
 }
