@@ -499,8 +499,11 @@ func TestSnapshotPricingPeakHours(t *testing.T) {
 	for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
 		day = day.AddDate(0, 0, -1)
 	}
-	peak := time.Date(day.Year(), day.Month(), day.Day(), 10, 0, 0, 0, zone)
-	off := time.Date(day.Year(), day.Month(), day.Day(), 13, 0, 0, 0, zone)
+	// 桶分片键按 time.Local 的墙上时间格式化（Recorder.Add 的既定口径），
+	// CI 跑在 UTC，所以先按北京时间造时刻、再转成 time.Local 再入账，
+	// 否则 10:00 会被当成 UTC 10:00 解析回北京 18:00（两个桶都成谷时）。
+	peak := time.Date(day.Year(), day.Month(), day.Day(), 10, 0, 0, 0, zone).In(time.Local)
+	off := time.Date(day.Year(), day.Month(), day.Day(), 13, 0, 0, 0, zone).In(time.Local)
 	r.Add(peak, "cn", "u1", "deepseek-v4-pro", Delta{PromptTokens: 1_000_000, HasPromptTokens: true}, true)
 	r.Add(off, "cn", "u1", "deepseek-v4-pro", Delta{PromptTokens: 1_000_000, HasPromptTokens: true}, true)
 
