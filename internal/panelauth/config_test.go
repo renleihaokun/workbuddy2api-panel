@@ -99,6 +99,7 @@ func TestResolveMode(t *testing.T) {
 		{"password", "k", ModePassword},
 		{"legacy_api_key", "k", ModeLegacyAPIKey},
 		{"none", "k", ModeNone},
+		{"bogus", "k", ""},
 	}
 	for _, c := range cases {
 		if got := ResolveMode(c.configured, c.apiKey); got != c.want {

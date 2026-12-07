@@ -1,8 +1,8 @@
-// Package httpauth 网关与面板共用的 Bearer 鉴权原语。
+// Package httpauth 网关与面板共用的常量时间密钥比较原语。
 //
-// 单独成包的原因：server（/v1/*、/status）与 panel（/panel/api/*）两处鉴权
-// 必须完全同口径——此前各自复制了一份"字符串直接比较"的实现，既容易漂移，
-// 又都带计时侧信道。统一到这里后，口径只有一份，且天然常量时间比较。
+// 单独成包的原因：server（/v1/*、/status）与 panel（legacy_api_key 登录、
+// 当前凭据复核）都需要"字符串比较不泄露计时信息"。统一到这里后，口径只有
+// 一份，且天然常量时间比较；password 模式的控制台主路径走会话，不再用它。
 package httpauth
 
 import (

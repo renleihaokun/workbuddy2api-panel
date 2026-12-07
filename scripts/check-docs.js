@@ -65,6 +65,8 @@ if (config) {
   check(read('README.md').includes('控制台登录'), 'README 说明独立控制台登录');
   check(!read('README.md').includes('与页面同一 Bearer 鉴权'), 'README 不再声称面板与页面同一 Bearer 鉴权');
   check(exists('docs/security-2026-12-crypto.md'), '存在 2026-12 密码学事件安全文档');
+  check(read('AGENTS.md').includes('独立复核'), 'AGENTS.md 写明独立复核门禁');
+  check(read('docs/releases.md').includes('重要迁移版本'), 'docs/releases.md 标注重要迁移版本');
 }
 
 for (const rel of [

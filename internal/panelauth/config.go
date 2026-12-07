@@ -69,11 +69,11 @@ func ParseMode(s string) (Mode, error) {
 }
 
 // ResolveMode 把“空模式”按旧配置推导：有 api_key 就沿用旧行为，否则不鉴权。
-// 显式配置原样返回；非法值由调用方先 ParseMode 校验。
+// 显式值原样返回；非法值返回空串（调用方必须按配置错误处理，不能 fail-open 成 none）。
 func ResolveMode(configured string, apiKey string) Mode {
 	m, err := ParseMode(configured)
 	if err != nil {
-		return ModeNone
+		return ""
 	}
 	if m != "" {
 		return m

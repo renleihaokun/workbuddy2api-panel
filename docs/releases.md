@@ -12,6 +12,28 @@
 | 容器镜像 | `ghcr.io/renleihaokun/workbuddy2api-panel`，tag 由 workflow 生成 |
 | 文档中的“当前版本” | 不再手工维护；查 Releases 或 `appVersion` |
 
+## 变更复核门禁（强制）
+
+改完代码不得直接推送 / 发版 / 部署。流程固定为：
+
+1. 本地检查（`gofmt` / `go vet` / `go test` / 前端语法 / `check-docs`）；
+2. 交给**本次改动的非作者**（subagent / teammate）只读复核 diff，按 P0/P1/P2 出结论；
+3. P0/P1 修完并复测；
+4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
+5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
+
+## 重要迁移版本：1.38.0-panel（控制台凭据解耦）
+
+- **版本**：`appVersion = 1.38.0-panel`，tag `v1.38.0`。
+- **性质**：**重要迁移版本**。控制台从“复用网关 api_key”切到“独立密码 + HttpOnly 会话 Cookie”；`password` 模式下 `api_key` 不再能进控制台，`GET /panel/api/config` 不再回显 `api_key` / `password_hash`。
+- **兼容**：旧配置没有 `panel.auth` 且 `api_key` 非空时按 `legacy_api_key` 启动，升级后仍可用原 `api_key` 登录一次；`api_key` 为空时实际是 `none`（控制台开放，只适合隔离环境）。在面板「控制台安全」设置独立密码后自动切到 `password`。
+- **升级步骤**：备份 `config.json` / `auths/` / `data/` → 部署 → 用原 `api_key` 登录 → 设置控制台密码 → 用新密码重新登录 → 验证 `api_key` 访问 `/panel/api/*` 为 401、`/v1/*` 仍 200。
+- **回滚**：恢复上一版二进制 + 配置备份；或把 `panel.auth.mode` 改回 `legacy_api_key` 并重启（前提 `api_key` 非空；为空则同时设置 `api_key`，或改用 `none`）。旧二进制会忽略 `panel.auth`。
+- **验证**：`GET /panel/api/auth/state` 应从 `mode=legacy_api_key, password_set=false` 变为 `mode=password, password_set=true`。
+- **环境变量**：`panel.auth.*` 只从 `config.json` 读，不支持 env（避免面板保存与 env 覆盖互相打架）；`WB2A_API_KEY` 仍是运行期最高优先级，面板保存后会重新套用，不会把网关意外变成无鉴权。**1.37.x 曾支持 `WB2A_PANEL_AUTH_MODE` / `WB2A_PANEL_PASSWORD_HASH`，1.38.0 已移除，请改到 `config.json`。**
+- **Docker 反代**：跨容器 nginx 的 `RemoteAddr` 不是回环，`X-Real-IP` / `X-Forwarded-Proto` 不会被信任；需 host 网络或显式 `panel.auth.cookie_secure=true`，并让反代传真实 `X-Real-IP`。
+- **Release 说明**：CI 自动生成的 Release body 不会自动带“重要迁移版本”字样；发布后必须用 `gh release edit` 补上本节的升级/回滚/验证摘要。
+
 ## 正常发版流程
 
 1. 修改 `cmd/server/main.go` 的 `appVersion`；
@@ -42,9 +64,9 @@ node scripts/check-docs.js
 bash -n deploy-wb2api.sh
 ```
 
-## 2026-12 控制台鉴权迁移注意（1.37+）
+## 2026-12 控制台鉴权迁移注意（1.37.0 起代码已含，1.38.0 起补齐门禁与标注）
 
-- 旧配置没有 `panel.auth` 时仍按 `legacy_api_key` 运行：发布后可以继续用原 `api_key` 登录控制台。
+- 旧配置没有 `panel.auth` 且 `api_key` 非空时仍按 `legacy_api_key` 运行：发布后可以继续用原 `api_key` 登录控制台；`api_key` 为空时实际是 `none`（控制台开放）。
 - 在面板「控制台安全」设置独立密码后，配置写成 `panel.auth.mode=password`；此后 `api_key` 只用于 `/v1/*` 与 `/status`，不能再进控制台。
 - `GET /panel/api/config` 不再返回 `api_key` / `panel.auth.password_hash`；依赖该字段的脚本需要改为读配置文件或使用专门的密钥轮换入口。
 - 回滚：旧二进制会忽略 `panel.auth` 块，继续用 `api_key`；新二进制可把 `mode` 改回 `legacy_api_key`。两种情况都先备份 `config.json`。

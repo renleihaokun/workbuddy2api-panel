@@ -632,7 +632,9 @@ curl -s http://localhost:7863/v1/search/messages \
 
 加载顺序：JSON 文件 → `WB2A_*` 环境变量（变量非空才覆盖）：
 
-`WB2A_LISTEN` · `WB2A_API_KEY` · `WB2A_PANEL_AUTH_MODE` · `WB2A_PANEL_PASSWORD_HASH` · `WB2A_AUTH_DIR` · `WB2A_STATE_FILE` · `WB2A_DNS`(逗号分隔多个) · `WB2A_SOFT_RATE`(duration) · `WB2A_SOFT_RATE_MAX`(duration) · `WB2A_TIMEOUT_SECONDS` · `WB2A_HEADER_TIMEOUT_SECONDS` · `WB2A_IDLE_TIMEOUT_SECONDS` · `WB2A_USER_AGENT` · `WB2A_CLIENT_VERSION` · `WB2A_CLI_VERSION` · `WB2A_CLIENT_NAME` · `WB2A_DEVICE_TOKEN` · `WB2A_DEVICE_TOKEN_FILE` · `WB2A_PASSTHROUGH_IP`(bool) · `WB2A_SANITIZE_FINGERPRINTS`(bool) · `WB2A_PROMPT_MODE` · `WB2A_PROMPT_FILE` · `WB2A_PREFER_EXPIRING`(bool) · `WB2A_EXPIRING_SOON`(duration)
+`WB2A_LISTEN` · `WB2A_API_KEY` · `WB2A_AUTH_DIR` · `WB2A_STATE_FILE` · `WB2A_DNS`(逗号分隔多个) · `WB2A_SOFT_RATE`(duration) · `WB2A_SOFT_RATE_MAX`(duration) · `WB2A_TIMEOUT_SECONDS` · `WB2A_HEADER_TIMEOUT_SECONDS` · `WB2A_IDLE_TIMEOUT_SECONDS` · `WB2A_USER_AGENT` · `WB2A_CLIENT_VERSION` · `WB2A_CLI_VERSION` · `WB2A_CLIENT_NAME` · `WB2A_DEVICE_TOKEN` · `WB2A_DEVICE_TOKEN_FILE` · `WB2A_PASSTHROUGH_IP`(bool) · `WB2A_SANITIZE_FINGERPRINTS`(bool) · `WB2A_PROMPT_MODE` · `WB2A_PROMPT_FILE` · `WB2A_PREFER_EXPIRING`(bool) · `WB2A_EXPIRING_SOON`(duration)
+
+> `panel.auth.*` **只从 `config.json` 读**，不支持环境变量；否则面板热保存会和 env 覆盖互相打架。`WB2A_API_KEY` 是运行期最高优先级，面板保存后会重新套用，避免把网关意外变成无鉴权。
 
 ### 按地区配置账号池调度
 
@@ -1321,7 +1323,7 @@ python3 scripts/tps-report.py --dir data/request-logs \
 ### 面板接口（`/panel/api/*`）
 
 控制台 API 与页面使用同一套会话鉴权：
-- `password` 模式：先 `POST auth/login` 拿 HttpOnly Cookie，再带 Cookie + `X-WB2A-CSRF: 1` 调用；**不再接受** `Authorization: Bearer <api_key>`；
+- `password` 模式：先 `POST auth/login` 拿 HttpOnly Cookie，再带 Cookie + `X-WB2A-CSRF: 1` 调用；**不再接受** `Authorization: Bearer <api_key>`；改密码走 `POST auth/password`，通用 `POST /panel/api/config` 拒绝 `panel.auth`；
 - `legacy_api_key` 模式：会话 Cookie 或 Bearer `api_key` 都接受，仅用于迁移/脚本兼容；
 - `none` 模式：直接放行（仅隔离环境）。
 
@@ -1343,7 +1345,7 @@ python3 scripts/tps-report.py --dir data/request-logs \
 
 **鉴权实现**：
 - 网关 `/v1/*` 与 `/status`：`internal/httpauth` 的 SHA-256 摘要 + `subtle.ConstantTimeCompare` 常量时间比较；
-- 控制台 `password` 模式：独立密码用 `crypto/pbkdf2`（HMAC-SHA256、600k 迭代）哈希，登录后签发 32 字节随机会话 token，服务端只存 SHA-256 摘要；Cookie 为 `HttpOnly` + `SameSite=Strict` + `Path=/panel`，非 GET 写操作要求 `X-WB2A-CSRF: 1` 与同源 `Origin`；登录失败按 IP 限流并记日志（不含密码）；
+- 控制台 `password` 模式：独立密码用 `crypto/pbkdf2`（HMAC-SHA256、600k 迭代）哈希，登录后签发 32 字节随机会话 token，服务端只存 SHA-256 摘要；Cookie 为 `HttpOnly` + `SameSite=Strict` + `Path=/panel`，非 GET 写操作要求 `X-WB2A-CSRF: 1`（若浏览器带 `Origin` 还要求同源；`Sec-Fetch-Site` 存在时只接受 `same-origin`/`none`）；登录失败按 IP 限流并记日志（不含密码）；
 - `legacy_api_key` 只作为迁移/逃生模式，兼容旧 Bearer 脚本；`GET /panel/api/config` 不再下发 `api_key` / `password_hash`。
 
 > ⚠️ 公网部署提示：服务自身只提供明文 HTTP，**请务必置于 HTTPS 反向代理之后**（Nginx/Caddy 等）并配置访问限流；仅本机或私有网络使用时可直接运行。
@@ -1492,7 +1494,7 @@ wire_api = "responses"
 
 ### 发版（自动）
 
-**版本号就是发布开关**：把 `cmd/server/main.go` 里的 `appVersion` 改成新版本（如 `1.28.0-panel`）→ 推到 `main`，`.github/workflows/auto-release.yml` 自动完成：
+**版本号就是发布开关**：先完成独立复核（见 [docs/releases.md](docs/releases.md#变更复核门禁强制)），再把 `cmd/server/main.go` 里的 `appVersion` 改成新版本（如 `1.28.0-panel`）→ 推到 `main`，`.github/workflows/auto-release.yml` 自动完成：
 
 1. 从源码读出 `appVersion`，剥掉 `-panel` 得到 tag 名 `v1.28.0`；
 2. tag 不存在就建并推送（**已存在则跳过**，重复推送 / 补提交都安全）；
@@ -1566,7 +1568,7 @@ ssh <server> 'sudo cat ~/workbuddy2api-panel/deploy-last-status'   # 必须是�
 
 ### Docker 镜像
 
-多阶段镜像（`golang:1.23-alpine` 构建 → `alpine:3.20` 运行）一次编译全部四个二进制并随镜像分发：
+多阶段镜像（`golang:1.27.4-alpine` 构建 → `alpine:3.20` 运行）一次编译全部四个二进制并随镜像分发：
 
 - **wb2api**（主服务）、**signin_bin**、**login**、**credit** + 脚本（`login.sh` / `signin.sh` / `credit.sh` / `scripts/probe_active.py`）
 - 以 `app` 用户（uid 10001）运行，`app/auths` 与 `app/data` 预建
@@ -1719,6 +1721,7 @@ WB2A_AUDIT_URL=http://127.0.0.1:7863 WB2A_AUDIT_KEY=sk-xxx \
 - 请求日志字段：序号 / 模型 / 模式 / 状态码 / **账号标签（昵称 + uid8）** / TTFB / token 数——**不含** `accessToken` / `refreshToken` / `api_key` 明文（不读取 `Authorization` 头）
 - 日志写 **stdout / stderr**（容器内进入 `docker logs`），无落盘文本日志；请求元数据另按 `logging.request_archive_*` 归档 JSONL（不含提示词、响应正文、凭证）
 - **密码学现状（2026-12）**：发布二进制已升级到 Go 1.27.4，默认 TLS 客户端在支持的对端可协商 `X25519MLKEM768`；但实测腾讯上游与 EdgeOne 公网入口仍只支持 classical，源站 nginx 已支持 hybrid。源站证书链无 P-256 CA key（CA 为 P-384），叶子 P-256 在 2027-02-27 到期前换 P-384/RSA 3072。完整时间线、实测命令和残余风险见 [docs/security-2026-12-crypto.md](docs/security-2026-12-crypto.md)。
+- **1.38.0-panel 是重要迁移版本**：控制台从共用 `api_key` 切到独立密码；升级后先用原 `api_key` 登录一次，在「控制台安全」设置密码，再验证 `api_key` 不能再进控制台。步骤与回滚见 [docs/releases.md](docs/releases.md#重要迁移版本1380-panel控制台凭据解耦)。
 
 ### 3. 发布来源与合规边界
 
@@ -1799,11 +1802,16 @@ sudo chown -R 10001:10001 ./auths ./data ./config.json
 
 控制台现在有独立密码（`panel.auth.mode=password`），与网关 `api_key` 分离。恢复顺序：
 
-1. 在服务器上生成新哈希：`printf '%s\n' '新的控制台密码' | ./wb2api -hash-password`；
+1. 在服务器上生成新哈希（交互输入，不把密码写进 shell 历史）：
+   ```bash
+   read -rsp '新的控制台密码: ' WB2API_PANEL_PW; echo
+   printf '%s\n' "$WB2API_PANEL_PW" | ./wb2api -hash-password
+   unset WB2API_PANEL_PW
+   ```
 2. 把输出填进 `config.json` 的 `panel.auth.password_hash`（`mode` 保持 `password`）；
 3. 重启 `workbuddy-panel` 服务，用新密码登录。
 
-应急回退：把 `panel.auth.mode` 改成 `legacy_api_key` 并重启，控制台会恢复用 `api_key` 登录；确认密码可用后再切回 `password`。如果启动日志报 `panel.auth.password_hash 为空`，说明 `password` 模式没有配置哈希，控制台会锁定，但 `/v1`、`/status` 仍正常。
+应急回退：把 `panel.auth.mode` 改成 `legacy_api_key` 并重启（前提是 `api_key` 非空；为空则同时设置 `api_key`，或改用 `none`），控制台会恢复用 `api_key` 登录；确认密码可用后再切回 `password`。如果启动日志报 `panel.auth.password_hash 为空`，说明 `password` 模式没有配置哈希，控制台会锁定，但 `/v1`、`/status` 仍正常。
 
 ### 系统提示词被内容策略 / 通道校验误杀怎么办？
 

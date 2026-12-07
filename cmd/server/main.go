@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -41,7 +42,7 @@ import (
 )
 
 // appVersion 网关版本（fork 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.37.1-panel"
+const appVersion = "1.38.0-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -656,7 +657,7 @@ func logPanelAuth(cfg *Config) {
 	case panelauth.ModePassword:
 		if a.PasswordHash == "" {
 			log.Printf("ERROR: 面板鉴权为 password，但 panel.auth.password_hash 为空 —— 控制台已锁定（网关 API 照常）。" +
-				"运行 `./wb2api -hash-password` 生成哈希并填入 config.json，或临时把 panel.auth.mode 改为 legacy_api_key。")
+				"运行 `./wb2api -hash-password` 生成哈希并填入 config.json；紧急回退可改 legacy_api_key（需 api_key 非空）或 none。")
 			return
 		}
 		log.Printf("面板鉴权: 独立控制台密码（会话 %s / 空闲 %s；api_key 不再用于控制台）", a.SessionTTL, a.SessionIdle)
@@ -699,7 +700,11 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	merged := mergeConfigMaps(cur, incoming)
 
 	// 2) 校验（与启动同一套 Default+normalize），失败直接返回、不落盘。
-	newCfg, err := ParseConfig(mergedJSON(merged))
+	// 环境变量是运行期的最高优先级覆盖层：盘上 api_key 为空、env 里设了 key 的
+	// 部署，ParseConfig 会因“legacy 但 api_key 为空”先报错，保存也会把 live
+	// 凭据置空。这里只给“解析副本”注入 env key，落盘仍用未注入的 merged，
+	// 避免把环境变量写进 config.json。
+	newCfg, err := parseSavedConfig(merged)
 	if err != nil {
 		return nil, err
 	}
@@ -878,6 +883,22 @@ func restartRequiredFields(c *Config) []string {
 // mergeConfigMaps 把 incoming 深合并进 cur（原地），返回 cur。
 // 对嵌套对象逐键覆盖而不是整体替换：面板表单只提交它管理的键，
 // 未提交的兄弟键（含用户手写的未知键）保持原样。
+// parseSavedConfig 解析“盘上配置 + 面板提交”合并后的 map。
+// WB2A_API_KEY 只注入解析副本，不进入落盘 JSON；这样 legacy 模式 + 盘上
+// api_key 为空 + env key 的部署也能正常保存配置，且 live 不会丢 key。
+func parseSavedConfig(merged map[string]any) (*Config, error) {
+	parseMap := merged
+	if envKey := strings.TrimSpace(os.Getenv("WB2A_API_KEY")); envKey != "" {
+		parseMap = make(map[string]any, len(merged)+1)
+		for k, v := range merged {
+			parseMap[k] = v
+		}
+		parseMap["api_key"] = envKey
+		log.Printf("WARN: WB2A_API_KEY 覆盖了面板保存的 api_key；运行时以环境变量为准（盘上值保留）")
+	}
+	return ParseConfig(mergedJSON(parseMap))
+}
+
 func mergeConfigMaps(cur, incoming map[string]any) map[string]any {
 	for k, v := range incoming {
 		if inMap, ok := v.(map[string]any); ok {

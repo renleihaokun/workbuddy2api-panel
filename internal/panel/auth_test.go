@@ -142,6 +142,46 @@ func TestPanelCookieSecureFollowsForwardedProto(t *testing.T) {
 	}
 }
 
+func TestPanelCookieSecureNotTrustedFromNonLoopback(t *testing.T) {
+	hash, err := panelauth.Hash("correct password 123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := testAuthConfig(panelauth.ModePassword, hash)
+	cfg.CookieSecure = panelauth.CookieSecureAuto
+	p := New(Config{Version: "test", APIKey: testPanelAPIKey, Auth: cfg})
+	body := `{"secret":"correct password 123"}`
+	req := httptest.NewRequest(http.MethodPost, "/panel/api/auth/login", strings.NewReader(body))
+	req.RemoteAddr = "192.0.2.9:12345" // 非回环：不可信反代头
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(csrfHeaderName, "1")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	c := sessionCookie(rec)
+	if c == nil {
+		t.Fatal("no cookie")
+	}
+	if c.Secure {
+		t.Error("cookie must not be Secure based on untrusted X-Forwarded-Proto")
+	}
+}
+
+func TestPanelAuthStateAuthenticatedAfterLogin(t *testing.T) {
+	p := newPasswordPanel(t)
+	c := sessionCookie(doLogin(t, p, "correct password 123"))
+	if c == nil {
+		t.Fatal("no cookie")
+	}
+	rec := doAuthed(t, p, http.MethodGet, "/panel/api/auth/state", "", c, false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"authenticated":true`) {
+		t.Fatalf("state not authenticated: %s", rec.Body.String())
+	}
+}
+
 func TestPanelPasswordModeRejectsAPIKeyBearer(t *testing.T) {
 	p := newPasswordPanel(t)
 	req := httptest.NewRequest(http.MethodGet, "/panel/api/config", nil)
@@ -190,6 +230,35 @@ func TestPanelSessionWriteRequiresCSRF(t *testing.T) {
 	rec = doAuthed(t, p, http.MethodPost, "/panel/api/usage/save", "", c, true)
 	if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
 		t.Fatalf("valid CSRF should pass auth: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPanelCSRFRejectsCrossOriginAndCrossSite(t *testing.T) {
+	p := newPasswordPanel(t)
+	c := sessionCookie(doLogin(t, p, "correct password 123"))
+	if c == nil {
+		t.Fatal("no cookie")
+	}
+	req := httptest.NewRequest(http.MethodPost, "/panel/api/usage/save", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.AddCookie(c)
+	req.Header.Set(csrfHeaderName, "1")
+	req.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/panel/api/usage/save", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.AddCookie(c)
+	req.Header.Set(csrfHeaderName, "1")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec = httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -244,6 +313,8 @@ func TestPanelConfigRedactsSecrets(t *testing.T) {
 						"password_hash": "pbkdf2-sha256$600000$secret$hash",
 					},
 				},
+				"upstream": map[string]any{"device_token": "upstream-device-secret"},
+				"upstash":  map[string]any{"token": "redis-secret"},
 			}, nil
 		},
 	})
@@ -255,11 +326,42 @@ func TestPanelConfigRedactsSecrets(t *testing.T) {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	if strings.Contains(body, "super-secret-api-key") || strings.Contains(body, "pbkdf2-sha256") {
+	if strings.Contains(body, "super-secret-api-key") || strings.Contains(body, "pbkdf2-sha256") ||
+		strings.Contains(body, "upstream-device-secret") || strings.Contains(body, "redis-secret") {
 		t.Fatalf("config response leaked secrets: %s", body)
 	}
 	if !strings.Contains(body, `"api_key_set":true`) || !strings.Contains(body, `"panel_password_set":true`) {
 		t.Fatalf("config response missing set flags: %s", body)
+	}
+}
+
+func TestPanelConfigRejectsPanelAuthWrite(t *testing.T) {
+	called := false
+	p := New(Config{
+		Version: "test",
+		APIKey:  testPanelAPIKey,
+		SaveConfig: func(raw []byte) ([]string, error) {
+			called = true
+			return nil, nil
+		},
+	})
+	bodies := []string{
+		`{"panel":{"auth":{"mode":"password","password_hash":"x"}}}`,
+		`{"panel":null}`,
+		`{"Panel":{"Auth":{"mode":"password","password_hash":"x"}}}`,
+	}
+	for _, body := range bodies {
+		req := httptest.NewRequest(http.MethodPost, "/panel/api/config", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+testPanelAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("body=%s code=%d body=%s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if called {
+		t.Fatal("generic config save must not reach SaveConfig for panel.auth")
 	}
 }
 
@@ -327,6 +429,14 @@ func TestPanelAPIKeyRotationKeepsPasswordSession(t *testing.T) {
 	rec := doAuthed(t, p, http.MethodGet, "/panel/api/config", "", c, false)
 	if rec.Code == http.StatusUnauthorized {
 		t.Fatalf("api_key rotation kicked console session: %s", rec.Body.String())
+	}
+}
+
+func TestPanelLegacyWithoutAPIKeyFailsClosed(t *testing.T) {
+	p := New(Config{Version: "test", Auth: testAuthConfig(panelauth.ModeLegacyAPIKey, "")})
+	rec := doAuthed(t, p, http.MethodGet, "/panel/api/config", "", nil, false)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("legacy without api_key must fail closed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 

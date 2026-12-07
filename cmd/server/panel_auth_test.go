@@ -128,23 +128,48 @@ func TestPanelAuthDefaults(t *testing.T) {
 	}
 }
 
-func TestPanelAuthEnvOverride(t *testing.T) {
-	hash, err := panelauth.Hash("env password 123")
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestCredentialEnvOnlyCoversAPIKey(t *testing.T) {
+	t.Setenv("WB2A_API_KEY", "env-api-key")
 	t.Setenv("WB2A_PANEL_AUTH_MODE", string(panelauth.ModePassword))
-	t.Setenv("WB2A_PANEL_PASSWORD_HASH", hash)
+	t.Setenv("WB2A_PANEL_PASSWORD_HASH", "pbkdf2-sha256$600000$ignored$ignored")
 	c := Default()
-	applyEnv(c)
-	if err := c.normalize(); err != nil {
-		t.Fatal(err)
+	if !applyCredentialEnv(c) {
+		t.Fatal("applyCredentialEnv should report override")
 	}
-	if c.PanelAuthRuntime.Mode != panelauth.ModePassword || c.PanelAuthRuntime.PasswordHash != hash {
-		t.Fatalf("runtime=%+v", c.PanelAuthRuntime)
+	if c.APIKey != "env-api-key" {
+		t.Fatalf("api_key=%q", c.APIKey)
+	}
+	// 控制台鉴权刻意不从 env 读，避免面板保存后被 env 静默覆盖。
+	c2 := Default()
+	applyEnv(c2)
+	if c2.Panel.Auth.Mode != "" || c2.Panel.Auth.PasswordHash != "" {
+		t.Fatalf("panel.auth must ignore env: %+v", c2.Panel.Auth)
 	}
 }
 
+func TestParseSavedConfigEnvAPIKeyWithLegacy(t *testing.T) {
+	t.Setenv("WB2A_API_KEY", "env-api-key")
+	merged := map[string]any{
+		"api_key": "",
+		"panel": map[string]any{
+			"auth": map[string]any{"mode": "legacy_api_key"},
+		},
+	}
+	cfg, err := parseSavedConfig(merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIKey != "env-api-key" {
+		t.Fatalf("api_key=%q", cfg.APIKey)
+	}
+	if cfg.PanelAuthRuntime.Mode != panelauth.ModeLegacyAPIKey {
+		t.Fatalf("mode=%s", cfg.PanelAuthRuntime.Mode)
+	}
+	// 落盘 map 不能被注入 env key。
+	if merged["api_key"] != "" {
+		t.Fatalf("merged map mutated: %#v", merged["api_key"])
+	}
+}
 func TestPanelPasswordPatchMerges(t *testing.T) {
 	hash, err := panelauth.Hash("new console password 456")
 	if err != nil {

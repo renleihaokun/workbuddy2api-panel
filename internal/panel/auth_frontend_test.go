@@ -52,6 +52,13 @@ func TestAppJSAuthFlowContract(t *testing.T) {
 	if strings.Contains(src, "localStorage.setItem(LS_KEY") {
 		t.Error("app.js still stores api_key in localStorage")
 	}
+	// 401 必须显式把 authenticated 置 false，否则 showLogin 会被旧缓存挡住。
+	if !strings.Contains(src, "showLogin(Object.assign({}, authStateCache, { authenticated: false }))") {
+		t.Error("app.js 401 branch must force authenticated=false before showLogin")
+	}
+	if !strings.Contains(src, "if (s.mode === 'none')") {
+		t.Error("app.js must handle none mode without opening a useless login layer")
+	}
 }
 
 // 配置页的 API 密钥字段必须明确“留空保持不变”，并提示不再用于控制台。

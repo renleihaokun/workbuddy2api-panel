@@ -57,7 +57,8 @@ type Config struct {
 	SessionVerifyInterval time.Duration
 
 	// Panel 管理面板 handler（可选；nil = 不挂载）。挂载在 /panel/ 前缀下，
-	// 面板自带 Bearer 鉴权（同一 api_key）与内嵌静态资源，主路由只做转发。
+	// 面板自带控制台登录（独立密码/会话或 legacy api_key）与内嵌静态资源，
+	// 主路由只做转发。
 	Panel http.Handler
 
 	// Live 运行期可变配置（面板在线改 api_key / soft_rate / 脱敏开关时立即生效）。

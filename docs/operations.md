@@ -178,8 +178,10 @@ go run ./cmd/catalogprobe -auth-dir ./auths -write-baseline data/catalog-cn.json
 控制台登录与网关 `api_key` 已解耦。正常改密码走面板「配置 → 控制台安全」；需要离线恢复时：
 
 ```bash
-# 1) 生成 PBKDF2 哈希（从 stdin 读密码，不回显、不进 shell 历史）
-printf '%s\n' '新的控制台密码' | ./wb2api -hash-password
+# 1) 生成 PBKDF2 哈希（交互输入，不回显、不进 shell 历史）
+read -rsp '新的控制台密码: ' WB2API_PANEL_PW; echo
+printf '%s\n' "$WB2API_PANEL_PW" | ./wb2api -hash-password
+unset WB2API_PANEL_PW
 
 # 2) 把输出填进 config.json：
 #    "panel": { "auth": { "mode": "password", "password_hash": "pbkdf2-sha256$..." } }
@@ -188,11 +190,12 @@ printf '%s\n' '新的控制台密码' | ./wb2api -hash-password
 sudo systemctl restart workbuddy-panel
 ```
 
-应急回退：把 `panel.auth.mode` 改为 `legacy_api_key`（或删掉整个 `auth` 块）并重启，控制台恢复用 `api_key` 登录；确认新密码可用后再切回 `password`。如果 `password` 模式但 `password_hash` 为空，启动日志会打印 ERROR，控制台锁定、网关 API 不受影响。
+应急回退：把 `panel.auth.mode` 改为 `legacy_api_key`（前提 `api_key` 非空；为空则同时设置 `api_key`，或改用 `none`）并重启，控制台恢复用 `api_key` 登录；确认新密码可用后再切回 `password`。如果 `password` 模式但 `password_hash` 为空，启动日志会打印 ERROR，控制台锁定、网关 API 不受影响。
 
 ### Cookie 与反向代理
 
 - `cookie_secure=auto` 时，服务在“回环反代 + `X-Forwarded-Proto: https`”下会签发 Secure Cookie；nginx 配置已设置该头。
+- **Docker 跨容器反代注意**：如果 nginx 在另一个容器，`RemoteAddr` 是网桥地址而不是回环，服务不会信任 `X-Real-IP` / `X-Forwarded-Proto`——限流会退化成“所有客户端共用一个桶”，`auto` 也不会签发 Secure Cookie。要恢复真实 IP 需用 host 网络或把 nginx 放同容器；显式 `panel.auth.cookie_secure=true` 只解决 Secure，限流仍是单桶。
 - 如果登录成功却立刻回到登录页，先检查反代是否丢了 `X-Forwarded-Proto`，或显式设 `cookie_secure=false`（仅限本机 HTTP）。
 - 会话只存内存，重启服务会要求重新登录。
 
@@ -200,11 +203,11 @@ sudo systemctl restart workbuddy-panel
 
 ```bash
 # 源站（应看到 X25519MLKEM768）
-./wb2api -tls-probe ori.oci.rlhk.dpdns.org:31443
+./wb2api -tls-probe "$ORIGIN_HOST:31443"
 
 # 腾讯上游 / 公网 EdgeOne（当前预期 group=X25519，属厂商限制）
 ./wb2api -tls-probe copilot.tencent.com:443
-./wb2api -tls-probe workbuddy.nemui.cn:443
+./wb2api -tls-probe "$EDGE_HOST:443"
 
 # 自签源站可加 -tls-probe-insecure（只影响本次诊断）
 ./wb2api -tls-probe 127.0.0.1:31443 -tls-probe-insecure

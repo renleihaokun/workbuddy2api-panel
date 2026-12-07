@@ -65,6 +65,8 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o credit ./cmd/credit
 
 ## 变更与提交
 
+- **不得改完就直接 push / 发版 / 部署**：必须先本地检查，再让非作者的独立队友只读复核 diff；P0/P1 修完复测后才能发布。流程见 [releases.md](releases.md#变更复核门禁强制)。
+- 重要迁移版本（鉴权 / 凭据 / 数据格式 / 破坏兼容）必须在 `appVersion`、tag / Release、`docs/releases.md` 与部署记录里标注。
 - 提交前看 `git status`，确认没有 `config.json`、`auths/`、`data/`、备份包或本机绝对路径被意外加入。
 - 生产事故修复优先补回归测试；不能自动化的行为需要写明手工验收步骤。
 - 发布流程见 [releases.md](releases.md)，生产部署见 [deployment.md](deployment.md)。

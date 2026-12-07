@@ -16,6 +16,7 @@
 控制台与网关已解耦，**不再复用 api_key**：
 
 - `password` 模式：先 `POST /panel/api/auth/login`（body `{"secret":"..."}`）拿 HttpOnly 会话 Cookie，后续请求带 Cookie；非 GET 写操作另需 `X-WB2A-CSRF: 1`。`Authorization: Bearer <api_key>` 会得到 401。
+- 控制台密码/模式只能走 `POST /panel/api/auth/password`（要求复核当前凭据）；通用 `POST /panel/api/config` 收到 `panel.auth` 会返回 400，避免会话被盗后直接改鉴权。
 - `legacy_api_key` 模式：仅迁移/逃生用，Cookie 或 Bearer `api_key` 都接受。
 - `none` 模式：无鉴权，仅隔离环境。
 - `GET /panel/api/auth/state` 公开，返回模式与是否已登录，不含任何秘密。

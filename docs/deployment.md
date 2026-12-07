@@ -10,6 +10,7 @@ cd workbuddy2api-panel
 cp config.example.json config.json
 # 编辑 config.json：把 api_key 改成随机长串，并确认 TZ
 openssl rand -hex 32
+chmod 600 config.json
 ```
 
 - `api_key` 为空 = 网关 `/v1/*` 与 `/status` 不鉴权；控制台是否开放由 `panel.auth.mode` 独立决定（空 mode 下有 api_key 走 legacy，没有则 none）。

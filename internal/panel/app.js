@@ -126,8 +126,13 @@ async function api(path, opts = {}) {
     cache: 'no-store',
   }));
   if (r.status === 401 && path !== 'auth/login' && path !== 'auth/state') {
-    showLogin(authStateCache);
-    throw new Error('登录已失效，请重新登录');
+    // 会话过期/被踢：必须把 authenticated 显式改成 false 再交给 showLogin，
+    // 否则缓存里还是 true，showLogin 不会打开登录层，页面会卡在每 5 秒 401。
+    stopTimers();
+    showLogin(Object.assign({}, authStateCache, { authenticated: false }));
+    const err = new Error('登录已失效，请重新登录');
+    err.status = 401;
+    throw err;
   }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
@@ -602,6 +607,7 @@ function showLogin(state) {
     ? '当前控制台仍复用网关 api_key。输入 api_key 登录后，请在「控制台安全」设置独立密码。'
     : '请输入控制台密码（与网关 API 密钥分离）。';
   $('loginInput').placeholder = legacy ? '网关 api_key（旧版兼容）' : '控制台密码';
+  $('loginInput').autocomplete = legacy ? 'off' : 'current-password';
   $('loginErr').hidden = true;
   syncAuthUi();
   if (!loginShown && !s.authenticated) {
@@ -623,7 +629,8 @@ async function loadAuthState() {
 }
 
 async function doLogin() {
-  const v = $('loginInput').value;
+  let v = $('loginInput').value;
+  if (authStateCache && authStateCache.legacy) v = v.trim();
   if (!v) return;
   try {
     const s = await api('auth/login', { method: 'POST', body: JSON.stringify({ secret: v }) });
@@ -634,7 +641,10 @@ async function doLogin() {
   } catch (e) {
     $('loginErr').hidden = false;
     if (e.status === 429) $('loginErr').textContent = '尝试次数过多，请稍后再试。';
+    else if (e.status === 403) $('loginErr').textContent = '请求被拒绝（CSRF/Origin 校验失败），请刷新页面重试。';
     else if (e.message === 'password_not_configured') $('loginErr').textContent = '控制台密码尚未配置，请在服务器上设置 panel.auth.password_hash。';
+    else if (e.status >= 500) $('loginErr').textContent = '服务器错误，请查看服务端日志。';
+    else if (!e.status) $('loginErr').textContent = '网络错误，请检查连接后重试。';
     else $('loginErr').textContent = '密码或密钥不正确，请重试。';
   }
 }
@@ -669,7 +679,16 @@ $('btnLegacySetup').onclick = openSecurity;
 $('btnLogout').onclick = async () => {
   try {
     await api('auth/logout', { method: 'POST' });
-  } catch (e) { /* 会话已失效也继续回登录层 */ }
+  } catch (e) {
+    if (e.status === 401) {
+      authStateCache = Object.assign({}, authStateCache, { authenticated: false });
+      stopTimers();
+      showLogin(authStateCache);
+    } else {
+      toast('退出失败：' + e.message, 'err');
+    }
+    return;
+  }
   authStateCache = Object.assign({}, authStateCache, { authenticated: false });
   stopTimers();
   showLogin(authStateCache);
@@ -4069,6 +4088,10 @@ function start() {
   loadCompensation();                       // 补偿状态：首次进页面查一次（之后靠新鲜窗口）
   if (refTimer) clearInterval(refTimer);
   refTimer = setInterval(refreshVisible, 5000);
+  // 会话过期/重登后 stopTimers() 会清掉视图级定时器；当前视图若还在通道健康 /
+  // 任务中心，重新挂上，避免要切一次视图才恢复自动刷新。
+  if (view === 'channel') { try { chStartAuto(); } catch (e) { /* TDZ/测试桩 */ } }
+  if (view === 'taskscenter') { try { reattachQueueView(); } catch (e) { /* TDZ/测试桩 */ } }
   syncAuthUi();
 }
 function stopTimers() {

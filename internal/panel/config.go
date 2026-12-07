@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 )
 
 // getConfig 返回当前配置文件内容与路径（前端按 schema 渲染表单）。
@@ -66,7 +67,44 @@ func redactConfigView(v any) (map[string]any, bool, bool, error) {
 			delete(auth, "password_hash")
 		}
 	}
+	// 配置页不编辑这些凭据（需手工改 config.json）；下发等于把上游/Redis
+	// 的长期 token 暴露给浏览器，和 api_key 一样没有理由回显。
+	if upstream, ok := m["upstream"].(map[string]any); ok {
+		delete(upstream, "device_token")
+	}
+	if upstash, ok := m["upstash"].(map[string]any); ok {
+		delete(upstash, "token")
+	}
 	return m, apiKeySet, panelPasswordSet, nil
+}
+
+// configTouchesPanelAuth 检查通用配置保存是否试图改 panel.auth。
+// JSON 解析失败时返回 false，交给 SaveConfig 报更准确的语法错误。
+//
+// 注意：encoding/json 解析结构体时字段名大小写不敏感，而 saveConfig 的深合并
+// 用的是原始键。这里必须按大小写不敏感处理 `panel` / `auth`，并拒绝
+// `"panel": null`（它会把整块 panel 从盘上抹掉，使控制台回落 legacy）。
+func configTouchesPanelAuth(raw []byte) bool {
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return false
+	}
+	for key, value := range m {
+		if !strings.EqualFold(key, "panel") {
+			continue
+		}
+		panel, ok := value.(map[string]any)
+		if !ok {
+			// null / 数组 / 字符串：会整体覆盖 panel，直接拒绝。
+			return true
+		}
+		for k := range panel {
+			if strings.EqualFold(k, "auth") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // saveConfig 保存配置：body 直接是配置 JSON（前端按 schema 组装完整对象）。
@@ -79,6 +117,12 @@ func (p *Panel) saveConfig(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "read body: "+err.Error())
+		return
+	}
+	// panel.auth 只能走 /panel/api/auth/password（要求复核当前凭据）；
+	// 通用配置保存拒绝它，避免会话被盗后直接改模式/哈希。
+	if configTouchesPanelAuth(raw) {
+		writeErr(w, http.StatusBadRequest, "panel.auth 只能通过控制台安全接口修改")
 		return
 	}
 	restartRequired, err := p.cfg.SaveConfig(raw)

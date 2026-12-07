@@ -570,12 +570,23 @@ func WriteDefault(path string) (string, error) {
 	return key, nil
 }
 
+// applyCredentialEnv 把安全敏感的环境变量覆盖到配置副本。
+//
+// 只覆盖 API 密钥；控制台鉴权（panel.auth.*）刻意不支持环境变量——它必须和
+// config.json 的面板热保存保持一致，否则「面板改密码」会被 env 静默覆盖。
+// 返回是否发生了覆盖，供 saveConfig 决定是否重新 normalize / 告警。
+func applyCredentialEnv(c *Config) bool {
+	v := strings.TrimSpace(os.Getenv("WB2A_API_KEY"))
+	if v == "" {
+		return false
+	}
+	c.APIKey = v
+	return true
+}
+
 func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_LISTEN"); v != "" {
 		c.Listen = v
-	}
-	if v := os.Getenv("WB2A_API_KEY"); v != "" {
-		c.APIKey = v
 	}
 	if v := os.Getenv("WB2A_AUTH_DIR"); v != "" {
 		c.AuthDir = v
@@ -583,12 +594,7 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_STATE_FILE"); v != "" {
 		c.StateFile = v
 	}
-	if v := os.Getenv("WB2A_PANEL_AUTH_MODE"); v != "" {
-		c.Panel.Auth.Mode = v
-	}
-	if v := os.Getenv("WB2A_PANEL_PASSWORD_HASH"); v != "" {
-		c.Panel.Auth.PasswordHash = v
-	}
+	applyCredentialEnv(c)
 	if v := os.Getenv("WB2A_SOFT_RATE"); v != "" {
 		c.Cooldown.SoftRate = v
 	}

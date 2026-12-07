@@ -10,7 +10,7 @@
 
 保存时走“深合并 + 原子替换”，保留未知键。未识别的枚举值应显式报错，而不是静默回落默认；修改后以实际启动日志 / 面板为准。
 
-- `api_key` 为空 = **网关 `/v1/*` 与 `/status` 不鉴权**；控制台是否开放由 `panel.auth.mode` 独立决定（空 mode 下有 api_key 走 legacy、没有则 none，显式 `none` 才是“控制台无鉴权”）。公网或共享网络下两者都必须有凭据。
+- `api_key` 为空 = **网关 `/v1/*` 与 `/status` 不鉴权**；控制台是否开放由 `panel.auth.mode` 独立决定（空 mode 下有 api_key 走 legacy；没有 api_key 时实际是 `none`，控制台开放；显式 `none` 只是把这一状态写明）。公网或共享网络下两者都必须有凭据。
 - `panel.auth.password_hash` 是控制台密码的 PBKDF2 哈希，不是明文；用 `./wb2api -hash-password` 生成。`password` 模式下为空 = 控制台锁定（网关 API 不受影响）。
 - `config.json`、`auths/`、`data/` 都可能含敏感信息，不能提交。
 - `auth_dir`、`state_file` 的相对路径按进程工作目录解析；容器部署要对齐 `/app` 挂载。

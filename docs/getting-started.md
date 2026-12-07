@@ -16,6 +16,7 @@ git clone https://github.com/renleihaokun/workbuddy2api-panel.git
 cd workbuddy2api-panel
 
 cp config.example.json config.json
+chmod 600 config.json
 # 编辑 config.json，把 api_key 改成随机长串：
 openssl rand -hex 32
 
