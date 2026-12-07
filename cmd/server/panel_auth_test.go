@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +142,33 @@ func TestPanelAuthEnvOverride(t *testing.T) {
 	}
 	if c.PanelAuthRuntime.Mode != panelauth.ModePassword || c.PanelAuthRuntime.PasswordHash != hash {
 		t.Fatalf("runtime=%+v", c.PanelAuthRuntime)
+	}
+}
+
+func TestPanelPasswordPatchMerges(t *testing.T) {
+	hash, err := panelauth.Hash("new console password 456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	curRaw := []byte(`{"api_key":"k","panel":{"auth":{"mode":"legacy_api_key"},"package_detail_limit":8}}`)
+	patchRaw := []byte(`{"panel":{"auth":{"mode":"password","password_hash":"` + hash + `"}}}`)
+	var cur, patch map[string]any
+	if err := json.Unmarshal(curRaw, &cur); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(patchRaw, &patch); err != nil {
+		t.Fatal(err)
+	}
+	merged := mergeConfigMaps(cur, patch)
+	cfg, err := ParseConfig(mergedJSON(merged))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PanelAuthRuntime.Mode != panelauth.ModePassword || cfg.PanelAuthRuntime.PasswordHash != hash {
+		t.Fatalf("merged panel auth=%+v", cfg.PanelAuthRuntime)
+	}
+	if cfg.APIKey != "k" || cfg.Panel.PackageDetailLimit != 8 {
+		t.Fatalf("merge lost unrelated keys: api_key=%q limit=%d", cfg.APIKey, cfg.Panel.PackageDetailLimit)
 	}
 }
 
