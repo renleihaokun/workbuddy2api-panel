@@ -123,6 +123,7 @@ async function api(path, opts = {}) {
   const r = await fetch('/panel/api/' + path, Object.assign({}, opts, {
     headers: h,
     credentials: 'same-origin',
+    cache: 'no-store',
   }));
   if (r.status === 401 && path !== 'auth/login' && path !== 'auth/state') {
     showLogin(authStateCache);
@@ -589,6 +590,12 @@ document.querySelectorAll('.veil').forEach(v => {
 function showLogin(state) {
   authStateCache = state || authStateCache;
   const s = authStateCache || {};
+  if (s.mode === 'none') {
+    // 显式无鉴权模式没有“登录”可做；退出登录后直接回到面板。
+    hideLogin();
+    start();
+    return;
+  }
   const legacy = s.mode === 'legacy_api_key';
   $('loginTitle').textContent = legacy ? '旧版兼容登录' : '控制台登录';
   $('loginHint').textContent = legacy
@@ -641,6 +648,8 @@ function syncAuthUi() {
   const legacy = s.mode === 'legacy_api_key';
   const label = s.mode === 'password' ? '独立密码' : (legacy ? '旧版 api_key' : '无鉴权');
   if ($('secMode')) $('secMode').textContent = label;
+  if ($('btnLogout')) $('btnLogout').hidden = s.mode === 'none';
+  if ($('btnSecurity')) $('btnSecurity').hidden = s.mode === 'none';
   if ($('legacyBanner')) $('legacyBanner').hidden = !legacy;
   if ($('secLegacyHint')) $('secLegacyHint').hidden = !legacy;
   if ($('secCurrentLabel')) $('secCurrentLabel').textContent = legacy ? '当前 API 密钥' : '当前控制台密码';
@@ -3737,6 +3746,7 @@ $('importFile').onchange = async () => {
       body: fd,
       headers: { 'X-WB2A-CSRF': '1' },
       credentials: 'same-origin',
+      cache: 'no-store',
     });
     if (r.status === 401) { showLogin(authStateCache); throw new Error('登录已失效，请重新登录'); }
     const d = await r.json();
