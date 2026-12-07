@@ -95,7 +95,8 @@ systemctl start workbuddy-panel
 
 - 能热生效的字段（如 `soft_rate`、`pool.*` 大部分、`features.*`、`prompt.mode`）应观察下一轮请求；
 - 装配期字段（如 `listen`、`dns_servers`、`auth_dir`、`state_file`）需重启；
-- 修改 `api_key` 后面板与客户端都要更新；
+- 修改 `api_key` 后只需更新 `/v1` / `/status` 客户端；`password` 模式下控制台会话不受影响（`legacy_api_key` 模式会因凭据变化让旧会话失效）；
+- 修改 `panel.auth.*` 走面板「控制台安全」更稳妥：改密码会让所有旧会话立即失效；
 - 修改 `pool.verify_session_on_401=false` 是 401 求证的回滚闸。
 
 配置字段索引见 [configuration.md](configuration.md)。
@@ -170,7 +171,58 @@ go run ./cmd/catalogprobe -auth-dir ./auths -write-baseline data/catalog-cn.json
 `-public` 会额外发 3 次**无鉴权** GET（`/v3/config`、企业模型端点、`/v2/chat/completions`），
 只用来区分"路径没了"与"要鉴权"，默认不开。
 
-## 9. 回滚原则
+## 9. 控制台密码与 TLS 诊断
+
+### 控制台密码与锁定恢复
+
+控制台登录与网关 `api_key` 已解耦。正常改密码走面板「配置 → 控制台安全」；需要离线恢复时：
+
+```bash
+# 1) 生成 PBKDF2 哈希（从 stdin 读密码，不回显、不进 shell 历史）
+printf '%s\n' '新的控制台密码' | ./wb2api -hash-password
+
+# 2) 把输出填进 config.json：
+#    "panel": { "auth": { "mode": "password", "password_hash": "pbkdf2-sha256$..." } }
+
+# 3) 重启服务
+sudo systemctl restart workbuddy-panel
+```
+
+应急回退：把 `panel.auth.mode` 改为 `legacy_api_key`（或删掉整个 `auth` 块）并重启，控制台恢复用 `api_key` 登录；确认新密码可用后再切回 `password`。如果 `password` 模式但 `password_hash` 为空，启动日志会打印 ERROR，控制台锁定、网关 API 不受影响。
+
+### Cookie 与反向代理
+
+- `cookie_secure=auto` 时，服务在“回环反代 + `X-Forwarded-Proto: https`”下会签发 Secure Cookie；nginx 配置已设置该头。
+- 如果登录成功却立刻回到登录页，先检查反代是否丢了 `X-Forwarded-Proto`，或显式设 `cookie_secure=false`（仅限本机 HTTP）。
+- 会话只存内存，重启服务会要求重新登录。
+
+### TLS / PQC 诊断
+
+```bash
+# 源站（应看到 X25519MLKEM768）
+./wb2api -tls-probe ori.oci.rlhk.dpdns.org:31443
+
+# 腾讯上游 / 公网 EdgeOne（当前预期 group=X25519，属厂商限制）
+./wb2api -tls-probe copilot.tencent.com:443
+./wb2api -tls-probe workbuddy.nemui.cn:443
+
+# 自签源站可加 -tls-probe-insecure（只影响本次诊断）
+./wb2api -tls-probe 127.0.0.1:31443 -tls-probe-insecure
+```
+
+2026-12-07 实测：源站 nginx（OpenSSL 3.5.5）默认协商 `X25519MLKEM768`；腾讯上游和 EdgeOne 公网入口只支持 classical，指定 `X25519MLKEM768` 会握手失败。发布新版本后重跑这三条，结果写进变更记录。
+
+### 证书续期检查
+
+源站证书 2027-02-27 到期。续期时优先 ECDSA P-384 叶子，退路 RSA 3072；续期后检查链中**没有 ECDSA P-256 的 CA key**（Chrome 2027-03-15 起不再信任这类 CA）：
+
+```bash
+sudo openssl crl2pkcs7 -nocrl -certfile /etc/ssl/oci/fullchain.pem \
+  | openssl pkcs7 -print_certs -text -noout \
+  | grep -E 'Subject:|Public Key Algorithm|Public-Key'
+```
+
+## 10. 回滚原则
 
 1. 二进制回滚：使用最近的 `wb2api.bak-<时间戳>` 或上一 Release 包，替换后重启。
 2. 配置回滚：恢复备份的 `config.json`，不要用旧示例覆盖生产密钥。

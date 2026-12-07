@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/losslog"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/panel"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/panelauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pricing"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/redisstore"
@@ -39,7 +41,7 @@ import (
 )
 
 // appVersion 网关版本（fork 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.36.0-panel"
+const appVersion = "1.37.0-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -57,7 +59,20 @@ func stateSibling(stateFile, name string) string {
 
 func main() {
 	cfgPath := flag.String("config", "config.json", "配置文件路径（默认当前目录 config.json；不存在时自动生成推荐配置）")
+	hashPassword := flag.Bool("hash-password", false, "从标准输入读取一行控制台密码，输出 PBKDF2 哈希后退出")
+	tlsProbe := flag.String("tls-probe", "", "诊断模式：连接 host:port 并打印 TLS 版本/密钥交换/证书链后退出")
+	tlsProbeInsecure := flag.Bool("tls-probe-insecure", false, "配合 -tls-probe：跳过证书校验（自签源站诊断用）")
 	flag.Parse()
+
+	if *hashPassword {
+		runHashPassword()
+		return
+	}
+	if *tlsProbe != "" {
+		runTLSProbe(*tlsProbe, *tlsProbeInsecure)
+		return
+	}
+	log.Printf("go runtime: %s", runtime.Version())
 
 	cfg, err := Load(*cfgPath)
 	if err != nil {
@@ -65,8 +80,10 @@ func main() {
 		if errors.Is(err, fs.ErrNotExist) {
 			// 首次运行：目录下没有配置 → 自动落一份推荐配置（含随机 api_key）再加载。
 			// 双击 exe / 裸跑 docker 即开，无需先手工复制样例。
-			if key, werr := WriteDefault(*cfgPath); werr == nil {
-				log.Printf("config %s 不存在，已生成推荐配置（api_key=%s，记录在该文件里，可自行修改）", *cfgPath, key)
+			// 密钥只写入 config.json（0600），日志不再打印明文，避免 journald /
+			// docker logs 长期留一份可直接使用的凭据。
+			if _, werr := WriteDefault(*cfgPath); werr == nil {
+				log.Printf("config %s 不存在，已生成推荐配置（密钥已写入该文件，请打开查看或自行修改）", *cfgPath)
 				cfg, err = Load(*cfgPath)
 			}
 			if err != nil {
@@ -303,6 +320,7 @@ func main() {
 	// live 承载可热改字段（api_key/soft_rate/脱敏开关），面板保存配置时在线替换。
 	live := livecfg.New(livecfg.Snapshot{
 		APIKey:                cfg.APIKey,
+		PanelAuth:             cfg.PanelAuthRuntime,
 		SoftCooldown:          cfg.SoftRateDur,
 		SanitizeFingerprints:  cfg.Features.SanitizeBlacklistFingerprints,
 		SystemAsUserFallback:  cfg.Features.SystemAsUserFallback,
@@ -435,6 +453,7 @@ func main() {
 		Scheduler:   sch,
 		AuthDir:     cfg.AuthDir,
 		APIKey:      cfg.APIKey,
+		Auth:        cfg.PanelAuthRuntime,
 		RedisMode:   redisMode,
 		StickyCount: sessCount,
 		Version:     appVersion,
@@ -566,9 +585,11 @@ func main() {
 	// 部署坑：cp config.example.json 后忘记改 key，端口再一映射就成公开服务。
 	// 启动即喊一嗓子，别让"忘了填"静默通过。
 	if cfg.APIKey == "" {
-		log.Printf("WARN: api_key 为空 —— 网关与面板均不鉴权，任何能访问 %s 的人都能调用接口、改配置、删账号。"+
-			"公网/内网暴露前请设置 api_key（例如 `openssl rand -hex 24`），或删掉配置文件让程序自动生成随机 key。", cfg.Listen)
+		log.Printf("WARN: api_key 为空 —— 网关 /v1/* 与 /status 不鉴权，任何能访问 %s 的人都能调用接口。"+
+			"公网/内网暴露前请设置 api_key（例如 `openssl rand -hex 32`），或删掉配置文件让程序自动生成随机 key。"+
+			"控制台是否开放由 panel.auth.mode 独立决定。", cfg.Listen)
 	}
+	logPanelAuth(cfg)
 	log.Printf("workbuddy2api listening on %s (api_key=%v)，管理面板 http://127.0.0.1%s/panel/", cfg.Listen, cfg.APIKey != "", panelListenPath(cfg.Listen))
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("http: %v", err)
@@ -625,6 +646,28 @@ func panelListenPath(listen string) string {
 		}
 	}
 	return listen
+}
+
+// logPanelAuth 启动时把控制台鉴权模式说清楚：legacy/none 都要显式告警，
+// password 缺 hash 要给出恢复命令（面板锁定但网关 API 不受影响）。
+func logPanelAuth(cfg *Config) {
+	a := cfg.PanelAuthRuntime
+	switch a.Mode {
+	case panelauth.ModePassword:
+		if a.PasswordHash == "" {
+			log.Printf("ERROR: 面板鉴权为 password，但 panel.auth.password_hash 为空 —— 控制台已锁定（网关 API 照常）。" +
+				"运行 `./wb2api -hash-password` 生成哈希并填入 config.json，或临时把 panel.auth.mode 改为 legacy_api_key。")
+			return
+		}
+		log.Printf("面板鉴权: 独立控制台密码（会话 %s / 空闲 %s；api_key 不再用于控制台）", a.SessionTTL, a.SessionIdle)
+	case panelauth.ModeLegacyAPIKey:
+		log.Printf("WARN: 面板鉴权为 legacy_api_key —— 控制台仍复用 api_key，持有网关密钥即可改配置/删账号。" +
+			"登录面板后到「控制台安全」设置独立密码即可完成解耦。")
+	case panelauth.ModeNone:
+		log.Printf("WARN: 面板鉴权为 none —— 任何能访问 %s 的人都能打开控制台。只适合完全隔离的本机环境。", cfg.Listen)
+	default:
+		log.Printf("WARN: 面板鉴权模式未知（%q），控制台将按锁定处理", a.Mode)
+	}
 }
 
 // saveConfig 面板保存配置：校验 → 落盘 → 热应用 → 返回需重启的字段列表。
@@ -726,6 +769,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	// 4) 热应用：能立即生效的字段全部应用，并列出仍需重启的字段。
 	live.Store(livecfg.Snapshot{
 		APIKey:                newCfg.APIKey,
+		PanelAuth:             newCfg.PanelAuthRuntime,
 		SoftCooldown:          newCfg.SoftRateDur,
 		SanitizeFingerprints:  newCfg.Features.SanitizeBlacklistFingerprints,
 		SystemAsUserFallback:  newCfg.Features.SystemAsUserFallback,

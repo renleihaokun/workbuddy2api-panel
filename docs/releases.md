@@ -42,6 +42,22 @@ node scripts/check-docs.js
 bash -n deploy-wb2api.sh
 ```
 
+## 2026-12 控制台鉴权迁移注意（1.37+）
+
+- 旧配置没有 `panel.auth` 时仍按 `legacy_api_key` 运行：发布后可以继续用原 `api_key` 登录控制台。
+- 在面板「控制台安全」设置独立密码后，配置写成 `panel.auth.mode=password`；此后 `api_key` 只用于 `/v1/*` 与 `/status`，不能再进控制台。
+- `GET /panel/api/config` 不再返回 `api_key` / `panel.auth.password_hash`；依赖该字段的脚本需要改为读配置文件或使用专门的密钥轮换入口。
+- 回滚：旧二进制会忽略 `panel.auth` 块，继续用 `api_key`；新二进制可把 `mode` 改回 `legacy_api_key`。两种情况都先备份 `config.json`。
+- 发布二进制改为 Go 1.27.4 构建；`go.mod` 的 `go` 指令同时提升，不要只改编译器。
+
+## Windows 杀软误报
+
+Release 的 Windows 包用 Go 静态编译并 `-ldflags "-s -w"` 去符号，Windows Defender 等引擎可能把它启发式判成 `HEUR:VirTool/Obfuscator.a` 并直接删除。这是**误报**，不是项目被感染：
+
+- 以 Release 的 `checksums.txt` 校验 SHA-256，不要从第三方转存下载；
+- 需要在本机运行时，把解压目录加入杀软排除项，或先在不常驻实时防护的目录里校验；
+- 发布说明里提前写明误报特征，减少用户恐慌；若误报严重，再评估去掉 `-s -w`（体积变大）或代码签名。
+
 ## 产物
 
 | 渠道 | 内容 |

@@ -278,6 +278,8 @@ html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *
   display: flex; flex-direction: column; gap: 5px;
 }
 .nav-status .row { display: flex; align-items: center; gap: 7px; font-size: var(--fs-label); color: var(--ink-3); }
+.nav-status .nav-auth-actions { gap: 6px; margin-top: 2px; }
+.nav-status .nav-auth-actions button { flex: 1; height: var(--h-xs); padding: 0 6px; font-size: var(--fs-label); }
 
 /* ── 日志频道筛选 chips ─────────────────────────────────────────────── */
 .chips { display: inline-flex; gap: 4px; align-items: center; }
@@ -464,6 +466,14 @@ label.fld { display: block; margin-bottom: 14px; }
 label.fld > .lb { display: block; font-size: var(--fs-ctl); font-weight: 500; color: var(--ink-2); margin-bottom: 5px; }
 label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink-3); margin-top: 5px; max-width: 680px; }
 .inline { display: flex; align-items: center; gap: 9px; }
+.row-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.legacy-banner {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin: 14px 24px 0; padding: 10px 14px; border: 1px solid var(--warn);
+  border-radius: var(--r-md); background: var(--warn-soft); color: var(--ink-2);
+  font-size: var(--fs-meta); line-height: 1.45;
+}
+.legacy-banner .grow { flex: 1; }
 
 /* ── 指标卡（统计条 / 用量 KPI 共用一套规格）────────────────────────
    v3：.stat 与 .kpi 原本是两套（数值在上 vs 标签在上、26px vs 24px、内边距也不同）。
@@ -1059,8 +1069,8 @@ legend { font-size: var(--fs-meta); color: var(--ink-3); font-weight: 600; paddi
 .state.ok { color: var(--ok); } .state.err { color: var(--bad); }
 .dots::after { content: "…"; animation: blink 1.2s steps(4) infinite; }
 @keyframes blink { 0% { opacity: 1; } 50% { opacity: .3; } 100% { opacity: 1; } }
-/* 密钥门：有 api_key 的部署看到的第一屏，给它一个品牌区（logo + 产品名） */
-#keyVeil .dlg header { padding-top: 24px; }
+/* 登录层：控制台未认证时的第一屏，给它一个品牌区（logo + 产品名） */
+#loginVeil .dlg header { padding-top: 24px; }
 .key-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .key-brand .logo {
   width: 40px; height: 40px; border-radius: var(--r-lg); flex: none;
@@ -1071,7 +1081,7 @@ legend { font-size: var(--fs-meta); color: var(--ink-3); font-weight: 600; paddi
 .key-brand .logo svg { width: 21px; height: 21px; display: block; }
 .key-brand .nm { font-size: var(--fs-title); font-weight: 650; }
 .key-brand .sb { font-size: var(--fs-label); color: var(--ink-3); font-family: var(--mono); margin-top: 2px; }
-#keyVeil input { height: 40px; }
+#loginVeil input { height: 40px; }
 
 /* ── 券码弹窗（票券式卡片，类名全部 vc- 前缀防越界）────────────────── */
 .vc-acct { display: flex; align-items: baseline; gap: 7px; margin: 18px 2px 8px;
@@ -1808,6 +1818,10 @@ button.ghost.danger:hover:not(:disabled) {
       <div class="nav-status">
         <div class="row"><span class="pulse" id="navPulse"></span><span id="navState">连接中</span></div>
         <div class="row"><span id="navRedis">-</span></div>
+        <div class="row nav-auth-actions">
+          <button type="button" class="xs" id="btnSecurity">控制台安全</button>
+          <button type="button" class="xs" id="btnLogout">退出登录</button>
+        </div>
       </div>
     </div>
   </nav>
@@ -1830,6 +1844,11 @@ button.ghost.danger:hover:not(:disabled) {
       <button id="btnRefresh" title="异步串行向全池查询真实余额并回写（防多号并发暴露）">刷新余额</button>
       <button class="primary" id="btnAdd">添加账号</button>
      </div>
+    </div>
+
+    <div class="legacy-banner" id="legacyBanner" hidden>
+      <span class="grow">控制台仍在复用网关 <code>api_key</code> 登录。设置独立密码后，API 密钥将不能再进入控制台。</span>
+      <button type="button" class="xs" id="btnLegacySetup">设置控制台密码</button>
     </div>
 
     <!-- 账号池 -->
@@ -2316,10 +2335,11 @@ button.ghost.danger:hover:not(:disabled) {
               <label class="fld"><span class="lb">监听地址</span>
                 <input name="listen" placeholder=":7863">
                 <span class="hint">改动需重启进程</span></label>
-              <label class="fld"><span class="lb">API 密钥</span>
-                <div class="inline"><input name="api_key" id="cfgKey" type="password" placeholder="留空 = 不鉴权" autocomplete="off" spellcheck="false">
-                <button type="button" class="xs" id="btnEye">显示</button></div>
-                <span class="hint">立即生效（含面板自身）</span></label>
+              <label class="fld"><span class="lb">API 密钥 <span class="note" id="cfgKeyState">—</span></span>
+                <div class="inline"><input name="api_key" id="cfgKey" type="password" placeholder="留空保持不变" autocomplete="off" spellcheck="false">
+                <button type="button" class="xs" id="btnEye">显示</button>
+                <button type="button" class="xs" id="btnGenKey">生成</button></div>
+                <span class="hint">只用于 <code>/v1</code> 与 <code>/status</code>；不再用于控制台登录。留空 = 不修改</span></label>
             </div>
             <!-- v5：这一项原来是整行 label.fld，1–2 位数的输入框被拉到 1112px。
                  放进 .grid2 并用 .fld-num 收口，现在只有 180px。 -->
@@ -2327,6 +2347,28 @@ button.ghost.danger:hover:not(:disabled) {
               <label class="fld fld-num"><span class="lb">单账号明细默认展示条数</span>
                 <input name="package_detail_limit" type="number" min="1" placeholder="5">
                 <span class="hint">积分构成页按最早到期展示，其余未用完包聚合</span></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="box">
+          <header><h3>控制台安全</h3><span class="grow"></span><span class="note" id="secMode">—</span></header>
+          <div class="pad">
+            <div class="hint" id="secLegacyHint" hidden>
+              当前控制台仍复用网关 API 密钥。设置独立密码后，<code>api_key</code> 将不能再进入控制台；
+              轮换 API 密钥也不会把控制台踢下线。
+            </div>
+            <div class="grid2">
+              <label class="fld"><span class="lb" id="secCurrentLabel">当前控制台密码</span>
+                <input id="secCurrent" type="password" autocomplete="current-password" spellcheck="false" placeholder="先验证当前凭据"></label>
+              <label class="fld"><span class="lb">新控制台密码</span>
+                <input id="secNew" type="password" autocomplete="new-password" spellcheck="false" placeholder="至少 12 个字符"></label>
+            </div>
+            <label class="fld"><span class="lb">确认新密码</span>
+              <input id="secNew2" type="password" autocomplete="new-password" spellcheck="false" placeholder="再输入一次"></label>
+            <div class="row-actions">
+              <button type="button" class="primary" id="btnSecSave">设置控制台密码</button>
+              <span class="hint">修改成功后所有旧会话立即失效，需要重新登录。</span>
             </div>
           </div>
         </div>
@@ -2786,26 +2828,26 @@ button.ghost.danger:hover:not(:disabled) {
   </div>
 </div>
 
-<!-- 密钥 -->
-<div class="veil" id="keyVeil" data-lock="1">
+<!-- 控制台登录：独立于网关 api_key -->
+<div class="veil" id="loginVeil" data-lock="1">
   <div class="dlg sm">
     <header>
       <div class="key-brand">
         <span class="logo" aria-hidden="true">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5 8 2.8l5.5 2.7v5L8 13.2 2.5 10.5z"/><path d="M2.5 5.5 8 8.2l5.5-2.7M8 8.2v5"/></svg>
         </span>
-        <div><div class="nm">WorkBuddy2API</div><div class="sb">控制台 · 访问密钥</div></div>
+        <div><div class="nm">WorkBuddy2API</div><div class="sb">控制台 · 独立登录</div></div>
       </div>
-      <h3>需要访问密钥</h3>
-      <div class="hint">该网关已启用 api_key 鉴权，请输入 config.json 中的密钥。</div>
+      <h3 id="loginTitle">控制台登录</h3>
+      <div class="hint" id="loginHint">请输入控制台密码。</div>
     </header>
     <div class="body">
-      <form class="contents" id="keyForm"><input type="password" id="keyInput" placeholder="api_key" autocomplete="off" aria-label="访问密钥"></form>
-      <div class="state err mt-3" id="keyErr" hidden>密钥不正确，请重试。</div>
+      <form class="contents" id="loginForm"><input type="password" id="loginInput" placeholder="控制台密码" autocomplete="current-password" aria-label="控制台密码"></form>
+      <div class="state err mt-3" id="loginErr" hidden>登录失败，请重试。</div>
     </div>
     <footer>
       <span class="grow"></span>
-      <button class="primary" id="btnKey">进入</button>
+      <button class="primary" id="btnLogin">登录</button>
     </footer>
   </div>
 </div>

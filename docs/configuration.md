@@ -10,7 +10,8 @@
 
 保存时走“深合并 + 原子替换”，保留未知键。未识别的枚举值应显式报错，而不是静默回落默认；修改后以实际启动日志 / 面板为准。
 
-- `api_key` 为空 = **网关与面板都不鉴权**。公网或共享网络下必须设置随机长串。
+- `api_key` 为空 = **网关 `/v1/*` 与 `/status` 不鉴权**；控制台是否开放由 `panel.auth.mode` 独立决定（空 mode 下有 api_key 走 legacy、没有则 none，显式 `none` 才是“控制台无鉴权”）。公网或共享网络下两者都必须有凭据。
+- `panel.auth.password_hash` 是控制台密码的 PBKDF2 哈希，不是明文；用 `./wb2api -hash-password` 生成。`password` 模式下为空 = 控制台锁定（网关 API 不受影响）。
 - `config.json`、`auths/`、`data/` 都可能含敏感信息，不能提交。
 - `auth_dir`、`state_file` 的相对路径按进程工作目录解析；容器部署要对齐 `/app` 挂载。
 
@@ -20,7 +21,7 @@
 |---|---|---|
 | 监听与凭据 | `listen`、`api_key`、`auth_dir`、`state_file`、`dns_servers` | 装配期字段改动通常需重启 |
 | 入站服务器 | `server.read_timeout` | 覆盖请求读取（含 body 上传）；`0` = 不限制 |
-| 面板 | `panel.package_detail_limit` | 积分构成页默认展开包数 |
+| 面板 | `panel.package_detail_limit`、`panel.auth.*` | 积分构成页默认展开包数；控制台独立登录（模式 / PBKDF2 哈希 / 会话 / Cookie / 登录限流） |
 | 日志 | `logging.request_archive_*`、`logging.request_client_info` | 请求元数据 JSONL，不含正文 / Authorization |
 | 冷却 | `cooldown.soft_rate`、`cooldown.soft_rate_max` | 软限流基数与指数退避封顶 |
 | 排程 | `schedule.*` | 六类 hourly 任务、余额刷新、补领清扫、账号级抖动 |
@@ -33,6 +34,14 @@
 | Redis | `upstash.*` | 可选状态镜像；空 = 纯内存 |
 
 ## 容易踩错的字段
+
+### `panel.auth.*` 控制台独立登录
+
+- `mode`：空串是迁移默认——有 `api_key` 时走 `legacy_api_key`（控制台仍可用 api_key 登录），没有则 `none`；显式 `password` 才是“独立密码 + 会话 Cookie”，此时 `api_key` 不能进控制台。
+- `password_hash`：`pbkdf2-sha256$<iter>$<salt>$<hash>`，由 `./wb2api -hash-password` 生成；`password` 模式下为空会让控制台锁定（启动日志有 ERROR），但网关 API 照常。恢复方式见 [operations.md](operations.md#控制台密码与锁定恢复)。
+- `session_ttl` / `session_idle`：绝对过期 / 空闲过期；会话只存内存，重启即全部失效。
+- `cookie_secure=auto` 依赖反代传 `X-Forwarded-Proto`；本机 HTTP 直连请保持 `auto` 或显式 `false`，否则浏览器不会回传 Secure Cookie，表现为“登录成功又立刻回登录页”。
+- `legacy_api_key` 只是迁移/逃生模式；生产应尽快在面板「控制台安全」切到 `password`。
 
 ### `models.hidden` / 上游 `disabled` 的区别
 

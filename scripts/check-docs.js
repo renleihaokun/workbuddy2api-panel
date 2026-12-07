@@ -46,6 +46,25 @@ if (config) {
   check(has(config.pool, 'batch_delay_min_ms') && has(config.pool, 'batch_delay_max_ms'), 'config.example.json 含 pool.batch_delay_min_ms/max_ms');
   check(has(config.server, 'read_timeout'), 'config.example.json 含 server.read_timeout');
   check(config.api_key === '', 'config.example.json 的 api_key 保持空串占位（不是真实密钥）');
+  check(has(config.panel, 'auth'), 'config.example.json 含 panel.auth');
+  if (config.panel && config.panel.auth) {
+    for (const key of ['mode', 'password_hash', 'session_ttl', 'session_idle', 'cookie_secure', 'login_max_fails', 'login_lockout']) {
+      check(has(config.panel.auth, key), `config.example.json 含 panel.auth.${key}`);
+    }
+    check(config.panel.auth.password_hash === '', 'config.example.json 不包含真实控制台密码哈希');
+  }
+
+  // go 指令决定 crypto/tls 的 tlsmlkem 默认值；只升级编译器不改它，PQC 仍可能默认关闭。
+  const gomod = read('go.mod');
+  const goVersion = (gomod.match(/^go\s+(\d+)\.(\d+)/m) || []).slice(1).map(Number);
+  check(goVersion.length === 2 && (goVersion[0] > 1 || goVersion[1] >= 24),
+    'go.mod 的 go 指令 >= 1.24（保证 X25519MLKEM768 默认可用）');
+  check(/FROM golang:1\.2[7-9]/.test(read('Dockerfile')), 'Dockerfile 使用 Go 1.27+ 构建镜像');
+  check(!read('internal/panel/app.js').includes("localStorage.getItem('wb2api.key')"),
+    '面板前端不再从 localStorage 读取 api_key');
+  check(read('README.md').includes('控制台登录'), 'README 说明独立控制台登录');
+  check(!read('README.md').includes('与页面同一 Bearer 鉴权'), 'README 不再声称面板与页面同一 Bearer 鉴权');
+  check(exists('docs/security-2026-12-crypto.md'), '存在 2026-12 密码学事件安全文档');
 }
 
 for (const rel of [

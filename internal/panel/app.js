@@ -1,6 +1,12 @@
 'use strict';
 /* ── 状态 ─────────────────────────────────────────────────────────── */
-const LS_KEY = 'wb2api.key', LS_THEME = 'wb2api.theme';
+const LS_THEME = 'wb2api.theme';
+/* 旧版本把 api_key 存在 localStorage 的 key；启动时清掉，避免控制台解耦后还
+   留一份可直接用的网关密钥在浏览器里。 */
+const LEGACY_LS_KEY = 'wb2api.key';
+/* 控制台登录状态：启动/401 时由 auth/state 填充；登录层只显示一次。 */
+let authStateCache = null;
+let loginShown = false;
 /* 账号备注与「积分到期提醒」折叠的本机键（同上：模块级声明放顶部，避开 TDZ）。 */
 const LS_REMARKS = 'wb2api.remarks.v1', LS_EXP_FOLD = 'wb2api.expfold.v1';
 let remarksCache = null;
@@ -112,12 +118,16 @@ applyTheme();
 
 /* ── 请求 ─────────────────────────────────────────────────────────── */
 async function api(path, opts = {}) {
-  const h = Object.assign({}, opts.headers || {});
-  const k = localStorage.getItem(LS_KEY);
-  if (k) h['Authorization'] = 'Bearer ' + k;
+  const h = Object.assign({ 'X-WB2A-CSRF': '1' }, opts.headers || {});
   if (opts.body) h['Content-Type'] = 'application/json';
-  const r = await fetch('/panel/api/' + path, Object.assign({}, opts, { headers: h }));
-  if (r.status === 401) { openKey(); throw new Error('密钥无效或未填写'); }
+  const r = await fetch('/panel/api/' + path, Object.assign({}, opts, {
+    headers: h,
+    credentials: 'same-origin',
+  }));
+  if (r.status === 401 && path !== 'auth/login' && path !== 'auth/state') {
+    showLogin(authStateCache);
+    throw new Error('登录已失效，请重新登录');
+  }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
     const err = new Error(d.error || ('HTTP ' + r.status));
@@ -575,24 +585,124 @@ document.querySelectorAll('.veil').forEach(v => {
   });
 });
 
-/* ── 密钥门 ───────────────────────────────────────────────────────── */
-function openKey() { openVeil('keyVeil'); setTimeout(() => $('keyInput').focus(), 60); }
-$('btnKey').onclick = async () => {
-  const v = $('keyInput').value.trim();
+/* ── 控制台登录 ───────────────────────────────────────────────────── */
+function showLogin(state) {
+  authStateCache = state || authStateCache;
+  const s = authStateCache || {};
+  const legacy = s.mode === 'legacy_api_key';
+  $('loginTitle').textContent = legacy ? '旧版兼容登录' : '控制台登录';
+  $('loginHint').textContent = legacy
+    ? '当前控制台仍复用网关 api_key。输入 api_key 登录后，请在「控制台安全」设置独立密码。'
+    : '请输入控制台密码（与网关 API 密钥分离）。';
+  $('loginInput').placeholder = legacy ? '网关 api_key（旧版兼容）' : '控制台密码';
+  $('loginErr').hidden = true;
+  syncAuthUi();
+  if (!loginShown && !s.authenticated) {
+    loginShown = true;
+    openVeil('loginVeil');
+    setTimeout(() => $('loginInput').focus(), 60);
+  }
+}
+
+function hideLogin() {
+  loginShown = false;
+  closeVeil('loginVeil');
+}
+
+async function loadAuthState() {
+  const s = await api('auth/state');
+  authStateCache = s;
+  return s;
+}
+
+async function doLogin() {
+  const v = $('loginInput').value;
   if (!v) return;
-  localStorage.setItem(LS_KEY, v);
   try {
-    await api('overview');
-    $('keyErr').hidden = true;
-    closeVeil('keyVeil');
+    const s = await api('auth/login', { method: 'POST', body: JSON.stringify({ secret: v }) });
+    authStateCache = Object.assign({}, authStateCache, { authenticated: true, mode: s.mode, legacy: s.mode === 'legacy_api_key' });
+    $('loginInput').value = '';
+    hideLogin();
     start();
-  } catch (e) { $('keyErr').hidden = false; }
+  } catch (e) {
+    $('loginErr').hidden = false;
+    if (e.status === 429) $('loginErr').textContent = '尝试次数过多，请稍后再试。';
+    else if (e.message === 'password_not_configured') $('loginErr').textContent = '控制台密码尚未配置，请在服务器上设置 panel.auth.password_hash。';
+    else $('loginErr').textContent = '密码或密钥不正确，请重试。';
+  }
+}
+$('btnLogin').onclick = doLogin;
+$('loginForm').addEventListener('submit', e => { e.preventDefault(); doLogin(); });
+
+/* 控制台安全：状态文案 / legacy 横幅 / 退出登录 / 改密码。 */
+function syncAuthUi() {
+  const s = authStateCache;
+  if (!s) return;
+  const legacy = s.mode === 'legacy_api_key';
+  const label = s.mode === 'password' ? '独立密码' : (legacy ? '旧版 api_key' : '无鉴权');
+  if ($('secMode')) $('secMode').textContent = label;
+  if ($('legacyBanner')) $('legacyBanner').hidden = !legacy;
+  if ($('secLegacyHint')) $('secLegacyHint').hidden = !legacy;
+  if ($('secCurrentLabel')) $('secCurrentLabel').textContent = legacy ? '当前 API 密钥' : '当前控制台密码';
+  if ($('secCurrent')) $('secCurrent').placeholder = legacy ? '当前网关 api_key' : '先验证当前控制台密码';
+}
+
+function openSecurity() {
+  go('config');
+  const el = $('secCurrent');
+  const box = el && el.closest ? el.closest('.box') : null;
+  if (box && box.scrollIntoView) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  setTimeout(() => { if (el) el.focus(); }, 120);
+}
+$('btnSecurity').onclick = openSecurity;
+$('btnLegacySetup').onclick = openSecurity;
+
+$('btnLogout').onclick = async () => {
+  try {
+    await api('auth/logout', { method: 'POST' });
+  } catch (e) { /* 会话已失效也继续回登录层 */ }
+  authStateCache = Object.assign({}, authStateCache, { authenticated: false });
+  stopTimers();
+  showLogin(authStateCache);
 };
-/* 回车提交走表单的 submit，而不是 keydown：
-   index.html 里原本是 onsubmit="return false"，但内联事件处理器被 CSP
-   (script-src 'self') 静默拦掉，于是回车会触发浏览器默认提交、整页重载。
-   现在改成同源脚本里 preventDefault，回车=点「进入」，且不会刷新页面。 */
-$('keyForm').addEventListener('submit', e => { e.preventDefault(); $('btnKey').click(); });
+
+$('btnSecSave').onclick = async () => {
+  const cur = $('secCurrent').value;
+  const np = $('secNew').value;
+  const np2 = $('secNew2').value;
+  if (!cur) { toast('请先输入当前凭据', 'err'); return; }
+  if (np.length < 12) { toast('新密码至少 12 个字符', 'err'); return; }
+  if (np !== np2) { toast('两次输入的新密码不一致', 'err'); return; }
+  const btn = $('btnSecSave');
+  const done = setBusy(btn, '保存中…');
+  try {
+    await api('auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ current_secret: cur, new_password: np }),
+    });
+    $('secCurrent').value = '';
+    $('secNew').value = '';
+    $('secNew2').value = '';
+    authStateCache = Object.assign({}, authStateCache, { authenticated: false, mode: 'password', legacy: false, password_set: true });
+    toast('控制台密码已更新，请重新登录', 'ok');
+    stopTimers();
+    showLogin(authStateCache);
+  } catch (e) {
+    toast('设置失败：' + e.message, 'err');
+  } finally {
+    done('设置控制台密码');
+  }
+};
+
+// 安全卡片在 cfgForm 内部：回车会触发配置表单提交而不是改密码，这里显式拦截。
+[$('secCurrent'), $('secNew'), $('secNew2')].forEach(el => {
+  if (!el) return;
+  el.addEventListener('keydown', ev => {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    $('btnSecSave').click();
+  });
+});
 
 /* ── 路由 ─────────────────────────────────────────────────────────── */
 /* 积分包明细共享缓存：「积分构成」视图与首页「积分到期提醒」卡片共用同一份
@@ -3294,6 +3404,8 @@ async function loadConfig() {
       else el.value = v == null ? (name.startsWith('strategy_') ? 'weighted_random' : '') : v;
     }
     markDurationFields(); // 回填后重置校验态（清掉残留红框；现值来自后端必然合法）
+    if ($('cfgKeyState')) $('cfgKeyState').textContent = d.api_key_set ? '已设置' : '未设置';
+    if ($('cfgKey')) $('cfgKey').placeholder = d.api_key_set ? '已设置，留空保持不变' : '未设置（留空 = 不鉴权）';
     cfgBaseline = collectConfig();
     setConfigReady(true, '');
   } catch (e) {
@@ -3374,6 +3486,28 @@ $('btnEye').onclick = () => {
   el.type = show ? 'text' : 'password';
   $('btnEye').textContent = show ? '隐藏' : '显示';
 };
+$('btnGenKey').onclick = async () => {
+  if (!(await askConfirm({
+    title: '生成新的 API 密钥？',
+    confirmText: '生成',
+    body: '保存后旧密钥立即失效，所有 /v1 客户端都要改成新密钥。\n新密钥只在输入框里显示，保存前请先复制。',
+  }))) return;
+  if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') {
+    toast('当前浏览器不支持 crypto.getRandomValues', 'err');
+    return;
+  }
+  const b = new Uint8Array(32);
+  window.crypto.getRandomValues(b);
+  let s = '';
+  for (const x of b) s += String.fromCharCode(x);
+  const key = 'sk-' + btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const el = $('cfgKey');
+  el.value = key;
+  el.type = 'text';
+  $('btnEye').textContent = '隐藏';
+  syncCfgDirty();
+  toast('已生成新密钥；保存后生效，请先复制', 'ok');
+};
 $('btnCfgReload').onclick = async () => {
   if (cfgDirty && !(await askConfirm({
     title: '放弃未保存修改',
@@ -3415,9 +3549,14 @@ $('cfgForm').onsubmit = async ev => {
     if (!changed.length) toast('配置没有改动', '');
     else if (!needRestart.length) toast('配置已保存并立即生效', 'ok');
     else toast('配置已保存，其中 ' + needRestart.length + ' 项需重启进程生效：' + needRestart.join('、'), 'ok');
-    // 密钥可能已改：本次会话沿用新值，避免下一次轮询被 401。
-    const k = $('cfgKey').value.trim();
-    if (k) localStorage.setItem(LS_KEY, k);
+    // API key 与面板登录已解耦：保存后清空输入框，不再写 localStorage；
+    // 密码模式下轮换 api_key 不会让当前控制台会话失效。
+    if ($('cfgKey').value.trim()) {
+      $('cfgKey').value = '';
+      $('cfgKey').type = 'password';
+      $('btnEye').textContent = '显示';
+      if ($('cfgKeyState')) $('cfgKeyState').textContent = '已设置';
+    }
     loadConfig();
     loadOverview(true);
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
@@ -3592,11 +3731,14 @@ $('importFile').onchange = async () => {
   $('importDone').hidden = true; $('importErr').hidden = true;
   const fd = new FormData();
   fd.append('file', file);
-  const h = {};
-  const k = localStorage.getItem(LS_KEY);
-  if (k) h['Authorization'] = 'Bearer ' + k;
   try {
-    const r = await fetch('/panel/api/import/cockpit', { method: 'POST', body: fd, headers: h });
+    const r = await fetch('/panel/api/import/cockpit', {
+      method: 'POST',
+      body: fd,
+      headers: { 'X-WB2A-CSRF': '1' },
+      credentials: 'same-origin',
+    });
+    if (r.status === 401) { showLogin(authStateCache); throw new Error('登录已失效，请重新登录'); }
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
     $('importDone').hidden = false;
@@ -3917,13 +4059,25 @@ function start() {
   loadCompensation();                       // 补偿状态：首次进页面查一次（之后靠新鲜窗口）
   if (refTimer) clearInterval(refTimer);
   refTimer = setInterval(refreshVisible, 5000);
-  checkAuthGate();
+  syncAuthUi();
 }
-async function checkAuthGate() {
-  try { await api('overview'); }
-  catch (e) { if (String(e.message).includes('密钥') || String(e.message).includes('api_key')) return; }
+function stopTimers() {
+  if (refTimer) { clearInterval(refTimer); refTimer = null; }
+  try { if (queueTimer) { clearInterval(queueTimer); queueTimer = null; } } catch (e) { /* TDZ 兜底 */ }
+  try { if (chTimer) { clearInterval(chTimer); chTimer = null; } } catch (e) { /* TDZ 兜底 */ }
 }
-start();
+async function boot() {
+  // 旧版本把网关密钥写进 localStorage；升级后立即清掉，不再保留可直接使用的凭据。
+  try { localStorage.removeItem(LEGACY_LS_KEY); } catch (e) { /* 隐私模式/测试桩 */ }
+  try {
+    const s = await loadAuthState();
+    syncAuthUi();
+    if (s.mode === 'none' || s.authenticated) start();
+    else showLogin(s);
+  } catch (e) {
+    showLogin(null);
+  }
+}
 
 /* ── 积分任务 ─────────────────────────────────────────────────────── */
 let taskUID = null;
@@ -7335,4 +7489,6 @@ async function loadCreditTrend() {
 }
 if ($('btnCt')) $('btnCt').onclick = loadCreditTrend;
 if ($('ctRange')) trangeBind('ctRange', loadCreditTrend, '168');
+
+boot();
 

@@ -291,14 +291,14 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 | **Web 管理面板** | `internal/panel`，前端 go:embed 单文件进二进制，零外部依赖。账号池可视化（CN/Global 分域组头 / 健康色条 / 积分量条 / 冷却倒计时）、积分到期分布、单号运维、批量任务、日志查看、明暗主题 |
 | **请求指标与脱敏日志** | 面板展示完成成功率 / HTTP 成功率 / 平均耗时 / 最近请求，响应带 `X-Request-Id`；JSONL 只归档请求元数据，不写提示词、响应正文或凭证 |
 | **浏览器内 OAuth 添加账号** | 面板「添加账号」按钮完成设备授权 → 凭证落盘 → **热加载进池（免重启）**，替代命令行 `login.sh` 流程 |
-| **在线配置编辑（热生效）** | 面板直接改 `config.json`：API 密钥 / `soft_rate` / 指纹脱敏与 system→user 兜底开关 / 池参数 / 任务排程**立即生效**；装配期字段（listen 等）保存后提示需重启。写入采用深合并 + 原子替换，保留未知键 |
+| **在线配置编辑（热生效）** | 面板直接改 `config.json`：网关 API 密钥 / 控制台密码 / `soft_rate` / 指纹脱敏与 system→user 兜底开关 / 池参数 / 任务排程**立即生效**；装配期字段（listen 等）保存后提示需重启。写入采用深合并 + 原子替换，保留未知键。控制台密码与 API 密钥分离：改 API 密钥不会把控制台踢下线 |
 | **积分任务体系** | 任务列表 / 接受 / 领取接口 + 面板弹窗；「一键完成」覆盖 **17 个任务**（对话 / 领养 / 桌面行为链 / 模板 / 灵感案例 / 画布 / 专家召唤 / 技能尝鲜 / 技能分享 / 主题 / 资料库 / 夜猫子等；本 fork 已扩到 23 个），推进进度、等待异步计分落定后**自动领奖**，纯 API 零客户端依赖 |
 | **限时补偿可观测（issue #189）** | 官方补偿（例：「模型服务异常额外补偿 500 积分」）在账号侧可见，网关改为**先查 `compensation-status` 再决定是否领**：面板「官方补偿」卡片列出待领账号 + 领取截止倒计时（≤48h 标红）+ 逐号/全量领取按钮；**查询失败的账号在卡片上显形为红色行，不会与「没有补偿」混为一谈**；每日签到排程同步走「查→领」，**状态查询失败与领取失败一律显式告警**（旧实现把「没有 / 已领 / 领取失败」三态压成同一形态，带截止日的补偿会静默过期） |
-| **首启自动生成配置** | 目录下无 `config.json` 时自动生成推荐配置（含 `crypto/rand` 随机 `api_key`），双击即开 |
+| **首启自动生成配置** | 目录下无 `config.json` 时自动生成推荐配置（含 `crypto/rand` 随机 `api_key`），双击即开；密钥只写入文件（0600），不再打印到日志 |
 | **粘性会话内容回退** | 客户端不发 `conversation_id` 时，用 `system + 首条 user` 哈希派生会话键（`d-` 前缀），通用 OpenAI 客户端也能享受粘性 |
 | **余额后台刷新** | `schedule.balance_refresh_minutes`（默认 5）周期查余额并更新池，冷却账号余额恢复自动解冻 |
 | **模型能力透出** | `/v1/models` 附带 `supported_efforts` / `default_effort` / 积分倍率 / 输入输出上限等上游真实字段 |
-| **安全加固** | 常量时间密钥比较（`internal/httpauth`）、CSP 与安全响应头、UID 白名单防路径穿越、前端属性转义修复 |
+| **安全加固** | 网关常量时间密钥比较（`internal/httpauth`）；控制台独立 PBKDF2 密码 + HttpOnly 会话 + CSRF + 登录限流；CSP 与安全响应头；UID 白名单防路径穿越；前端属性转义修复 |
 | **领养前置修复** | 上游 `travelAdopt` 缺 report 前置导致领养恒失败于 `first_buddy task not completed yet`；基线分支修正后实测 +300 到账（3/3 账号） |
 | **原生工具调用标记还原** | 上游（DeepSeek 系）的工具调用原生语法是带全角竖线的标记文本，**仅在请求声明了 `tools` 时**才被上游解析成结构化 `tool_calls`。实测 `tools` 声明在中转环节（Responses → chat/completions 等）丢失是常态，此时模型仍想调工具，标记就以纯文本落进 `content`——Codex 这类只执行结构化 `function_call` 的客户端会把它当普通正文写进会话历史，回合直接结束、工具一次都没跑。网关在出站响应里识别并还原成 `tool_calls`（流式与非流式都覆盖） |
 
@@ -366,6 +366,7 @@ flowchart LR
 | 备份、日志、时区、排障 | [运维手册](docs/operations.md) |
 | API / Responses / 搜索 | [API 端点](docs/api.md) |
 | 本地构建与测试 | [开发与测试](docs/development.md) |
+| 2026-12 密码学事件 / 控制台安全 | [安全快照与决策](docs/security-2026-12-crypto.md) |
 | 版本号 / tag / Release / GHCR | [发布与版本](docs/releases.md) |
 
 生产机连接信息与仓库级开发规范见 [`AGENTS.md`](AGENTS.md)；后者不含服务器地址或本机路径。
@@ -377,7 +378,7 @@ flowchart LR
 - **Docker + Docker Compose**（服务端部署方式，镜像内已含低权限用户与常用脚本）——或
 - **Windows / macOS / Linux 直接跑单文件二进制**（无需 Docker，见下方「Windows 单文件运行」）
 - 一个或多个已注册的 CodeBuddy 账号，用于 OAuth 登录
-- 宿主机 Go ≥ 1.22（仅从源码构建时需要）
+- 宿主机 Go ≥ 1.27.4（仅从源码构建时需要；`go.mod` 的 `go` 指令决定 TLS PQC 默认值）
 
 ### 方式〇：GHCR 镜像（免克隆免构建）
 
@@ -388,9 +389,10 @@ flowchart LR
 ```bash
 # 1. 准备配置与数据目录
 mkdir -p auths data && cp config.example.json config.json
-#    ⚠️ 务必把 config.json 里的 api_key 改成随机长串（openssl rand -hex 24）：
+#    ⚠️ 务必把 config.json 里的 api_key 改成随机长串（openssl rand -hex 32）：
 #    示例值是空串 = 不鉴权，端口映射出去等于把账号池敞开给任何人。
 #    （程序只在你"没有 config.json"时才会自动生成随机 key，cp 出来的文件不算）
+#    控制台登录与 api_key 已解耦：首次可用 api_key 登录，再在「控制台安全」设置独立密码。
 
 # 2. 拉取并运行
 docker run -d --name workbuddy2api \
@@ -417,8 +419,9 @@ cd workbuddy2api-panel
 
 # 2. 准备配置（compose 挂载此文件，缺失会导致容器启动失败）
 cp config.example.json config.json
-#    ⚠️ 务必将 api_key 改成随机长串（openssl rand -hex 24）：示例值空串 = 不鉴权。
-#    程序只在 config.json 不存在时才自动生成随机 key。
+#    ⚠️ 务必将 api_key 改成随机长串（openssl rand -hex 32）：示例值空串 = 不鉴权。
+#    程序只在 config.json 不存在时才自动生成随机 key。控制台登录可在首次登录后
+#    通过「控制台安全」设置独立密码，之后 api_key 只用于网关客户端。
 
 # 3. 启动（首次会构建镜像，约 1-2 分钟）
 docker compose up -d --build
@@ -446,7 +449,7 @@ docker compose down             # 停止并移除容器（数据在 ./auths 与 
 # 1) 下载 Release 中的 wb2api.exe，或从源码构建
 go build -trimpath -ldflags="-s -w" -o wb2api.exe ./cmd/server
 
-# 2) 直接运行：首次启动自动生成 config.json（含随机 api_key，日志打印一次）
+# 2) 直接运行：首次启动自动生成 config.json（含随机 api_key，密钥只写入文件、不再打印）
 .\wb2api.exe -config config.json
 
 # 3) 浏览器打开面板添加账号
@@ -534,6 +537,11 @@ curl -s http://localhost:7863/v1/search/messages \
 | `dns_servers` | 空 | **出站解析**用的 DNS 服务器（数组，按顺序试，都用不上才报错）；空 = 系统解析器。/etc/resolv.conf 不存在或不可用的环境（Android、精简容器）必须显式配，否则 Go 解析器会退回 `127.0.0.1:53`，查任何域名都变成"连本机 53 端口"（`dial tcp: lookup ... on [::1]:53: connection refused`）。只换 `Transport.DialContext`，不动超时与连接池；改动需重启 |
 | `server.read_timeout` | `300s` | 入站请求读取（含 body 上传）总时长上限；大上下文/文件块经反代转发超时会 400 `read body: i/o timeout`；`0` = 不限制；改动需重启（#100） |
 | `panel.package_detail_limit` | `5` | 积分构成页单账号默认展示的最早到期包数；其余未用完包与已用完包聚合折叠 |
+| `panel.auth.mode` | 空 | 控制台鉴权模式：空 = 迁移默认（有 `api_key` 走 `legacy_api_key`，否则 `none`）；`password` = 独立密码 + HttpOnly 会话；`legacy_api_key` = 旧行为；`none` = 显式关闭（仅隔离环境） |
+| `panel.auth.password_hash` | 空 | `password` 模式的 PBKDF2 哈希；用 `./wb2api -hash-password` 生成。为空表示控制台锁定、等待配置（网关 API 不受影响） |
+| `panel.auth.session_ttl` / `session_idle` | `12h` / `30m` | 控制台会话绝对时长 / 空闲超时；重启即全部失效 |
+| `panel.auth.cookie_secure` | `auto` | Cookie `Secure` 策略：`auto` 按 TLS 或可信 `X-Forwarded-Proto`；`true` / `false` 强制 |
+| `panel.auth.login_max_fails` / `login_lockout` | `5` / `15m` | 单 IP 登录失败阈值与锁定时长；另有全局限流兜底 |
 | `logging.request_archive_enabled` | `true` | 请求元数据 JSONL 归档开关；不记录提示词、响应正文或 Authorization |
 | `logging.request_retention_days` | `7` | 请求归档保留天数；超期文件在启动和周期清理时删除 |
 | `logging.request_archive_max_mb` | `100` | 请求归档总容量上限（MiB）；超限优先删除最旧文件 |
@@ -624,7 +632,7 @@ curl -s http://localhost:7863/v1/search/messages \
 
 加载顺序：JSON 文件 → `WB2A_*` 环境变量（变量非空才覆盖）：
 
-`WB2A_LISTEN` · `WB2A_API_KEY` · `WB2A_AUTH_DIR` · `WB2A_STATE_FILE` · `WB2A_DNS`(逗号分隔多个) · `WB2A_SOFT_RATE`(duration) · `WB2A_SOFT_RATE_MAX`(duration) · `WB2A_TIMEOUT_SECONDS` · `WB2A_HEADER_TIMEOUT_SECONDS` · `WB2A_IDLE_TIMEOUT_SECONDS` · `WB2A_USER_AGENT` · `WB2A_CLIENT_VERSION` · `WB2A_CLI_VERSION` · `WB2A_CLIENT_NAME` · `WB2A_DEVICE_TOKEN` · `WB2A_DEVICE_TOKEN_FILE` · `WB2A_PASSTHROUGH_IP`(bool) · `WB2A_SANITIZE_FINGERPRINTS`(bool) · `WB2A_PROMPT_MODE` · `WB2A_PROMPT_FILE` · `WB2A_PREFER_EXPIRING`(bool) · `WB2A_EXPIRING_SOON`(duration)
+`WB2A_LISTEN` · `WB2A_API_KEY` · `WB2A_PANEL_AUTH_MODE` · `WB2A_PANEL_PASSWORD_HASH` · `WB2A_AUTH_DIR` · `WB2A_STATE_FILE` · `WB2A_DNS`(逗号分隔多个) · `WB2A_SOFT_RATE`(duration) · `WB2A_SOFT_RATE_MAX`(duration) · `WB2A_TIMEOUT_SECONDS` · `WB2A_HEADER_TIMEOUT_SECONDS` · `WB2A_IDLE_TIMEOUT_SECONDS` · `WB2A_USER_AGENT` · `WB2A_CLIENT_VERSION` · `WB2A_CLI_VERSION` · `WB2A_CLIENT_NAME` · `WB2A_DEVICE_TOKEN` · `WB2A_DEVICE_TOKEN_FILE` · `WB2A_PASSTHROUGH_IP`(bool) · `WB2A_SANITIZE_FINGERPRINTS`(bool) · `WB2A_PROMPT_MODE` · `WB2A_PROMPT_FILE` · `WB2A_PREFER_EXPIRING`(bool) · `WB2A_EXPIRING_SOON`(duration)
 
 ### 按地区配置账号池调度
 
@@ -1034,7 +1042,7 @@ baseURL 指向 `<网关>/v1/search`，即可零代码接入本网关的搜索能
 http://127.0.0.1:7863/panel/
 ```
 
-鉴权与 API 同口径：`api_key` 非空时面板要求输入一次密钥（浏览器 localStorage 记住）；为空则直接可用。
+控制台登录与网关 API 已解耦：`password` 模式下使用独立控制台密码 + HttpOnly 会话 Cookie（`SameSite=Strict`、`Path=/panel`），`api_key` 只能用于 `/v1/*` 与 `/status`，不能再打开控制台；`legacy_api_key` 只是升级迁移/逃生模式，登录后可在「控制台安全」一键切到独立密码。会话默认 12 小时绝对过期、30 分钟空闲过期，重启进程即全部失效。
 界面**默认跟随系统明暗**（`prefers-color-scheme`，系统切主题时实时生效），顶栏主题按钮按「跟随系统 → 浅色 → 深色 → 跟随系统」三态循环并记住选择。左侧导航八个视图（按「观测 / 运行 / 系统」分组）：
 
 | 视图 | 功能 |
@@ -1111,7 +1119,7 @@ http://127.0.0.1:7863/panel/
 - **表格**：表头实色 + 11.5px；健康色条改为单元格内绝对定位的 3px 导轨（不占列宽），首列与卡片标题同用 18px 缩进；`th.num/td.num` 右对齐 + `tabular-nums`；账号表 / 模型表 / 任务表改为 `table-layout: fixed` + 逐列宽度预算；账号表组头用 9 个真实单元格（首列 th 宽 0 + 绝对定位内容）避开 fixed 布局的 colspan 列宽 bug，渐变放 `tr`、组头行高由 JS 按内容写回；模型目录、账号池、用量明细、积分扣除历史、请求记录一律 `.tbl-wrap.tall` 限高 + 吸顶表头（实色，滚动不透行）。
 - **开关**：配置页 14 个原生 `input[type=checkbox]` 改成纯 CSS 开关（40×22 胶囊 + 18px 滑块），**DOM 与 `name` 不变**，`collectConfig()` 零改动；`TestCSSSwitchIsCustom` 防原生方块回归。
 - **空态**：`.empty` 一套（40px 圆形图标 + 标题 + 说明 + 可选 CTA），表格内用 `.empty.inline`；账号池空态直接给「添加账号」按钮（`data-a="add"`，走同一套事件委托），分域空态按当前筛选预选 CN / Global。
-- **弹层**：`.dlg.sm/.md/.lg` 三种宽度（不再写内联 width）、16px 圆角、近不透明玻璃、分段式 tabs 与 `.vtabs` 同规格；密钥门是有 `api_key` 时的「第一屏」，带品牌区与 40px 输入框。
+- **弹层**：`.dlg.sm/.md/.lg` 三种宽度（不再写内联 width）、16px 圆角、近不透明玻璃、分段式 tabs 与 `.vtabs` 同规格；登录层是未认证时的「第一屏」，带品牌区、40px 输入框与模式提示。
 
 **动效**
 
@@ -1153,7 +1161,7 @@ http://127.0.0.1:7863/panel/
 | `title` tooltip | 43 处 | 启动时搬进 `data-tip` 并移除 `title`；380ms 延迟、focusin 也触发、滚动即隐藏；`<tr title>` 直接丢弃 |
 | 文件 / 数字 / 搜索框 / 单选 | 1 / 14 / 2 / 2 | 去掉 UA 的「选择文件」灰按钮、数字上下箭头、搜索清除 X；realm 单选改胶囊分段控件；自动填充黄底覆盖 |
 | 日期时间 | 2（用量/日志自定义范围） | 自绘月历弹层：周一开头、今天/现在快捷键、时分输入、Esc/外点关闭；原生 `datetime-local` 保留值同步，`change` 事件照旧 |
-| 弹层 | 5 个 `.veil` + 密钥门 | `role="dialog"` / `aria-modal` / `aria-labelledby`；焦点陷阱、Esc、点遮罩、`html.lock` 滚动锁；密钥门 `data-lock` 不可关闭；关闭后焦点归还触发元素 |
+| 弹层 | 5 个 `.veil` + 登录层 | `role="dialog"` / `aria-modal` / `aria-labelledby`；焦点陷阱、Esc、点遮罩、`html.lock` 滚动锁；登录层 `data-lock` 不可关闭；关闭后焦点归还触发元素 |
 | toast | — | 错误 8s / 成功 3.2s、hover 暂停、可手动关闭、同文案合并 `×N`、最多 3 条、`role=alert/status` |
 | 手机抽屉 | — | 关闭态 `visibility:hidden + inert + aria-hidden`（Tab 不再落到屏幕外导航）；打开时焦点进第一个导航项、`.main` inert；Esc 关闭后焦点回汉堡 |
 
@@ -1312,11 +1320,15 @@ python3 scripts/tps-report.py --dir data/request-logs \
 
 ### 面板接口（`/panel/api/*`）
 
-与页面同一 Bearer 鉴权，可直接脚本化调用：
+控制台 API 与页面使用同一套会话鉴权：
+- `password` 模式：先 `POST auth/login` 拿 HttpOnly Cookie，再带 Cookie + `X-WB2A-CSRF: 1` 调用；**不再接受** `Authorization: Bearer <api_key>`；
+- `legacy_api_key` 模式：会话 Cookie 或 Bearer `api_key` 都接受，仅用于迁移/脚本兼容；
+- `none` 模式：直接放行（仅隔离环境）。
 
 | 分组 | 端点 |
 |---|---|
-| 只读 | `GET overview` · `GET usage`（`hours` 或 `from`/`to`；响应含 `saved_yuan` / `priced_tokens` / `unpriced_tokens` 与 `pricing{enabled,source,updated,coverage_pct,lifetime_saved_yuan,...}`） · `GET credit_prices`（同 `hours` / `from`/`to`；`series=none|auto|hour|day`、`model=cn:xxx`、`profile=1`（只在带 `model` 的单模型请求里生效）；响应含逐模型三档价 / 峰谷 / 混合价 / 现在 / 7×24 时段表与 `tz` / `tz_offset` / `now_hour` / `now_dow`；**识别到峰谷时 `models[].input/cache/output` 是峰价**，谷价看 `off_peak`、混合价看 `mix`、全窗有效价看 `effective`）· `GET packages`（只读缓存）· `GET models`（只读缓存）· `GET model_probes` · `GET logs` · `GET request_metrics` · `GET request_logs`（`limit` / `outcome` / `account` / `model` / `upstream_model` / `model_mismatch=1` / `client_ip` / `user_agent` / `from` / `to`；条目含 `upstream_model` / `upstream_provider`）· `GET credit_history`（`limit` / `uid`）· `GET credit_trend`（`from` / `to`；走势采样点 + 实时 `current`）· `GET channel_health`（`from` / `to`；`requests` 失败率序列 + `events` 事件序列（每点带 `groups`）+ `groups` 堆叠组元数据 + `kinds` 事件表（`label/group/unit/hint/per_1k/last_at`）+ `state`（未接线为 `null`）+ `sources` 各源 `from/to/since` + `tz` + `realms` 分域 + `realm_labeled/realm_total` + `upstreams` / `upstream_totals` 上游模型分布 + `model_mismatches` / `model_mismatch_totals` 请求→实际不一致）· `GET config` · `GET tasks/scan`（只读缓存）· `GET tasks/queue` · `GET school/vouchers`（只读缓存） |
+| 控制台登录 | `GET auth/state`（公开）· `POST auth/login`（公开，body `{"secret":"..."}`，成功下发 Cookie）· `POST auth/logout` · `POST auth/password`（需会话 + `current_secret` / `new_password`，成功后旧会话全部失效） |
+| 只读 | `GET overview` · `GET usage`（`hours` 或 `from`/`to`；响应含 `saved_yuan` / `priced_tokens` / `unpriced_tokens` 与 `pricing{enabled,source,updated,coverage_pct,lifetime_saved_yuan,...}`） · `GET credit_prices`（同 `hours` / `from`/`to`；`series=none|auto|hour|day`、`model=cn:xxx`、`profile=1`（只在带 `model` 的单模型请求里生效）；响应含逐模型三档价 / 峰谷 / 混合价 / 现在 / 7×24 时段表与 `tz` / `tz_offset` / `now_hour` / `now_dow`；**识别到峰谷时 `models[].input/cache/output` 是峰价**，谷价看 `off_peak`、混合价看 `mix`、全窗有效价看 `effective`）· `GET packages`（只读缓存）· `GET models`（只读缓存）· `GET model_probes` · `GET logs` · `GET request_metrics` · `GET request_logs`（`limit` / `outcome` / `account` / `model` / `upstream_model` / `model_mismatch=1` / `client_ip` / `user_agent` / `from` / `to`；条目含 `upstream_model` / `upstream_provider`）· `GET credit_history`（`limit` / `uid`）· `GET credit_trend`（`from` / `to`；走势采样点 + 实时 `current`）· `GET channel_health`（`from` / `to`；`requests` 失败率序列 + `events` 事件序列（每点带 `groups`）+ `groups` 堆叠组元数据 + `kinds` 事件表（`label/group/unit/hint/per_1k/last_at`）+ `state`（未接线为 `null`）+ `sources` 各源 `from/to/since` + `tz` + `realms` 分域 + `realm_labeled/realm_total` + `upstreams` / `upstream_totals` 上游模型分布 + `model_mismatches` / `model_mismatch_totals` 请求→实际不一致）· `GET config`（**已脱敏**：不含 `api_key` / `password_hash`，带 `api_key_set` / `panel_password_set`）· `GET tasks/scan`（只读缓存）· `GET tasks/queue` · `GET school/vouchers`（只读缓存） |
 | 账号运维 | `POST accounts/{uid}/checkin` · `balance` · `revive` · `disable` · `pause` · `resume` · `refresh`（手动刷一次 token，回包带 `needs_relogin` / `access_usable`）· `relogin/start`（给该 uid 发一张扫码码；扫回来必须同 uid、就地改写、成功后自动解禁）· `remove`（凭证看起来仍有效时需 `?force=1`）；`POST checkin_all` · `travel_all` · `activity_all` · `keepalive_all` · `balance_all`（异步单飞）· `nicknames/sync`（低频手动同步昵称）· `packages/refresh`（异步扫描积分包明细）· `models/refresh`（防抖重探目录） |
 | 补偿 | `GET compensation`（只读内存补偿缓存，零上游请求）；`POST compensation/scan`（显式触发异步单飞扫描）；`POST accounts/{uid}/compensation`（单号领）；`POST compensation_all`（全量串行隔峰领，返回 `summary{claimed,skipped,errored,credit}`——**先看 `errored` 再看 `claimed`**，否则会把「全部查询失败」说成「没有待领补偿」） |
 | 任务 | `GET accounts/{uid}/tasks`；`POST accounts/{uid}/tasks/accept` · `accept_all` · `claim` · `auto` · `auto_all`；`POST tasks/scan_all`（异步单飞扫描）· `tasks/run_queue` · `school/vouchers/refresh`（异步查询券码） |
@@ -1327,9 +1339,12 @@ python3 scripts/tps-report.py --dir data/request-logs \
 
 **静态资源缓存协商**：面板的 `index.html` / `app.js` / `mobile.css` / `mobile.js` 都带内容哈希算出的 `ETag` 与 `Cache-Control: no-cache`——它们经 go:embed 随二进制变化，若不带缓存头，浏览器会做启发式缓存，**升级后仍在跑旧的 app.js**（表现为"后端已改、页面按钮还是老行为 / 接口 404"，只能靠清缓存恢复）。内容没变时回 304，开销可忽略。
 
-**安全响应头**：面板页面与全部 `/panel/api/*` 响应统一带 `Content-Security-Policy`（`default-src 'none'`，脚本仅同源，`frame-ancestors 'none'` 禁嵌套）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 等；前端脚本独立为同源 `app.js`，不含内联脚本与内联事件处理器（`index.html` 里禁止出现 `on*=`，由 `TestIndexHTMLNoInlineEventHandler` 守着——被 CSP 静默拦掉的内联处理器表现为「点了没反应」，密钥弹窗上那个还会让回车触发整页重载）。
+**安全响应头**：面板页面与全部 `/panel/api/*` 响应统一带 `Content-Security-Policy`（`default-src 'none'`，脚本仅同源，`frame-ancestors 'none'` 禁嵌套）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 等；面板 API 额外 `Cache-Control: no-store`。前端脚本独立为同源 `app.js`，不含内联脚本与内联事件处理器（`index.html` 里禁止出现 `on*=`，由 `TestIndexHTMLNoInlineEventHandler` 守着——被 CSP 静默拦掉的内联处理器表现为「点了没反应」，登录表单上那个还会让回车触发整页重载）。
 
-**鉴权实现**：`internal/httpauth` 统一 server 与 panel 的 Bearer 校验，使用 SHA-256 摘要 + `subtle.ConstantTimeCompare` 常量时间比较（避免逐字节比较泄露密钥信息）；上游返回的 `uid` 经白名单校验（`[A-Za-z0-9_-]`，长度 ≤64）后才用于拼凭证文件名，防止路径穿越。
+**鉴权实现**：
+- 网关 `/v1/*` 与 `/status`：`internal/httpauth` 的 SHA-256 摘要 + `subtle.ConstantTimeCompare` 常量时间比较；
+- 控制台 `password` 模式：独立密码用 `crypto/pbkdf2`（HMAC-SHA256、600k 迭代）哈希，登录后签发 32 字节随机会话 token，服务端只存 SHA-256 摘要；Cookie 为 `HttpOnly` + `SameSite=Strict` + `Path=/panel`，非 GET 写操作要求 `X-WB2A-CSRF: 1` 与同源 `Origin`；登录失败按 IP 限流并记日志（不含密码）；
+- `legacy_api_key` 只作为迁移/逃生模式，兼容旧 Bearer 脚本；`GET /panel/api/config` 不再下发 `api_key` / `password_hash`。
 
 > ⚠️ 公网部署提示：服务自身只提供明文 HTTP，**请务必置于 HTTPS 反向代理之后**（Nginx/Caddy 等）并配置访问限流；仅本机或私有网络使用时可直接运行。
 
@@ -1695,6 +1710,7 @@ WB2A_AUDIT_URL=http://127.0.0.1:7863 WB2A_AUDIT_KEY=sk-xxx \
 - **位置**：`./auths`（`auth_dir` 可配），文件名 `workbuddy-<uid>.json`
 - **内容**：明文 `accessToken` / `refreshToken` + 账号元信息（`account.uid` / `enterpriseId` / `nickname`）
 - **权限**：容器内以 `app` 用户（uid 10001）运行；token 刷新由 `SaveAtomic` 以 `0600` 原子写回（tmp + rename）；`login.sh` 落盘同样显式 `0600`（`os.open` 指定 mode + 写后 `chmod`，覆盖旧文件也不会继承宽权限）
+- **控制台凭据**：`password` 模式下 `panel.auth.password_hash` 只存 PBKDF2-HMAC-SHA256（600k 迭代、随机盐），`config.json` 仍为 `0600`；会话 token 只存内存中的 SHA-256 摘要，Cookie 为 `HttpOnly`。浏览器不再把 `api_key` 写进 `localStorage`；`GET /panel/api/config` 不再回显 `api_key` / `password_hash`。
 - **切勿提交 git**：`.gitignore` 已排除 `auths/`、`data/`、`backups/`、`config.json`、`*.key`、`*.pem`、`*.env`；公开文档在 `docs/` 与 `AGENTS.md`，其他 `*.md` 工作文档仍默认忽略
 
 ### 2. 网络暴露与日志敏感度
@@ -1702,6 +1718,7 @@ WB2A_AUDIT_URL=http://127.0.0.1:7863 WB2A_AUDIT_KEY=sk-xxx \
 - 默认监听 `:7863`，compose 暴露 `0.0.0.0:7863`，**无内置 TLS**；公网部署必须设置 `api_key`，建议前置反代 / 内网
 - 请求日志字段：序号 / 模型 / 模式 / 状态码 / **账号标签（昵称 + uid8）** / TTFB / token 数——**不含** `accessToken` / `refreshToken` / `api_key` 明文（不读取 `Authorization` 头）
 - 日志写 **stdout / stderr**（容器内进入 `docker logs`），无落盘文本日志；请求元数据另按 `logging.request_archive_*` 归档 JSONL（不含提示词、响应正文、凭证）
+- **密码学现状（2026-12）**：发布二进制已升级到 Go 1.27.4，默认 TLS 客户端在支持的对端可协商 `X25519MLKEM768`；但实测腾讯上游与 EdgeOne 公网入口仍只支持 classical，源站 nginx 已支持 hybrid。源站证书链无 P-256 CA key（CA 为 P-384），叶子 P-256 在 2027-02-27 到期前换 P-384/RSA 3072。完整时间线、实测命令和残余风险见 [docs/security-2026-12-crypto.md](docs/security-2026-12-crypto.md)。
 
 ### 3. 发布来源与合规边界
 
@@ -1777,6 +1794,16 @@ sudo chown -R 10001:10001 ./auths ./data ./config.json
 
 判据速记：单次 401/12153 不禁用；网络/5xx/429 不算吊销；网关 HTML 401 先求证；`11140`
 （账号异常行为）是封禁、重登无效；RT 判死但 access token 未过期时账号仍可用，只是不能再续期。
+
+### 控制台密码忘了 / 面板锁了怎么办？
+
+控制台现在有独立密码（`panel.auth.mode=password`），与网关 `api_key` 分离。恢复顺序：
+
+1. 在服务器上生成新哈希：`printf '%s\n' '新的控制台密码' | ./wb2api -hash-password`；
+2. 把输出填进 `config.json` 的 `panel.auth.password_hash`（`mode` 保持 `password`）；
+3. 重启 `workbuddy-panel` 服务，用新密码登录。
+
+应急回退：把 `panel.auth.mode` 改成 `legacy_api_key` 并重启，控制台会恢复用 `api_key` 登录；确认密码可用后再切回 `password`。如果启动日志报 `panel.auth.password_hash 为空`，说明 `password` 模式没有配置哈希，控制台会锁定，但 `/v1`、`/status` 仍正常。
 
 ### 系统提示词被内容策略 / 通道校验误杀怎么办？
 

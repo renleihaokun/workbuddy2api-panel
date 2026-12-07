@@ -29,11 +29,22 @@ func VerifyBearer(r *http.Request, key string) bool {
 	authz := r.Header.Get("Authorization")
 	if !strings.HasPrefix(authz, bearerPrefix) {
 		// 缺头/方案不对：仍走一次摘要比较，保持耗时形状一致。
-		subtle.ConstantTimeCompare(digest(""), digest(key))
+		_ = VerifySecret("", key)
 		return false
 	}
-	tok := authz[len(bearerPrefix):]
-	return subtle.ConstantTimeCompare(digest(tok), digest(key)) == 1
+	return VerifySecret(authz[len(bearerPrefix):], key)
+}
+
+// VerifySecret 常量时间比较“用户提供的秘密”和“期望密钥”。
+//
+// 与 VerifyBearer 共用同一套 SHA-256 摘要 + subtle.ConstantTimeCompare：
+// 面板 legacy 登录、改密码时复核当前 api_key 都走这里，避免另写一份容易漂移的
+// 字符串比较。key 为空时恒返回 false（legacy 登录不允许空 key 通过）。
+func VerifySecret(provided, key string) bool {
+	if key == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare(digest(provided), digest(key)) == 1
 }
 
 // digest 返回 s 的 SHA-256（定长 32 字节，供常量时间比较）。

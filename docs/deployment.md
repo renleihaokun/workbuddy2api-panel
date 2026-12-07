@@ -9,10 +9,11 @@ git clone https://github.com/renleihaokun/workbuddy2api-panel.git
 cd workbuddy2api-panel
 cp config.example.json config.json
 # 编辑 config.json：把 api_key 改成随机长串，并确认 TZ
-openssl rand -hex 24
+openssl rand -hex 32
 ```
 
-- `api_key` 为空 = 网关与面板都不鉴权。
+- `api_key` 为空 = 网关 `/v1/*` 与 `/status` 不鉴权；控制台是否开放由 `panel.auth.mode` 独立决定（空 mode 下有 api_key 走 legacy，没有则 none）。
+- 首次登录控制台可用 `api_key`；进「控制台安全」设置独立密码后，`api_key` 只用于网关客户端。密码哈希可用 `./wb2api -hash-password` 预生成。
 - `auths/`、`data/`、`config.json` 均属敏感数据，不能提交、不能打进公共镜像。
 - 生产环境必须有 HTTPS 反向代理或只监听内网 / 本机。
 

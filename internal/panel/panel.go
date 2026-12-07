@@ -4,8 +4,9 @@
 //
 // 设计约束：
 //   - 前端 go:embed 单文件（index.html），无任何外部构建依赖，与二进制同体部署；
-//   - 鉴权复用网关 api_key（Bearer），与 /v1/* 同一口径；api_key 为空 = 不鉴权
-//     （仅本机/私网使用）。面板 HTML 本身无秘密，可匿名加载，密钥只发给 /panel/api/*；
+//   - 控制台鉴权与网关 api_key 解耦：password 模式用独立密码 + HttpOnly 会话
+//     Cookie（见 auth.go）；legacy_api_key 仅作迁移/逃生；none 只适合隔离环境。
+//     面板 HTML 本身无秘密，可匿名加载，秘密只发给 /panel/api/*；
 //   - 不改写既有池语义：所有运维操作落到 pool 已有入口（Revive/Disable/Remove...），
 //     添加账号走 auth.SaveAtomic + pool.Add，重启后与 auths/ 目录天然对齐。
 package panel
@@ -28,9 +29,9 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/creditline"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/creditprice"
-	"github.com/linguo2625469/workbuddy2api-panel/internal/httpauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/panelauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pricing"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/reqlog"
@@ -45,7 +46,8 @@ type Config struct {
 	Upstream  *upstream.Client
 	Scheduler *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
 	AuthDir   string               // OAuth 登录完成后凭证落盘目录
-	APIKey    string               // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
+	APIKey    string               // 网关 api_key；仅 legacy_api_key 模式用于控制台登录
+	Auth      panelauth.Config     // 控制台独立鉴权（Live 为 nil 时的静态回落）
 	RedisMode string               // "upstash" / "noop"，仅观测透出
 	Version   string               // 面板版本号（展示用）
 
@@ -110,6 +112,13 @@ type Panel struct {
 	// 防「反复点添加账号不完成登录」把表撑大（见 registerLoginLocked）。
 	loginMu sync.Mutex
 	logins  map[string]loginSession
+
+	// sessions/limiter 控制台独立登录的会话表与失败限流（见 auth.go）。
+	// sessions 只存 token 摘要；limiter 按客户端 IP 计数，重启即清零。
+	authMu    sync.Mutex
+	sessions  *panelauth.SessionStore
+	limiter   *panelauth.Limiter
+	limiterID string
 
 	// taskMu/taskLocks 一键完成任务的 per-account 互斥：同一账号的任务动作
 	// （单任务 / 全量）同时只允许一条在跑。重复点击直接返回 409"仍在执行"，
@@ -345,12 +354,19 @@ func New(cfg Config) *Panel {
 	if cfg.RedisMode == "" {
 		cfg.RedisMode = "noop"
 	}
+	if cfg.Auth.Mode == "" {
+		cfg.Auth.Mode = panelauth.ResolveMode("", cfg.APIKey)
+	}
+	cfg.Auth = panelauth.NormalizeConfig(cfg.Auth)
 	p := &Panel{
-		cfg:     cfg,
-		mux:     http.NewServeMux(),
-		started: time.Now(),
-		logs:    NewRing(500),
-		logins:  map[string]loginSession{},
+		cfg:       cfg,
+		mux:       http.NewServeMux(),
+		started:   time.Now(),
+		logs:      NewRing(500),
+		logins:    map[string]loginSession{},
+		sessions:  panelauth.NewSessionStore(64),
+		limiter:   panelauth.NewLimiter(cfg.Auth.LoginMaxFails, cfg.Auth.LoginLockout),
+		limiterID: limiterKey(cfg.Auth),
 	}
 	p.routes()
 	return p
@@ -366,6 +382,12 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/controls.js", p.controlsScript)
 	p.mux.HandleFunc("GET /panel/mobile.css", p.mobileStyle)
 	p.mux.HandleFunc("GET /panel/mobile.js", p.mobileScript)
+	// 控制台登录：state/login/logout 必须公开（登录前没有会话）；
+	// 其余 /panel/api/* 全部经 withAuth。
+	p.mux.HandleFunc("GET /panel/api/auth/state", p.authState)
+	p.mux.HandleFunc("POST /panel/api/auth/login", p.authLogin)
+	p.mux.HandleFunc("POST /panel/api/auth/logout", p.authLogout)
+	p.mux.HandleFunc("POST /panel/api/auth/password", p.withAuth(p.authPassword))
 	p.mux.HandleFunc("GET /panel/api/overview", p.withAuth(p.overview))
 	p.mux.HandleFunc("GET /panel/api/logs", p.withAuth(p.logsHandler))
 	p.mux.HandleFunc("GET /panel/api/request_metrics", p.withAuth(p.requestMetrics))
@@ -428,23 +450,15 @@ func (p *Panel) routes() {
 // 与 401 错误响应全都带上（API 也可能在浏览器里被直接打开）。
 func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
+	// 面板 API 响应含账号池/配置等敏感数据，禁止浏览器与中间层缓存。
+	if strings.HasPrefix(r.URL.Path, "/panel/api/") {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	p.mux.ServeHTTP(w, r)
 }
 
-// withAuth 与 server 包同口径的 Bearer 鉴权（经 httpauth 常量时间比较）；
-// api_key 为空时放行。密钥经 livecfg 快照读取：面板里改了 api_key，下一个请求
-// 即用新值（无需重启）。
-func (p *Panel) withAuth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !httpauth.VerifyBearer(r, p.apiKey()) {
-			writeErr(w, http.StatusUnauthorized, "invalid_api_key")
-			return
-		}
-		next(w, r)
-	}
-}
-
 // apiKey 当前生效密钥（Live 优先，回落静态字段）。
+// 仅 legacy_api_key 模式与网关 /v1 鉴权使用；password 模式下控制台不认它。
 func (p *Panel) apiKey() string {
 	if p.cfg.Live != nil {
 		return p.cfg.Live.Load().APIKey
@@ -489,7 +503,8 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"version":         p.cfg.Version,
 		"uptime_sec":      int(time.Since(p.started).Seconds()),
-		"auth_required":   p.apiKey() != "",
+		"auth_required":   p.authConfig().Mode != panelauth.ModeNone,
+		"auth_mode":       string(p.authConfig().Mode),
 		"redis_mode":      p.cfg.RedisMode,
 		"sticky_sessions": sticky,
 		"total":           total,

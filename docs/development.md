@@ -4,7 +4,7 @@
 
 ## 工具链
 
-- Go：`go.mod` 声明 `go 1.22.5`；Docker 构建使用 `golang:1.23-alpine`。
+- Go：`go.mod` 声明 `go 1.27.4`（这个指令同时决定 `crypto/tls` 的 `tlsmlkem` 默认值）；Docker 构建使用 `golang:1.27.4-alpine`。不要只换本地 Go、把 `go` 指令留在 1.22。
 - Node：用于面板前端语法检查与 `scripts/check-docs.js`；仓库无前端构建步骤，前端资源通过 `go:embed` 打包。
 - Python：仅脚本 / 诊断工具需要；不是主服务运行依赖。
 - Bash：`login.sh`、`signin.sh`、`credit.sh`、`deploy-wb2api.sh`；生产脚本应保持 LF 换行。
@@ -17,7 +17,7 @@ cp config.example.json config.json
 go run ./cmd/server -config config.json
 ```
 
-浏览器打开 `http://127.0.0.1:7863/panel/`。若没有 `config.json`，首次启动会自动生成并打印随机 `api_key`。
+浏览器打开 `http://127.0.0.1:7863/panel/`。若没有 `config.json`，首次启动会自动生成随机 `api_key`（只写入文件，不再打印）；控制台首次可用该 key 登录，再在「控制台安全」设置独立密码。
 
 ## 必跑检查
 

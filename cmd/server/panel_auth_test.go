@@ -1,0 +1,157 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/panelauth"
+)
+
+func TestPanelAuthModeResolution(t *testing.T) {
+	c := Default()
+	c.APIKey = "gateway-key"
+	if err := c.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if c.PanelAuthRuntime.Mode != panelauth.ModeLegacyAPIKey {
+		t.Fatalf("mode=%q want legacy", c.PanelAuthRuntime.Mode)
+	}
+
+	c = Default()
+	if err := c.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if c.PanelAuthRuntime.Mode != panelauth.ModeNone {
+		t.Fatalf("mode=%q want none", c.PanelAuthRuntime.Mode)
+	}
+
+	c = Default()
+	c.APIKey = "gateway-key"
+	c.Panel.Auth.Mode = string(panelauth.ModePassword)
+	hash, err := panelauth.Hash("new console password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Panel.Auth.PasswordHash = hash
+	if err := c.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if c.PanelAuthRuntime.Mode != panelauth.ModePassword || c.PanelAuthRuntime.PasswordHash != hash {
+		t.Fatalf("runtime=%+v", c.PanelAuthRuntime)
+	}
+}
+
+func TestPanelAuthPasswordWithoutHashIsLockedNotFatal(t *testing.T) {
+	c := Default()
+	c.APIKey = "gateway-key"
+	c.Panel.Auth.Mode = string(panelauth.ModePassword)
+	if err := c.normalize(); err != nil {
+		t.Fatalf("password without hash must not fail startup: %v", err)
+	}
+	if c.PanelAuthRuntime.Mode != panelauth.ModePassword || c.PanelAuthRuntime.PasswordHash != "" {
+		t.Fatalf("runtime=%+v", c.PanelAuthRuntime)
+	}
+}
+
+func TestPanelAuthValidation(t *testing.T) {
+	hash, err := panelauth.Hash("valid password 123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := func() *Config {
+		c := Default()
+		c.APIKey = "gateway-key"
+		c.Panel.Auth.Mode = string(panelauth.ModePassword)
+		c.Panel.Auth.PasswordHash = hash
+		return c
+	}
+
+	c := base()
+	c.Panel.Auth.Mode = "bogus"
+	if err := c.normalize(); err == nil {
+		t.Error("invalid mode should fail")
+	}
+
+	c = base()
+	c.Panel.Auth.PasswordHash = "not-a-hash"
+	if err := c.normalize(); err == nil {
+		t.Error("invalid hash should fail")
+	}
+
+	c = base()
+	c.Panel.Auth.CookieSecure = "sometimes"
+	if err := c.normalize(); err == nil {
+		t.Error("invalid cookie_secure should fail")
+	}
+
+	c = base()
+	c.Panel.Auth.SessionTTL = "bogus"
+	if err := c.normalize(); err == nil {
+		t.Error("invalid session_ttl should fail")
+	}
+
+	c = base()
+	c.Panel.Auth.SessionTTL = "1h"
+	c.Panel.Auth.SessionIdle = "2h"
+	if err := c.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if c.PanelAuthRuntime.SessionIdle != time.Hour {
+		t.Errorf("idle=%v want clamp to ttl", c.PanelAuthRuntime.SessionIdle)
+	}
+
+	c = Default()
+	c.APIKey = ""
+	c.Panel.Auth.Mode = string(panelauth.ModeLegacyAPIKey)
+	if err := c.normalize(); err == nil {
+		t.Error("legacy mode without api_key should fail")
+	}
+}
+
+func TestPanelAuthDefaults(t *testing.T) {
+	c := Default()
+	c.APIKey = "gateway-key"
+	if err := c.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	a := c.PanelAuthRuntime
+	if a.SessionTTL != 12*time.Hour || a.SessionIdle != 30*time.Minute {
+		t.Errorf("session defaults=%v/%v", a.SessionTTL, a.SessionIdle)
+	}
+	if a.LoginMaxFails != 5 || a.LoginLockout != 15*time.Minute {
+		t.Errorf("login defaults=%d/%v", a.LoginMaxFails, a.LoginLockout)
+	}
+	if a.CookieSecure != panelauth.CookieSecureAuto {
+		t.Errorf("cookie secure=%q", a.CookieSecure)
+	}
+}
+
+func TestPanelAuthEnvOverride(t *testing.T) {
+	hash, err := panelauth.Hash("env password 123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WB2A_PANEL_AUTH_MODE", string(panelauth.ModePassword))
+	t.Setenv("WB2A_PANEL_PASSWORD_HASH", hash)
+	c := Default()
+	applyEnv(c)
+	if err := c.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if c.PanelAuthRuntime.Mode != panelauth.ModePassword || c.PanelAuthRuntime.PasswordHash != hash {
+		t.Fatalf("runtime=%+v", c.PanelAuthRuntime)
+	}
+}
+
+func TestWriteDefaultKeyIsLonger(t *testing.T) {
+	dir := t.TempDir()
+	key, err := WriteDefault(dir + "/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// sk- + 32 字节 base64url = sk- + 43 字符。
+	if !strings.HasPrefix(key, "sk-") || len(key) < 40 {
+		t.Fatalf("key=%q too short", key)
+	}
+}

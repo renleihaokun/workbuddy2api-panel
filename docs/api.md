@@ -4,10 +4,22 @@
 
 ## 鉴权
 
-- `api_key` 非空：所有业务端点要求 `Authorization: Bearer <api_key>`。
+### 网关端点
+
+- `api_key` 非空：`/v1/*` 与 `/status` 要求 `Authorization: Bearer <api_key>`。
 - `api_key` 为空：**直接放行**。只适合完全隔离的本机环境。
 - `/healthz` 恒无鉴权。
 - 鉴权摘要常量时间比较；不要用空 key 的示例配置直接暴露端口。
+
+### 控制台（`/panel/api/*`）
+
+控制台与网关已解耦，**不再复用 api_key**：
+
+- `password` 模式：先 `POST /panel/api/auth/login`（body `{"secret":"..."}`）拿 HttpOnly 会话 Cookie，后续请求带 Cookie；非 GET 写操作另需 `X-WB2A-CSRF: 1`。`Authorization: Bearer <api_key>` 会得到 401。
+- `legacy_api_key` 模式：仅迁移/逃生用，Cookie 或 Bearer `api_key` 都接受。
+- `none` 模式：无鉴权，仅隔离环境。
+- `GET /panel/api/auth/state` 公开，返回模式与是否已登录，不含任何秘密。
+- `GET /panel/api/config` 已脱敏：不含 `api_key` / `password_hash`，只给 `api_key_set` / `panel_password_set`。
 
 ## 端点总览
 
@@ -19,8 +31,8 @@
 | `/v1/search/messages` | POST | Anthropic Messages 形态的**搜索**端点 |
 | `/status` | GET | 账号池状态、模型锁池等运维数据 |
 | `/healthz` | GET | readiness（空池 / 全不可用返回 503） |
-| `/panel/` | GET | 内嵌 Web 面板 |
-| `/panel/api/*` | GET/POST | 面板自身接口，使用同一 Bearer 口径 |
+| `/panel/` | GET | 内嵌 Web 控制台（页面本身无秘密；登录层按模式显示） |
+| `/panel/api/*` | GET/POST | 控制台接口；`password` 模式用会话 Cookie + `X-WB2A-CSRF: 1`，`legacy_api_key` 才兼容 Bearer |
 
 ### 面板只读字段（1.31+）
 

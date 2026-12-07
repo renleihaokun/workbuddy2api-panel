@@ -6,8 +6,8 @@
 
 - 一个或多个本人有权使用的 CodeBuddy 账号。该网关使用 OAuth 登录，不需要也不应提供密码。
 - Docker + Docker Compose，或一个可运行的 `wb2api` 单文件二进制。
-- 仅从源码构建时需要 Go ≥ 1.22；CI 构建镜像使用 Go 1.23。
-- 选择 `api_key` 随机长串。示例配置中的 `""` 表示**不鉴权**，只适合完全隔离的本机环境。
+- 仅从源码构建时需要 Go ≥ 1.27.4；CI 构建镜像使用 Go 1.27.4。
+- 选择 `api_key` 随机长串。示例配置中的 `""` 表示**网关不鉴权**，只适合完全隔离的本机环境。控制台是否开放由 `panel.auth.mode` 独立决定。
 
 ## 方式 A：Docker Compose
 
@@ -17,7 +17,7 @@ cd workbuddy2api-panel
 
 cp config.example.json config.json
 # 编辑 config.json，把 api_key 改成随机长串：
-openssl rand -hex 24
+openssl rand -hex 32
 
 docker compose up -d --build
 docker compose ps
@@ -36,7 +36,7 @@ docker compose ps
 # 浏览器打开 http://127.0.0.1:7863/panel/
 ```
 
-第一次启动若没有 `config.json`，程序会自动生成一份并写入随机 `api_key`；日志只打印一次。也可以先复制 `config.example.json` 再手动填写，但务必替换空密钥。
+第一次启动若没有 `config.json`，程序会自动生成一份并写入随机 `api_key`；密钥只写入文件（`0600`），不再打印到日志。也可以先复制 `config.example.json` 再手动填写，但务必替换空密钥。控制台首次可用 `api_key` 登录，进「控制台安全」设置独立密码后，`api_key` 只用于网关客户端。
 
 ## 添加账号
 

@@ -14,10 +14,30 @@ import (
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/batch"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/panelauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/prompt"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
+
+// PanelAuthConfig 控制台独立鉴权的 JSON 形态。
+//
+// 为什么和网关 api_key 分开：api_key 是给 /v1/* 客户端用的，控制台是管理员
+// 入口。两者共用一个长期密钥时，任何拿到 api_key 的客户端都能读配置、删账号；
+// 轮换 api_key 还会把控制台一起踢下线。
+type PanelAuthConfig struct {
+	// Mode 空串 = 迁移默认：有 api_key 走 legacy_api_key，否则 none。
+	// 显式值：legacy_api_key / password / none。
+	Mode string `json:"mode"`
+	// PasswordHash pbkdf2-sha256$<iter>$<salt>$<hash>；password 模式下为空表示
+	// “控制台尚未配置密码”，面板锁定但网关 API 照常。
+	PasswordHash  string `json:"password_hash"`
+	SessionTTL    string `json:"session_ttl"`     // 默认 "12h"
+	SessionIdle   string `json:"session_idle"`    // 默认 "30m"
+	CookieSecure  string `json:"cookie_secure"`   // auto / true / false
+	LoginMaxFails int    `json:"login_max_fails"` // 默认 5，1-20
+	LoginLockout  string `json:"login_lockout"`   // 默认 "15m"
+}
 
 // Config 顶层配置。
 type Config struct {
@@ -32,6 +52,8 @@ type Config struct {
 	Panel struct {
 		// PackageDetailLimit 积分构成页单账号默认展示的最近到期包数；<=0 回落 5。
 		PackageDetailLimit int `json:"package_detail_limit"`
+		// Auth 控制台独立登录（与网关 api_key 解耦）。
+		Auth PanelAuthConfig `json:"auth"`
 	} `json:"panel"`
 
 	Logging struct {
@@ -265,8 +287,8 @@ type Config struct {
 		BatchConcurrency int `json:"batch_concurrency"`
 		// BatchDelayMinMs / BatchDelayMaxMs 控制面批量任务相邻账号之间的随机停顿（毫秒）。
 		// 缺席默认 800~2000ms；显式设为 0 可关闭间隔；面板保存后热生效。
-		BatchDelayMinMs *int `json:"batch_delay_min_ms"`
-		BatchDelayMaxMs *int `json:"batch_delay_max_ms"`
+		BatchDelayMinMs    *int   `json:"batch_delay_min_ms"`
+		BatchDelayMaxMs    *int   `json:"batch_delay_max_ms"`
 		BreakerThreshold   int    `json:"breaker_threshold"`    // 连续失败次数触发熔断，默认 3
 		BreakerCooldown    string `json:"breaker_cooldown"`     // 基础熔断时长，默认 "30m"
 		BreakerCooldownMax string `json:"breaker_cooldown_max"` // 指数退避封顶，默认 "6h"
@@ -360,6 +382,10 @@ type Config struct {
 	// BatchDelayMinDur / BatchDelayMaxDur 解析后的控制面批量任务账号间随机停顿区间。
 	BatchDelayMinDur time.Duration `json:"-"`
 	BatchDelayMaxDur time.Duration `json:"-"`
+
+	// PanelAuthRuntime 控制台鉴权解析结果（mode / hash / 会话 / 限流），
+	// 由 normalizePanelAuth 填充；面板与 livecfg 只读这份。
+	PanelAuthRuntime panelauth.Config `json:"-"`
 }
 
 // defaultJitterMinutes 账号时刻抖动的默认窗口（分钟）。
@@ -379,6 +405,14 @@ func Default() *Config {
 	c.Cooldown.SoftRateMax = "2h"
 	c.Server.ReadTimeout = "300s"
 	c.Panel.PackageDetailLimit = 5
+	// 控制台鉴权默认值：mode 留空（迁移期按 api_key 推导），其余参数先给安全默认。
+	// 不在这里默认 password：老配置升级后仍要能用原 api_key 登录一次，再在面板里
+	// 一键设独立密码；显式 password 的部署由 config.example.json / 文档引导。
+	c.Panel.Auth.SessionTTL = "12h"
+	c.Panel.Auth.SessionIdle = "30m"
+	c.Panel.Auth.CookieSecure = panelauth.CookieSecureAuto
+	c.Panel.Auth.LoginMaxFails = panelauth.DefaultLoginMaxFails
+	c.Panel.Auth.LoginLockout = "15m"
 	c.Logging.RequestArchiveEnabled = true
 	c.Logging.RequestRetentionDays = 7
 	c.Logging.RequestArchiveMaxMB = 100
@@ -504,9 +538,10 @@ func ParseConfig(raw []byte) (*Config, error) {
 // WriteDefault 在 path 落一份推荐配置（首次运行自动生成，双击即开免手工复制样例）。
 // 值取自 Default()（含超时/熔断/签到排程等推荐值），api_key 用 crypto/rand 随机生成：
 // 安全默认优于示例占位符（listen 绑定 0.0.0.0，空 key 会把网关裸暴露给局域网）。
-// 返回生成的 key 供启动日志透出。已存在时经 O_EXCL 原子拒绝，绝不改写用户配置。
+// 返回生成的 key 供调用方/测试使用；生产启动日志不再打印 key 明文。
+// 已存在时经 O_EXCL 原子拒绝，绝不改写用户配置。
 func WriteDefault(path string) (string, error) {
-	raw := make([]byte, 18)
+	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", fmt.Errorf("gen api_key: %w", err)
 	}
@@ -547,6 +582,12 @@ func applyEnv(c *Config) {
 	}
 	if v := os.Getenv("WB2A_STATE_FILE"); v != "" {
 		c.StateFile = v
+	}
+	if v := os.Getenv("WB2A_PANEL_AUTH_MODE"); v != "" {
+		c.Panel.Auth.Mode = v
+	}
+	if v := os.Getenv("WB2A_PANEL_PASSWORD_HASH"); v != "" {
+		c.Panel.Auth.PasswordHash = v
 	}
 	if v := os.Getenv("WB2A_SOFT_RATE"); v != "" {
 		c.Cooldown.SoftRate = v
@@ -835,7 +876,89 @@ func (c *Config) normalize() error {
 	if err := c.validateScheduleHours(); err != nil {
 		return err
 	}
+	if err := c.normalizePanelAuth(); err != nil {
+		return err
+	}
 	return c.normalizePrompt()
+}
+
+// normalizePanelAuth 解析控制台鉴权：模式、PBKDF2 哈希、会话时长、Cookie 策略、
+// 登录限流参数。规则：
+//   - 空 mode：有 api_key → legacy_api_key（旧行为），否则 none；
+//   - 显式 legacy_api_key 但 api_key 为空 → 报错（否则等于无凭据放行）；
+//   - 显式 password 但 hash 为空 → 合法但锁定（不能因为控制台没配密码让网关启动失败）；
+//   - 非法 mode / cookie_secure / 时长 / hash 格式 → fail fast。
+func (c *Config) normalizePanelAuth() error {
+	configured, err := panelauth.ParseMode(c.Panel.Auth.Mode)
+	if err != nil {
+		return err
+	}
+	mode := configured
+	if mode == "" {
+		mode = panelauth.ResolveMode("", c.APIKey)
+	}
+	if mode == panelauth.ModeLegacyAPIKey && c.APIKey == "" {
+		return fmt.Errorf("panel.auth.mode=legacy_api_key 但 api_key 为空；请设置 api_key，或改用 none / password")
+	}
+
+	// 空串 = 未配置 → 回落默认；与项目其他时长字段保持同一风格。
+	ttlStr := strings.TrimSpace(c.Panel.Auth.SessionTTL)
+	if ttlStr == "" {
+		ttlStr = "12h"
+		c.Panel.Auth.SessionTTL = ttlStr
+	}
+	idleStr := strings.TrimSpace(c.Panel.Auth.SessionIdle)
+	if idleStr == "" {
+		idleStr = "30m"
+		c.Panel.Auth.SessionIdle = idleStr
+	}
+	lockoutStr := strings.TrimSpace(c.Panel.Auth.LoginLockout)
+	if lockoutStr == "" {
+		lockoutStr = "15m"
+		c.Panel.Auth.LoginLockout = lockoutStr
+	}
+	ttl, err := time.ParseDuration(ttlStr)
+	if err != nil {
+		return fmt.Errorf("panel.auth.session_ttl: %w", err)
+	}
+	idle, err := time.ParseDuration(idleStr)
+	if err != nil {
+		return fmt.Errorf("panel.auth.session_idle: %w", err)
+	}
+	lockout, err := time.ParseDuration(lockoutStr)
+	if err != nil {
+		return fmt.Errorf("panel.auth.login_lockout: %w", err)
+	}
+	if ttl <= 0 || idle <= 0 || lockout <= 0 {
+		return fmt.Errorf("panel.auth.session_ttl / session_idle / login_lockout 必须为正时长")
+	}
+	cfg := panelauth.NormalizeConfig(panelauth.Config{
+		Mode:          mode,
+		PasswordHash:  strings.TrimSpace(c.Panel.Auth.PasswordHash),
+		SessionTTL:    ttl,
+		SessionIdle:   idle,
+		CookieSecure:  strings.TrimSpace(c.Panel.Auth.CookieSecure),
+		LoginMaxFails: c.Panel.Auth.LoginMaxFails,
+		LoginLockout:  lockout,
+	})
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if cfg.SessionIdle != idle {
+		// idle > ttl 时把钳制结果写回，避免面板回显一个运行时并不生效的值。
+		c.Panel.Auth.SessionIdle = cfg.SessionIdle.String()
+	}
+	c.PanelAuthRuntime = cfg
+	if c.Panel.Auth.CookieSecure == "" {
+		c.Panel.Auth.CookieSecure = cfg.CookieSecure
+	}
+	if c.Panel.Auth.LoginMaxFails <= 0 {
+		c.Panel.Auth.LoginMaxFails = cfg.LoginMaxFails
+	}
+	if configured != "" {
+		c.Panel.Auth.Mode = string(mode)
+	}
+	return nil
 }
 
 // normalizeBatchDelay 归一把控制面批量任务账号间随机停顿区间：缺席默认 800~2000ms，
