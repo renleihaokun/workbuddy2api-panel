@@ -131,6 +131,7 @@ func (s *Scheduler) travelOne(a *auth.Auth) {
 	case travelStateIdle:
 		s.travelDepart(a, ts)
 	case travelStateTraveling:
+		s.cfg.Pool.NoteBackgroundTask(a.UID, "旅行:在途")
 		log.Printf("travel %s: skip (traveling record=%d)", logfmt.Label(a.UID, a.Nickname), ts.RecordID)
 	default:
 		log.Printf("travel %s: skip (unknown state %q)", logfmt.Label(a.UID, a.Nickname), ts.State)
@@ -140,6 +141,7 @@ func (s *Scheduler) travelOne(a *auth.Auth) {
 // travelDepart 空闲且未达当日上限时派出（每日 1 次，自然日 00:00 CST 重置）。
 func (s *Scheduler) travelDepart(a *auth.Auth, ts *upstream.TravelState) {
 	if ts.DailyLimitReached {
+		s.cfg.Pool.NoteBackgroundTask(a.UID, "旅行:今日已派")
 		log.Printf("travel %s: skip (daily limit reached)", logfmt.Label(a.UID, a.Nickname))
 		return
 	}
@@ -147,6 +149,7 @@ func (s *Scheduler) travelDepart(a *auth.Auth, ts *upstream.TravelState) {
 		log.Printf("travel %s: depart: %v", logfmt.Label(a.UID, a.Nickname), err)
 		return
 	}
+	s.cfg.Pool.NoteBackgroundTask(a.UID, "旅行:派出")
 	log.Printf("travel %s: depart ok location=%d", logfmt.Label(a.UID, a.Nickname), travelLocationID)
 }
 
@@ -161,6 +164,7 @@ func (s *Scheduler) travelClaim(a *auth.Auth, ts *upstream.TravelState) {
 		log.Printf("travel %s: claim record=%d: %v", logfmt.Label(a.UID, a.Nickname), ts.RecordID, err)
 		return
 	}
+	s.cfg.Pool.NoteBackgroundTask(a.UID, "旅行:领奖")
 	log.Printf("travel %s: claim ok record=%d reward=%d", logfmt.Label(a.UID, a.Nickname), ts.RecordID, reward)
 }
 
@@ -188,9 +192,11 @@ func (s *Scheduler) travelAdopt(a *auth.Auth) {
 	err := s.cfg.Upstream.BuddyFirst(a)
 	switch {
 	case err == nil:
+		s.cfg.Pool.NoteBackgroundTask(a.UID, "旅行:领养")
 		log.Printf("travel %s: adopt ok (+300 credits)", logfmt.Label(a.UID, a.Nickname))
 	case upstream.IsBuddyTaskIncomplete(err):
 		s.markAdoptTried(a.UID)
+		s.cfg.Pool.NoteBackgroundTask(a.UID, "旅行:未达门槛")
 		log.Printf("travel %s: adopt skipped (conversation threshold not reached, retry tomorrow)", logfmt.Label(a.UID, a.Nickname))
 	default:
 		log.Printf("travel %s: adopt: %v", logfmt.Label(a.UID, a.Nickname), err)

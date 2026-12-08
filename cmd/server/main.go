@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/apikeys"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/atomicfile"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
@@ -42,7 +43,7 @@ import (
 )
 
 // appVersion 网关版本（fork 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.38.1-panel"
+const appVersion = "1.40.0-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -321,6 +322,7 @@ func main() {
 	// live 承载可热改字段（api_key/soft_rate/脱敏开关），面板保存配置时在线替换。
 	live := livecfg.New(livecfg.Snapshot{
 		APIKey:                cfg.APIKey,
+		EnvAPIKeyOverride:     cfg.EnvAPIKeyOverride,
 		PanelAuth:             cfg.PanelAuthRuntime,
 		SoftCooldown:          cfg.SoftRateDur,
 		SanitizeFingerprints:  cfg.Features.SanitizeBlacklistFingerprints,
@@ -444,17 +446,29 @@ func main() {
 	up.SetChannelEvents(channelStats.IncN)
 	log.Printf("[channelstat] 反代通道事件计数器已启用: %s", stateSibling(cfg.StateFile, "channel-stats.json"))
 
+	keyStorePath := stateSibling(cfg.StateFile, "api-keys.json")
+	keyStore := apikeys.NewStore(keyStorePath)
+	keyStore.Start()
+	defer keyStore.Stop()
+
 	pn := panel.New(panel.Config{
-		Pool:        p,
-		Usage:       rec,
-		Pricing:     prices,
-		CreditPrice: creditPrice,
-		RequestLog:  requestLog,
-		Upstream:    up,
-		Scheduler:   sch,
-		AuthDir:     cfg.AuthDir,
+		Pool:              p,
+		Usage:             rec,
+		Pricing:           prices,
+		CreditPrice:       creditPrice,
+		RequestLog:        requestLog,
+		Upstream:          up,
+		Scheduler:         sch,
+		AuthDir:           cfg.AuthDir,
+		APIKeys:           keyStore,
+		EnvAPIKeyOverride: cfg.EnvAPIKeyOverride,
+		ClearLegacyAPIKey: func() error {
+			_, err := saveConfig([]byte(`{"api_key":""}`), *cfgPath, live, p, up, sch)
+			return err
+		},
 		APIKey:      cfg.APIKey,
 		Auth:        cfg.PanelAuthRuntime,
+		SessionFile: stateSibling(cfg.StateFile, "panel-sessions.json"),
 		RedisMode:   redisMode,
 		StickyCount: sessCount,
 		Version:     appVersion,
@@ -493,6 +507,7 @@ func main() {
 		Pool:         p,
 		Upstream:     up,
 		APIKey:       cfg.APIKey,
+		APIKeys:      keyStore,
 		Session:      sessRouter,
 		StickyCount:  sessCount,
 		RedisMode:    redisMode,
@@ -572,24 +587,29 @@ func main() {
 		// （长流式生成合法时长可达数分钟，全局 WriteTimeout 会误杀在途 SSE）。
 		IdleTimeout: 120 * time.Second,
 	}
+	defer pn.FlushSessions()
 	go func() {
 		<-ctx.Done()
+		pn.FlushSessions()
+		_ = keyStore.Flush()
 		p.Flush() // 信号触发：先落盘再做优雅停机
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	// 空 api_key = 网关与面板双双不鉴权（httpauth 的既有语义）。这是个很容易踩的
-	// 部署坑：cp config.example.json 后忘记改 key，端口再一映射就成公开服务。
-	// 启动即喊一嗓子，别让"忘了填"静默通过。
-	if cfg.APIKey == "" {
-		log.Printf("WARN: api_key 为空 —— 网关 /v1/* 与 /status 不鉴权，任何能访问 %s 的人都能调用接口。"+
-			"公网/内网暴露前请设置 api_key（例如 `openssl rand -hex 32`），或删掉配置文件让程序自动生成随机 key。"+
-			"控制台是否开放由 panel.auth.mode 独立决定。", cfg.Listen)
+	totKeys, enKeys := keyStore.Counts()
+	if keyStore.PersistBlocked() {
+		log.Printf("ERROR: [apikeys] 密钥文件读取/解析失败，已进入写入保护与 fail-closed 鉴权模式（托管密钥校验一律返回 401，仅兼容 api_key 若非空仍可用），请修复或从备份恢复。")
+	} else if cfg.APIKey == "" && totKeys == 0 {
+		log.Printf("WARN: 未配置网关 API Key（api_key 为空且无托管密钥）—— /v1/* 与 /status 不鉴权，任何能访问 %s 的人都能调用接口。"+
+			"请在面板「API 密钥」新建密钥或设置 api_key。", cfg.Listen)
+	} else if cfg.APIKey == "" && totKeys > 0 && enKeys == 0 {
+		log.Printf("WARN: 托管 API Key 共 %d 把但当前全部已停用（且无兼容 api_key）—— 网关 /v1/* 与 /status 将一律返回 401（fail-closed）直至至少启用一把密钥。", totKeys)
 	}
 	logPanelAuth(cfg)
-	log.Printf("workbuddy2api listening on %s (api_key=%v)，管理面板 http://127.0.0.1%s/panel/", cfg.Listen, cfg.APIKey != "", panelListenPath(cfg.Listen))
+	log.Printf("workbuddy2api listening on %s (managed_keys=%d/%d, legacy_api_key=%v)，管理面板 http://127.0.0.1%s/panel/",
+		cfg.Listen, enKeys, totKeys, cfg.APIKey != "", panelListenPath(cfg.Listen))
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("http: %v", err)
 	}
@@ -711,7 +731,11 @@ func logPanelAuth(cfg *Config) {
 				"运行 `./wb2api -hash-password` 生成哈希并填入 config.json；紧急回退可改 legacy_api_key（需 api_key 非空）或 none。")
 			return
 		}
-		log.Printf("面板鉴权: 独立控制台密码（会话 %s / 空闲 %s；api_key 不再用于控制台）", a.SessionTTL, a.SessionIdle)
+		idleLabel := "关闭"
+		if a.SessionIdle > 0 {
+			idleLabel = a.SessionIdle.String()
+		}
+		log.Printf("面板鉴权: 独立控制台密码（会话 %s / 空闲 %s；api_key 不再用于控制台）", a.SessionTTL, idleLabel)
 	case panelauth.ModeLegacyAPIKey:
 		log.Printf("WARN: 面板鉴权为 legacy_api_key —— 控制台仍复用 api_key，持有网关密钥即可改配置/删账号。" +
 			"登录面板后到「控制台安全」设置独立密码即可完成解耦。")
@@ -825,6 +849,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	// 4) 热应用：能立即生效的字段全部应用，并列出仍需重启的字段。
 	live.Store(livecfg.Snapshot{
 		APIKey:                newCfg.APIKey,
+		EnvAPIKeyOverride:     newCfg.EnvAPIKeyOverride,
 		PanelAuth:             newCfg.PanelAuthRuntime,
 		SoftCooldown:          newCfg.SoftRateDur,
 		SanitizeFingerprints:  newCfg.Features.SanitizeBlacklistFingerprints,
@@ -939,15 +964,22 @@ func restartRequiredFields(c *Config) []string {
 // api_key 为空 + env key 的部署也能正常保存配置，且 live 不会丢 key。
 func parseSavedConfig(merged map[string]any) (*Config, error) {
 	parseMap := merged
+	envOverride := false
 	if envKey := strings.TrimSpace(os.Getenv("WB2A_API_KEY")); envKey != "" {
 		parseMap = make(map[string]any, len(merged)+1)
 		for k, v := range merged {
 			parseMap[k] = v
 		}
 		parseMap["api_key"] = envKey
+		envOverride = true
 		log.Printf("WARN: WB2A_API_KEY 覆盖了面板保存的 api_key；运行时以环境变量为准（盘上值保留）")
 	}
-	return ParseConfig(mergedJSON(parseMap))
+	cfg, err := ParseConfig(mergedJSON(parseMap))
+	if err != nil {
+		return nil, err
+	}
+	cfg.EnvAPIKeyOverride = envOverride
+	return cfg, nil
 }
 
 func mergeConfigMaps(cur, incoming map[string]any) map[string]any {

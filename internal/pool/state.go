@@ -177,6 +177,14 @@ func (p *Pool) NeedsReloginCount() int {
 	return n
 }
 
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	v := t
+	return &v
+}
+
 // ClearSessionDead 清连续 12153 计数——账号被证明未死的任何时刻调用：
 // refresh 成功（RunKeepaliveNow）、chat 成功（NoteSuccess）、手工复活（ReviveDisabled）。
 func (p *Pool) ClearSessionDead(uid string) {
@@ -737,26 +745,33 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		// 拷贝一份：List 返回后 JSON 序列化在锁外进行，不能与 NoteModelCost 的
 		// 原地扣减共享底层数组（数据竞争）。
 		CreditsExpiryBuckets: append([]ExpiryBucket(nil), e.expiryBuckets...),
-		Cooling:                  now.Before(e.until) || now.Before(e.breakerUntil),
-		Disabled:                 e.disabled,
-		DisabledKind:             e.disabledKind,
-		NeedsRelogin:             e.disabled && e.disabledKind == DisableKindSessionDead,
-		RefreshTokenDead:         !e.rtDeadAt.IsZero(),
-		Paused:                   e.paused,
-		SuccessCount:             e.successCount,
-		ErrTotal:                 e.errTotal,
-		CheckinDone:              e.lastCheckinDay == now.Format("2006-01-02"),
-		TokenUsage:               e.tokenUsage,
-		LastSuccessTime:          e.lastSuccess,
-		LastErrTime:              e.lastErr,
-		Until:                    e.until,
-		SoftStreak:               e.softStreak,
-		ModelCosts:               p.modelCostsStatusLocked(e, now),
-		ConsecutiveFails:         e.consecutiveFails,
-		DegradeUntil:             e.degradeUntil,
-		InFlight:                 int(e.inFlight.Load()),
-		BreakerFails:             e.fails,
-		BreakerUntil:             e.breakerUntil,
+		Cooling:              now.Before(e.until) || now.Before(e.breakerUntil),
+		Disabled:             e.disabled,
+		DisabledKind:         e.disabledKind,
+		NeedsRelogin:         e.disabled && e.disabledKind == DisableKindSessionDead,
+		RefreshTokenDead:     !e.rtDeadAt.IsZero(),
+		Paused:               e.paused,
+		SuccessCount:         e.successCount,
+		ErrTotal:             e.errTotal,
+		CheckinDone:          e.lastCheckinDay == now.Format("2006-01-02"),
+		LastCheckinAt:        timePtr(e.lastCheckinAt),
+		LastCheckinStatus:    e.lastCheckinStatus,
+		LastBalanceAt:        timePtr(e.lastBalanceAt),
+		LastKeepaliveAt:      timePtr(e.lastKeepaliveAt),
+		LastKeepaliveStatus:  e.lastKeepaliveStatus,
+		LastTaskAt:           timePtr(e.lastTaskAt),
+		LastTaskSummary:      e.lastTaskSummary,
+		TokenUsage:           e.tokenUsage,
+		LastSuccessTime:      e.lastSuccess,
+		LastErrTime:          e.lastErr,
+		Until:                e.until,
+		SoftStreak:           e.softStreak,
+		ModelCosts:           p.modelCostsStatusLocked(e, now),
+		ConsecutiveFails:     e.consecutiveFails,
+		DegradeUntil:         e.degradeUntil,
+		InFlight:             int(e.inFlight.Load()),
+		BreakerFails:         e.fails,
+		BreakerUntil:         e.breakerUntil,
 	}
 	// RT 判死时刻与 AT 到期时刻放在字面量外：两者都需要零值判断。
 	// 锁序：p.mu(R) → a.mu（ExpiresAtValue）；反向路径不存在——刷新/落盘的 a.mu 临界区

@@ -26,19 +26,20 @@ const (
 	ModeNone Mode = "none"
 )
 
-// 默认值：控制台会话绝对 12 小时、空闲 30 分钟；登录失败 5 次锁 15 分钟。
+// 默认值：控制台会话绝对 30 天（720h）、默认关闭空闲踢出；登录失败 5 次锁 15 分钟。
 const (
-	DefaultSessionTTL     = 12 * time.Hour
-	DefaultSessionIdle    = 30 * time.Minute
-	DefaultLoginMaxFails  = 5
-	DefaultLoginLockout   = 15 * time.Minute
-	MaxLoginMaxFails      = 20
-	minSessionTTL         = time.Minute
-	minLoginLockout       = time.Minute
-	CookieSecureAuto      = "auto"
-	CookieSecureAlways    = "true"
-	CookieSecureNever     = "false"
-	defaultSessionBacklog = 64
+	DefaultSessionTTL                   = 30 * 24 * time.Hour
+	DefaultSessionIdle    time.Duration = 0
+	DefaultLoginMaxFails                = 5
+	DefaultLoginLockout                 = 15 * time.Minute
+	MaxLoginMaxFails                    = 20
+	MinSessionTTL                       = time.Minute
+	minSessionTTL                       = MinSessionTTL
+	minLoginLockout                     = time.Minute
+	CookieSecureAuto                    = "auto"
+	CookieSecureAlways                  = "true"
+	CookieSecureNever                   = "false"
+	defaultSessionBacklog               = 128
 )
 
 // Config 控制台鉴权运行期配置（已解析成 duration）。
@@ -89,7 +90,7 @@ func NormalizeConfig(c Config) Config {
 	if c.SessionTTL <= 0 {
 		c.SessionTTL = DefaultSessionTTL
 	}
-	if c.SessionIdle <= 0 {
+	if c.SessionIdle < 0 {
 		c.SessionIdle = DefaultSessionIdle
 	}
 	if c.SessionIdle > c.SessionTTL {
@@ -134,8 +135,8 @@ func (c Config) Validate() error {
 	if c.SessionTTL < minSessionTTL {
 		return fmt.Errorf("panel.auth.session_ttl: 不能小于 %s", minSessionTTL)
 	}
-	if c.SessionIdle <= 0 {
-		return fmt.Errorf("panel.auth.session_idle: 必须为正时长")
+	if c.SessionIdle < 0 {
+		return fmt.Errorf("panel.auth.session_idle: 不能为负时长")
 	}
 	if c.LoginLockout < minLoginLockout {
 		return fmt.Errorf("panel.auth.login_lockout: 不能小于 %s", minLoginLockout)

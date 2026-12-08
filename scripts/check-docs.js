@@ -52,6 +52,8 @@ if (config) {
       check(has(config.panel.auth, key), `config.example.json 含 panel.auth.${key}`);
     }
     check(config.panel.auth.password_hash === '', 'config.example.json 不包含真实控制台密码哈希');
+    check(config.panel.auth.session_ttl === '720h', 'config.example.json 默认 session_ttl 为 720h');
+    check(config.panel.auth.session_idle === '0', 'config.example.json 默认 session_idle 为 0');
   }
 
   // go 指令决定 crypto/tls 的 tlsmlkem 默认值；只升级编译器不改它，PQC 仍可能默认关闭。
@@ -60,13 +62,21 @@ if (config) {
   check(goVersion.length === 2 && (goVersion[0] > 1 || goVersion[1] >= 24),
     'go.mod 的 go 指令 >= 1.24（保证 X25519MLKEM768 默认可用）');
   check(/FROM golang:1\.2[7-9]/.test(read('Dockerfile')), 'Dockerfile 使用 Go 1.27+ 构建镜像');
+  check(!readme.includes('Go-1.22.5'), 'README 徽标不再停留在 Go-1.22.5');
+  const panelHtml = read('internal/panel/index.html');
+  check(!panelHtml.includes('id="cfgKey"'), '配置表单不再包含 #cfgKey（API 密钥已独立管理）');
+  check(panelHtml.includes('id="view-keys"'), '面板包含独立 #view-keys 多密钥视图');
+  check(panelHtml.includes('id="batchGateBanner"'), '面板包含 #batchGateBanner 批量掉号横幅');
   check(!read('internal/panel/app.js').includes("localStorage.getItem('wb2api.key')"),
     '面板前端不再从 localStorage 读取 api_key');
   check(read('README.md').includes('控制台登录'), 'README 说明独立控制台登录');
   check(!read('README.md').includes('与页面同一 Bearer 鉴权'), 'README 不再声称面板与页面同一 Bearer 鉴权');
   check(exists('docs/security-2026-12-crypto.md'), '存在 2026-12 密码学事件安全文档');
   check(read('AGENTS.md').includes('独立复核'), 'AGENTS.md 写明独立复核门禁');
-  check(read('docs/releases.md').includes('重要迁移版本'), 'docs/releases.md 标注重要迁移版本');
+  const releases = read('docs/releases.md');
+  check(releases.includes('重要迁移版本'), 'docs/releases.md 标注重要迁移版本');
+  check(releases.includes('1.40.0-panel'), 'docs/releases.md 包含 1.40.0-panel 说明');
+  check(!releases.includes('1.39.'), 'docs/releases.md 不再引用已废弃的 1.39.x 分支');
 }
 
 for (const rel of [

@@ -886,16 +886,17 @@ func (s *Scheduler) runCheckinAt(now time.Time, scheduled bool) {
 			if err := s.cfg.Upstream.DailyCheckin(a); err != nil {
 				// "今天已签到"是幂等成功（上游对重复签到返回 code!=0），不再当失败打 error 行。
 				if upstream.IsAlreadyCheckin(err) {
-					s.cfg.Pool.NoteCheckinDone(st.UID)
+					s.cfg.Pool.NoteCheckinResult(st.UID, "already")
 					log.Printf("checkin %s: 今天已签到（幂等）", logfmt.Label(st.UID, st.Nickname))
 				} else {
+					s.cfg.Pool.NoteCheckinResult(st.UID, "error")
 					log.Printf("checkin %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 				}
 				// 其余业务错误也继续走余额查询
 			} else {
 				// 首次签到成功此前静默——排查「签到到底跑没跑」时无迹可循（幂等行只在
 				// 重复触发时出现），成功也落一行。
-				s.cfg.Pool.NoteCheckinDone(st.UID)
+				s.cfg.Pool.NoteCheckinResult(st.UID, "ok")
 				log.Printf("checkin %s: 签到成功", logfmt.Label(st.UID, st.Nickname))
 			}
 		}
@@ -1014,9 +1015,11 @@ func (s *Scheduler) runActivityBody(ctx context.Context, scheduled bool) {
 		first = false
 		cid := session.NewTimeOrderedID()
 		if err := s.cfg.Upstream.ReportChatActivity(a, cid, session.NewMessageID()); err != nil {
+			s.cfg.Pool.NoteBackgroundTask(a.UID, "活跃上报:失败")
 			log.Printf("activity %s: %v", logfmt.Label(a.UID, a.Nickname), err)
 			continue
 		}
+		s.cfg.Pool.NoteBackgroundTask(a.UID, "活跃上报:成功")
 		s.checkActivityStreak(a) // 上报成功 → 回读 streak 自检
 	}
 }
@@ -1103,11 +1106,13 @@ func (s *Scheduler) runKeepalive(scheduled bool) {
 		}
 		// 已知 RT 已死但 AT 仍有效时，不再重复撞 refresh 端点；等用户扫码重登或 AT 到期。
 		if s.cfg.Pool.RefreshTokenDead(st.UID) && upstream.AccessUsableWithoutRefresh(a) {
+			s.cfg.Pool.NoteKeepalive(st.UID, "skipped_rt_dead")
 			continue
 		}
 		// 临期阈值：AT 剩余有效期 > keepalive_renew_before 时跳过刷新，减少无谓的 OAuth 轮换与风控曝光。
 		if renewBefore := s.keepaliveRenewBefore(); renewBefore > 0 {
 			if exp := a.ExpiresAtValue(); exp > 0 && time.Until(time.Unix(exp, 0)) > renewBefore {
+				s.cfg.Pool.NoteKeepalive(st.UID, "skipped_fresh")
 				continue
 			}
 		}
@@ -1127,10 +1132,12 @@ func (s *Scheduler) runKeepalive(scheduled bool) {
 			// 只记「RT 已死」这个凭证层事实，交给面板提醒趁 AT 未过期重登。
 			if isDead && upstream.AccessUsableWithoutRefresh(a) {
 				s.cfg.Pool.MarkRefreshTokenDead(st.UID)
+				s.cfg.Pool.NoteKeepalive(st.UID, "skipped_rt_dead")
 				log.Printf("INFO: keepalive %s: refresh token 已失效但 access token 仍有效（至 %s），本轮跳过（对话仍可用）",
 					logfmt.Label(st.UID, st.Nickname), time.Unix(a.ExpiresAtValue(), 0).Format("2006-01-02"))
 				continue
 			}
+			s.cfg.Pool.NoteKeepalive(st.UID, "error")
 			log.Printf("keepalive %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 			if isDead && !st.Disabled {
 				// 凭证层事实先记下（面板黄标），再按三振计死（AT 已过期，账号确实不可用）。
@@ -1141,8 +1148,9 @@ func (s *Scheduler) runKeepalive(scheduled bool) {
 			}
 			continue
 		}
-		s.cfg.Pool.ClearSessionDead(st.UID)     // 刷新成功清误判计数，失败不该累计
+		s.cfg.Pool.ClearSessionDead(st.UID)      // 刷新成功清误判计数，失败不该累计
 		s.cfg.Pool.ClearRefreshTokenDead(st.UID) // 刷新成功 = RT 又活了（重登后或上游自行恢复）
+		s.cfg.Pool.NoteKeepalive(st.UID, "renewed")
 		if err := a.SaveAtomic(); err != nil {
 			log.Printf("keepalive %s save: %v", logfmt.Label(st.UID, st.Nickname), err)
 		}

@@ -6,17 +6,19 @@
 
 ### 网关端点
 
-- `api_key` 非空：`/v1/*` 与 `/status` 要求 `Authorization: Bearer <api_key>`。
-- `api_key` 为空：**直接放行**。只适合完全隔离的本机环境。
+- `/v1/*` 与 `/status` 支持两套并存密钥源：面板「**API 密钥**」创建的托管多密钥（`data/api-keys.json` 中存 SHA-256 摘要，带独立 `id`/`name` 归因），以及尚未清空时的顶层 `config.json` `api_key` / `WB2A_API_KEY` 兼容密钥。均通过 `Authorization: Bearer <secret>` 校验（常量时间比较）。
+- **fail-closed 边界**：只要存在至少一把托管密钥，即使全部被设为禁用，网关也会拒绝所有未携带启用中有效密钥的请求（401），不会回落到“开放不鉴权”；只有托管密钥为空且顶层 `api_key` 为空时才直接放行（只适合完全隔离的本机环境）。
+- 网关 API 密钥只拥有 `/v1/*` 与 `/status` 权限，在 `password` 模式下永远不能调用 `/panel/api/*`。
 - `/healthz` 恒无鉴权。
-- 鉴权摘要常量时间比较；不要用空 key 的示例配置直接暴露端口。
 
 ### 控制台（`/panel/api/*`）
 
 控制台与网关已解耦，**不再复用 api_key**：
 
-- `password` 模式：先 `POST /panel/api/auth/login`（body `{"secret":"..."}`）拿 HttpOnly 会话 Cookie，后续请求带 Cookie；非 GET 写操作另需 `X-WB2A-CSRF: 1`。`Authorization: Bearer <api_key>` 会得到 401。
-- 控制台密码/模式只能走 `POST /panel/api/auth/password`（要求复核当前凭据）；通用 `POST /panel/api/config` 收到 `panel.auth` 会返回 400，避免会话被盗后直接改鉴权。
+- `password` 模式：先 `POST /panel/api/auth/login`（body `{"secret":"..."}`）拿 HttpOnly 会话 Cookie（`SameSite=Lax`，摘要持久化在 `data/panel-sessions.json`），后续请求带 Cookie；非 GET 写操作另需 `X-WB2A-CSRF: 1`。`Authorization: Bearer <api_key>` 会得到 401。
+- 控制台密码/模式与会话超时策略只能走 `POST /panel/api/auth/password`（仅调整 `session_ttl` / `session_idle` 且不改密码时，会保留当前会话不踢出）；通用 `POST /panel/api/config` 收到 `panel.auth` 会返回 400，避免会话被盗后直接改鉴权。
+- 网关多密钥管理走 `GET /panel/api/keys`（返回列表、`persist_blocked`、`legacy_config_key_set`、`env_key_override`、`can_clear_legacy`）、`POST /panel/api/keys`、`POST /panel/api/keys/{id}/update`、`POST /panel/api/keys/{id}/delete` 与 `POST /panel/api/keys/clear_legacy`（清掉 `config.json` 顶层兼容 `api_key`；若受 `WB2A_API_KEY` 覆盖则拒绝）。
+- 批量掉号风控闸门恢复走 `POST /panel/api/pool/resume-gate`。
 - `legacy_api_key` 模式：仅迁移/逃生用，Cookie 或 Bearer `api_key` 都接受。
 - `none` 模式：无鉴权，仅隔离环境。
 - `GET /panel/api/auth/state` 公开，返回模式与是否已登录，不含任何秘密。
@@ -35,9 +37,11 @@
 | `/panel/` | GET | 内嵌 Web 控制台（页面本身无秘密；登录层按模式显示） |
 | `/panel/api/*` | GET/POST | 控制台接口；`password` 模式用会话 Cookie + `X-WB2A-CSRF: 1`，`legacy_api_key` 才兼容 Bearer |
 
-### 面板只读字段（1.31+）
+### 面板只读字段与归因（1.31+ / 1.40+）
 
-- `GET /panel/api/request_logs` 支持 `upstream_model` 与 `model_mismatch=1` 过滤；条目新增 `upstream_model` / `upstream_provider`（上游没报时省略）。
+- `GET /panel/api/request_logs` 支持 `key`、`upstream_model` 与 `model_mismatch=1` 过滤；条目除 `upstream_model` / `upstream_provider` 外，还按鉴权命中情况记录 `key_id` / `key_name`（1.40+）。
+- `GET /panel/api/usage` 支持按密钥汇总的 `by_key` 维度（底层写入 `usage.json` 的独立顶层 `key_buckets`，不改动既有 `Buckets` 桶格式以保障回滚兼容）。
+- `GET /panel/api/overview` 与 `accounts` 数组透出每账号后台保号心跳（`last_checkin_at` / `last_checkin_status`、`last_balance_at`、`last_keepalive_at` / `last_keepalive_status`、`last_task_at` / `last_task_summary`）以及全池 `batch_dead_gate` 状态。
 - `GET /panel/api/channel_health` 新增 `upstreams` / `upstream_totals`（上游实际模型分布）与 `model_mismatches` / `model_mismatch_totals`（请求模型 → 实际模型不一致组合）；这两组只统计 chat + responses 归档，字段语义见根 README 的「上游实际模型与请求不一致」。
 
 ### 明确不支持

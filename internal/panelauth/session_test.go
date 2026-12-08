@@ -1,6 +1,9 @@
 package panelauth
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,6 +36,55 @@ func TestSessionCreateGetDelete(t *testing.T) {
 	store.Delete(token)
 	if _, ok := store.Get(token, now.Add(2*time.Minute), 30*time.Minute); ok {
 		t.Error("deleted session must not be valid")
+	}
+}
+
+func TestPersistentSessionSurvivesReloadAndPurgesExpired(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel-sessions.json")
+	now := time.Now().UTC()
+	s1 := NewPersistentSessionStore(path, 8)
+	if !s1.Persistent() {
+		t.Fatal("expected Persistent()=true")
+	}
+	validTok, _, err := s1.Create("cred-live", now, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiredTok, _, err := s1.Create("cred-exp", now.Add(-2*time.Hour), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delTok, _, err := s1.Create("cred-del", now, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1.Delete(delTok)
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), validTok) || strings.Contains(string(raw), delTok) {
+		t.Fatal("persisted session file must never store plaintext tokens")
+	}
+
+	// 模拟服务重启后重新加载。
+	s2 := NewPersistentSessionStore(path, 8)
+	if _, ok := s2.Get(validTok, now.Add(time.Minute), 0); !ok {
+		t.Error("valid persisted session should survive reload")
+	}
+	if _, ok := s2.Get(expiredTok, now.Add(time.Minute), 0); ok {
+		t.Error("already expired session must not be valid after reload")
+	}
+	if _, ok := s2.Get(delTok, now.Add(time.Minute), 0); ok {
+		t.Error("deleted session must not survive reload")
+	}
+
+	// DeleteAll 也必须同步清空磁盘摘要。
+	s2.DeleteAll()
+	s3 := NewPersistentSessionStore(path, 8)
+	if s3.Len() != 0 {
+		t.Errorf("DeleteAll should persist empty table, got %d", s3.Len())
 	}
 }
 

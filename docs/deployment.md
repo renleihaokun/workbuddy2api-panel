@@ -155,7 +155,7 @@ python3 scripts/migrate_tz.py <data-dir> --apply  # 先停服后再执行
 - [ ] 目标 tag 与 `cmd/server/main.go` 的 `appVersion` 一致（去掉 `-panel`）。
 - [ ] Release 包含 `checksums.txt`，本地已校验。
 - [ ] 已确认服务器使用的服务名 / 二进制路径。
-- [ ] 多机部署时，备用 / 灾备机也装同一版本（只是不接流量），避免切换时版本不一致。
+- [ ] 若配置了并网灾备机，确认其按当前运维约定停机待命或已对齐目标版本与回滚基线（单机运行则跳过）。
 - [ ] 已备份 `auths/`、`data/state.json`、`config.json`（或确认现有备份可用）。
 - [ ] 干跑通过；正式执行后 `deploy-last-status` 为 `SUCCESS`。
 - [ ] 回滚路径已验证（至少知道上一版本 tag / 备份二进制位置）。

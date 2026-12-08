@@ -23,6 +23,7 @@
 package panel
 
 import (
+	"fmt"
 	"log"
 	"sync"
 
@@ -113,6 +114,7 @@ func (p *Panel) sweepAccount(a *auth.Auth, uid string) (res sweepResult) {
 	tasks, err := p.cfg.Upstream.ListTasks(a)
 	if err != nil {
 		res.errors++
+		p.cfg.Pool.NoteBackgroundTask(uid, "清扫:失败")
 		return res
 	}
 	// 小程序口径列表（school_season / Sequential_Tasks_1 等仅在 mp 头下发）：
@@ -189,6 +191,16 @@ func (p *Panel) sweepAccount(a *auth.Auth, uid string) (res sweepResult) {
 		res.credit += c
 		res.energy += e
 		res.claimed++
+	}
+	switch {
+	case res.claimed > 0:
+		p.cfg.Pool.NoteBackgroundTask(uid, fmt.Sprintf("清扫:领%d项", res.claimed))
+	case res.accepted > 0:
+		p.cfg.Pool.NoteBackgroundTask(uid, fmt.Sprintf("清扫:接%d项", res.accepted))
+	case res.errors > 0:
+		p.cfg.Pool.NoteBackgroundTask(uid, "清扫:失败")
+	default:
+		p.cfg.Pool.NoteBackgroundTask(uid, "清扫:已检查")
 	}
 	return res
 }

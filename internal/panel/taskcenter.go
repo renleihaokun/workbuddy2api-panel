@@ -516,6 +516,7 @@ func (p *Panel) runQueueItems(accts []queueAccount, items []queueItem, concurren
 			if accepted := p.acceptPendingTasks(one.a); accepted > 0 {
 				time.Sleep(reportGap) // 给上游状态流转留时间
 			}
+			done, errs := 0, 0
 			for i := range q.items {
 				uid, kind, code := q.snapshotAt(i)
 				if uid != one.a.UID {
@@ -529,11 +530,18 @@ func (p *Panel) runQueueItems(accts []queueAccount, items []queueItem, concurren
 					msg, err = p.runGrowthQueued(one.a, code)
 				}
 				if err != nil {
+					errs++
 					p.queueMarkAt(i, "error", err.Error())
 				} else {
+					done++
 					p.queueMarkAt(i, "done", msg)
 				}
 				time.Sleep(reportGap) // 项间节流
+			}
+			if done > 0 {
+				p.cfg.Pool.NoteBackgroundTask(one.a.UID, fmt.Sprintf("成长任务:%d项", done))
+			} else if errs > 0 {
+				p.cfg.Pool.NoteBackgroundTask(one.a.UID, "成长任务:失败")
 			}
 		}(one)
 	}

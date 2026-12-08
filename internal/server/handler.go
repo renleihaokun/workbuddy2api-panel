@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/apikeys"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/batch"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
@@ -37,8 +38,9 @@ import (
 type Config struct {
 	Pool      *pool.Pool
 	Upstream  *upstream.Client
-	APIKey    string // 空 = 不鉴权（静态值；与 Live 同时给出时 Live 优先）
-	MaxRotate int    // 单请求最多换号次数，默认 3
+	APIKey    string         // 兼容网关静态密钥；空 = 未配置（与 Live 同时给出时 Live 优先）
+	APIKeys   *apikeys.Store // 托管多 API Key 仓库（与控制台认证完全解耦）
+	MaxRotate int            // 单请求最多换号次数，默认 3
 	// Session 会话粘性路由器（可选；nil = 关闭粘性，纯 Pick 轮换）。
 	Session *session.Router
 	// StickyCount 返回当前粘性会话绑定数（供 /status）；nil 时报告 0。
@@ -341,12 +343,47 @@ func isSearchPath(path string) bool {
 
 func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !httpauth.VerifyBearer(r, h.loadLive().APIKey) {
+		vk, ok := h.verifyAPIKey(r)
+		if !ok {
 			writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "missing or invalid API key")
 			return
 		}
+		if vk.ID != "" {
+			if tr := requestTraceFrom(r); tr != nil {
+				tr.keyID = vk.ID
+				tr.keyName = vk.Name
+			}
+		}
 		next(w, r)
 	}
+}
+
+func (h *Handler) verifyAPIKey(r *http.Request) (apikeys.VerifiedKey, bool) {
+	live := h.loadLive()
+	legacyKey := live.APIKey
+	hasManaged := h.cfg.APIKeys != nil && h.cfg.APIKeys.HasAny()
+	if !hasManaged && legacyKey == "" {
+		return apikeys.VerifiedKey{}, true
+	}
+	tok, hasTok := httpauth.ExtractBearer(r)
+	if !hasTok {
+		if legacyKey != "" {
+			_ = httpauth.VerifySecret("", legacyKey)
+		}
+		return apikeys.VerifiedKey{}, false
+	}
+	if h.cfg.APIKeys != nil {
+		if vk, ok := h.cfg.APIKeys.VerifySecret(tok, time.Now()); ok {
+			return vk, true
+		}
+	}
+	if legacyKey != "" && httpauth.VerifySecret(tok, legacyKey) {
+		if live.EnvAPIKeyOverride {
+			return apikeys.VerifiedKey{ID: apikeys.EnvKeyID, Name: apikeys.EnvKeyName, Source: "env"}, true
+		}
+		return apikeys.VerifiedKey{ID: apikeys.LegacyConfigKeyID, Name: apikeys.LegacyConfigKeyName, Source: "config"}, true
+	}
+	return apikeys.VerifiedKey{}, false
 }
 
 func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
@@ -1000,6 +1037,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 没拿到任何 token 统计（传输错误 / >=400 / 解析失败），计为失败尝试。
 		// 失败也计入请求数——否则重试放大在「用量」视图里看不见。
 		if h.cfg.Usage != nil {
+			keyID := ""
+			if tr := requestTraceFrom(r); tr != nil {
+				keyID = tr.keyID
+			}
 			h.cfg.Usage.Add(time.Now(), realm, uid, delta.Model, usage.Delta{
 				PromptTokens:     delta.PromptTokens,
 				HasPromptTokens:  delta.HasPromptTokens,
@@ -1017,6 +1058,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				HasLatency:       delta.HasLatencyMs,
 				TokensPerSecond:  delta.TokensPerSecond,
 				HasTPS:           delta.HasTokensPerSecond,
+				KeyID:            keyID,
 			}, delta.HasTotalTokens || delta.HasCompletionTokens || delta.HasPromptTokens)
 		}
 	}

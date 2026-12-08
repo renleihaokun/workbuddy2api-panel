@@ -197,7 +197,7 @@ sudo systemctl restart workbuddy-panel
 - `cookie_secure=auto` 时，服务在“回环反代 + `X-Forwarded-Proto: https`”下会签发 Secure Cookie；nginx 配置已设置该头。
 - **Docker 跨容器反代注意**：如果 nginx 在另一个容器，`RemoteAddr` 是网桥地址而不是回环，服务不会信任 `X-Real-IP` / `X-Forwarded-Proto`——限流会退化成“所有客户端共用一个桶”，`auto` 也不会签发 Secure Cookie。要恢复真实 IP 需用 host 网络或把 nginx 放同容器；显式 `panel.auth.cookie_secure=true` 只解决 Secure，限流仍是单桶。
 - 如果登录成功却立刻回到登录页，先检查反代是否丢了 `X-Forwarded-Proto`，或显式设 `cookie_secure=false`（仅限本机 HTTP）。
-- 会话只存内存，重启服务会要求重新登录。
+- 控制台会话（仅 SHA-256 摘要）持久化在 `data/panel-sessions.json`（默认 `720h` 绝对有效期、`0` 不启用空闲超时），重启服务不会丢失有效登录态；只有改密码、主动登出或到期才会重新要求输入密码。
 
 ### TLS / PQC 诊断
 

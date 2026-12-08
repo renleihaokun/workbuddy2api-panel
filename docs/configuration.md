@@ -10,16 +10,16 @@
 
 保存时走“深合并 + 原子替换”，保留未知键。未识别的枚举值应显式报错，而不是静默回落默认；修改后以实际启动日志 / 面板为准。
 
-- `api_key` 为空 = **网关 `/v1/*` 与 `/status` 不鉴权**；控制台是否开放由 `panel.auth.mode` 独立决定（空 mode 下有 api_key 走 legacy；没有 api_key 时实际是 `none`，控制台开放；显式 `none` 只是把这一状态写明）。公网或共享网络下两者都必须有凭据。
+- `api_key` 与 `data/api-keys.json` 共同决定网关 `/v1/*` 与 `/status` 是否鉴权：只要托管多密钥仓库里存在任意密钥（哪怕全部禁用），或顶层 `api_key` 非空，网关就拒绝无认证请求；两者皆空时才直接放行。控制台是否开放由 `panel.auth.mode` 独立决定（空 mode 下有 `api_key` 走 legacy；没有 `api_key` 时实际是 `none`，控制台开放；显式 `none` 只是把这一状态写明）。公网或共享网络下两者都必须有凭据。
 - `panel.auth.password_hash` 是控制台密码的 PBKDF2 哈希，不是明文；用 `./wb2api -hash-password` 生成。`password` 模式下为空 = 控制台锁定（网关 API 不受影响）。
-- `config.json`、`auths/`、`data/` 都可能含敏感信息，不能提交。
+- `config.json`、`auths/`、`data/`（含 `data/api-keys.json` 与 `data/panel-sessions.json`）均可能含敏感信息，不能提交。
 - `auth_dir`、`state_file` 的相对路径按进程工作目录解析；容器部署要对齐 `/app` 挂载。
 
 ## 字段分组
 
 | 分组 | 主要字段 | 说明 |
 |---|---|---|
-| 监听与凭据 | `listen`、`api_key`、`auth_dir`、`state_file`、`dns_servers` | 装配期字段改动通常需重启 |
+| 监听与凭据 | `listen`、`api_key`、`auth_dir`、`state_file`、`dns_servers` | `api_key` 兼作兼容全局网关密钥（推荐在面板「API 密钥」管理多把密钥）；装配期字段改动通常需重启 |
 | 入站服务器 | `server.read_timeout` | 覆盖请求读取（含 body 上传）；`0` = 不限制 |
 | 面板 | `panel.package_detail_limit`、`panel.auth.*` | 积分构成页默认展开包数；控制台独立登录（模式 / PBKDF2 哈希 / 会话 / Cookie / 登录限流） |
 | 日志 | `logging.request_archive_*`、`logging.request_client_info` | 请求元数据 JSONL，不含正文 / Authorization |
@@ -39,9 +39,15 @@
 
 - `mode`：空串是迁移默认——有 `api_key` 时走 `legacy_api_key`（控制台仍可用 api_key 登录），没有则 `none`；显式 `password` 才是“独立密码 + 会话 Cookie”，此时 `api_key` 不能进控制台。
 - `password_hash`：`pbkdf2-sha256$<iter>$<salt>$<hash>`，由 `./wb2api -hash-password` 生成；`password` 模式下为空会让控制台锁定（启动日志有 ERROR），但网关 API 照常。恢复方式见 [operations.md](operations.md#控制台密码与锁定恢复)。
-- `session_ttl` / `session_idle`：绝对过期 / 空闲过期；会话只存内存，重启即全部失效。
+- `session_ttl` / `session_idle`：绝对过期 / 空闲过期（默认 `"720h"` / `"0"`，即 30 天有效期、关闭空闲过期）；会话 SHA-256 摘要持久化至 `data/panel-sessions.json`，重启进程自动保留未过期登录。在面板「控制台安全」单独调整时长时保持当前会话在线，不强制重登。
 - `cookie_secure=auto` 依赖反代传 `X-Forwarded-Proto`；本机 HTTP 直连请保持 `auto` 或显式 `false`，否则浏览器不会回传 Secure Cookie，表现为“登录成功又立刻回登录页”。
 - `legacy_api_key` 只是迁移/逃生模式；生产应尽快在面板「控制台安全」切到 `password`。
+
+### 多 API 密钥与兼容全局 `api_key`
+
+- 网关在面板「**API 密钥**」管理多把独立 `wb-...` 密钥（只存 SHA-256 摘要到 `data/api-keys.json`，新建时仅返回一次明文），支持命名、启停、吊销，并在请求归档与用量页按密钥统计。
+- 只要托管多密钥仓库里存在至少一把密钥，即使全部被禁用也保持 **fail-closed（回 401）**，不会退化成不鉴权放行。
+- 顶层 `api_key` 与 `WB2A_API_KEY` 继续作兼容密钥保留，可在「API 密钥」页确认状态并手动清空（受 `WB2A_API_KEY` 覆盖时界面只作提示）。任何网关密钥（含多密钥与顶层 `api_key`）在 `password` 模式下均不可进入 `/panel/api/*`。
 
 ### `models.hidden` / 上游 `disabled` 的区别
 

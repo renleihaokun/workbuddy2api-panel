@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Go" src="https://img.shields.io/badge/Go-1.22.5-00ADD8?logo=go&logoColor=white&style=flat-square">
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.27.4-00ADD8?logo=go&logoColor=white&style=flat-square">
   <img alt="API" src="https://img.shields.io/badge/API-OpenAI_Compatible-412991?style=flat-square">
   <img alt="Deploy" src="https://img.shields.io/badge/Deploy-Single_Binary%20%7C%20Docker-2496ED?style=flat-square">
   <img alt="Transport" src="https://img.shields.io/badge/Transport-SSE%20%2F%20Streaming-0DBD8B?style=flat-square">
@@ -188,7 +188,7 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 | 🗑️ **指纹脱敏** | 出站请求体黑名单指纹**整句**清洗（Claude Code / Codex / DSH 身份句 / 审查插件提示词）；**只作用于 system / developer / assistant 消息**，user 与 tool 消息逐字原样 |
 | 📊 **可观测** | 每请求一行表格日志（TTFB / token 速率 / 账号标签 / rid / 结果 / 积分）；`/healthz` 带 `service` 身份标识可接负载均衡 / 宿主探活 |
 | 💾 **状态持久化** | 池状态本地原子落盘 + Upstash Redis 异步镜像（可选），重启择新恢复 |
-| 🖥️ **Web 管理面板** | 内嵌单页面板（**默认跟随系统明暗**，可三态循环锁定；毛玻璃侧栏/顶栏/弹层 + 入场动效；八个视图）：账号运维 / 用量与积分分析（含**剩余积分走势**折线）/ **通道健康看板**（上游拦截与出站改写：双度量趋势、覆盖期、每千请求）/ 模型档位条件查询 / 在线改配置（热生效）/ 运行日志（含**调用来源 IP·UA** 与时间区间）/ 积分任务，见 [Web 管理面板](#-web-管理面板) |
+| 🖥️ **Web 管理面板** | 内嵌单页面板（**默认跟随系统明暗**，可三态循环锁定；毛玻璃侧栏/顶栏/弹层 + 入场动效；九个视图）：账号运维（含**暂停保号心跳**与**批量掉号风控恢复**）/ 用量与积分分析（含**按密钥统计**与**剩余积分走势**折线）/ **通道健康看板**（上游拦截与出站改写：双度量趋势、覆盖期、每千请求）/ 模型档位条件查询 / **多 API 密钥管理** / 在线改配置（热生效）/ 运行日志（含**调用来源 IP·UA / API 密钥**与时间区间）/ 积分任务，见 [Web 管理面板](#-web-管理面板) |
 | 💰 **「已省」折算** | 用量页按厂商**官网牌价**（人民币 / 百万 tokens）把 token 折成钱：左边大字「已省 ￥ + 历史累计」，右边按模型列出折算金额与占比（每行带「入/出/缓存」单价摘要），覆盖率细条与未定价 token 在金额下方；按命中 / 未命中 / 输出三段计价，DeepSeek 走**峰谷价**（工作日 9–12、14–18 高峰，其余半价），日桶按高峰小时加权。价格来自内置种子 + `data/prices.json` 手改覆盖（改完刷新即生效）。**纯展示**：不参与计费、选号、积分保底 |
 
 ## 🎯 成长任务一键完成（23/25）
@@ -246,7 +246,7 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 「任务中心」视图把散落的任务能力收拢成一处：
 
 - **全账号任务扫描**：一键拉取每个账号未完成的成长任务（默认口径 25 个 + 小程序口径待办，含「校园日」与「小程序首对话」；上游 2026-11 只下发 5 个，其余已下架）；可自动的 23 个按动作执行，另 2 个展示指引
-- **执行队列**：把待办按账号排队执行——账号内串行（与单任务/一键完成共用互斥锁），账号间可选并发（1-3）；执行进度实时更新到每个条目
+- **执行队列**：把待办按账号排队执行——账号内串行（与单任务/一键完成共用互斥锁），账号间可选并发（面板 `1-3` / API 支持 `1-4`）；执行进度实时更新到每个条目
 - **开学季券码**：活动已于 2026-09-24 结束，仅保留历史券码查询（顶部「查询券码」）；5 任务状态卡已下线
 - **日志分频道**：运行日志按「任务 / 对话 / 系统」三个频道筛选——对话流量再大，任务结果也不会被冲掉；日志条目带频道徽标与时间
 
@@ -531,7 +531,7 @@ curl -s http://localhost:7863/v1/search/messages \
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `listen` | `:7863` | HTTP 监听地址 |
-| `api_key` | 空 | 网关鉴权密钥；**空 = 不鉴权直接放行**（公网必须设置） |
+| `api_key` | 空 | 兼容全局网关密钥（`WB2A_API_KEY` 覆盖）；与面板「API 密钥」多密钥仓库（`data/api-keys.json`）并存；只要任一渠道有密钥即开启鉴权，托管密钥即使全部禁用也保持 fail-closed（回 401）；仅在二者皆空时直接放行 |
 | `auth_dir` | `./auths` | 账号凭证目录 |
 | `state_file` | `./data/state.json` | 账号池状态持久化文件 |
 | `dns_servers` | 空 | **出站解析**用的 DNS 服务器（数组，按顺序试，都用不上才报错）；空 = 系统解析器。/etc/resolv.conf 不存在或不可用的环境（Android、精简容器）必须显式配，否则 Go 解析器会退回 `127.0.0.1:53`，查任何域名都变成"连本机 53 端口"（`dial tcp: lookup ... on [::1]:53: connection refused`）。只换 `Transport.DialContext`，不动超时与连接池；改动需重启 |
@@ -539,7 +539,7 @@ curl -s http://localhost:7863/v1/search/messages \
 | `panel.package_detail_limit` | `5` | 积分构成页单账号默认展示的最早到期包数；其余未用完包与已用完包聚合折叠 |
 | `panel.auth.mode` | 空 | 控制台鉴权模式：空 = 迁移默认（有 `api_key` 走 `legacy_api_key`，否则 `none`）；`password` = 独立密码 + HttpOnly 会话；`legacy_api_key` = 旧行为；`none` = 显式关闭（仅隔离环境） |
 | `panel.auth.password_hash` | 空 | `password` 模式的 PBKDF2 哈希；用 `./wb2api -hash-password` 生成。为空表示控制台锁定、等待配置（网关 API 不受影响） |
-| `panel.auth.session_ttl` / `session_idle` | `12h` / `30m` | 控制台会话绝对时长 / 空闲超时；重启即全部失效 |
+| `panel.auth.session_ttl` / `session_idle` | `720h` / `0` | 控制台会话绝对时长 / 空闲超时（`0` = 不启用空闲过期）；SHA-256 摘要持久化到 `data/panel-sessions.json`，重启进程保留有效登录，面板「控制台安全」可实时调节 |
 | `panel.auth.cookie_secure` | `auto` | Cookie `Secure` 策略：`auto` 按 TLS 或可信 `X-Forwarded-Proto`；`true` / `false` 强制 |
 | `panel.auth.login_max_fails` / `login_lockout` | `5` / `15m` | 单 IP 登录失败阈值与锁定时长；另有全局限流兜底 |
 | `logging.request_archive_enabled` | `true` | 请求元数据 JSONL 归档开关；不记录提示词、响应正文或 Authorization |
@@ -901,7 +901,7 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 - **其余任务体系照常**：猫猫旅行（纯 RPC：状态/派出/领奖）、连登管家、成长任务队列与任务中心扫描/执行都照常参与——这些走的是上报/领奖接口，不发模型对话（个别任务动作自带一次真实短对话，如 `Model_chat_GLM5.2`，影响可控）；失败照常记错误行，不特殊处理；
 - **唯一跳过的是夜猫子**：`RunNightChats` 逐条发真实 glm-5.2 对话，是任务体系中唯一「整任务都是模型对话」的，与「让位防风控」正面冲突。
 
-这正是「一次只放开一个号、其余让位」轮换用法想要的粒度：让位的号不再承接**选号流量**，也避开夜间的对话补足；其余养号动作照常。与「禁用」的区别：禁用是终态（session/授权判死，需人工解冻，保号默认也停），暂停是运维临时态（账号健康，随时恢复）。状态持久化（state.json `paused` 字段），跨重启不丢；`disable`/`revive` 会一并清掉 `paused`。
+这正是「一次只放开一个号、其余让位」轮换用法想要的粒度：让位的号不再承接**选号流量**，也避开夜间的对话补足；其余养号动作照常。与「禁用」的区别：禁用是终态（session/授权判死，需人工解冻，保号默认也停），暂停是运维临时态（账号健康，随时恢复）。状态持久化（`state.json` 的 `paused` 字段及 `last_checkin_at/status`、`last_balance_at`、`last_keepalive_at/status`、`last_task_at/summary` 后台任务心跳字段），跨重启不丢；面板行内直接展示暂停号的保号心跳摘要。当 `pool.batch_dead_threshold` 触发批量掉号风控闸门时，面板顶部会弹出告警横幅并支持一键恢复后台调度（`POST /panel/api/pool/resume-gate`）；`disable`/`revive` 会一并清掉 `paused`。
 
 #### 企业版账号（自动识别，无需配置）
 
@@ -1044,19 +1044,20 @@ baseURL 指向 `<网关>/v1/search`，即可零代码接入本网关的搜索能
 http://127.0.0.1:7863/panel/
 ```
 
-控制台登录与网关 API 已解耦：`password` 模式下使用独立控制台密码 + HttpOnly 会话 Cookie（`SameSite=Strict`、`Path=/panel`），`api_key` 只能用于 `/v1/*` 与 `/status`，不能再打开控制台；`legacy_api_key` 只是升级迁移/逃生模式，登录后可在「控制台安全」一键切到独立密码。会话默认 12 小时绝对过期、30 分钟空闲过期，重启进程即全部失效。
-界面**默认跟随系统明暗**（`prefers-color-scheme`，系统切主题时实时生效），顶栏主题按钮按「跟随系统 → 浅色 → 深色 → 跟随系统」三态循环并记住选择。左侧导航八个视图（按「观测 / 运行 / 系统」分组）：
+控制台登录与网关 API 已解耦：`password` 模式下使用独立控制台密码 + HttpOnly 会话 Cookie（`SameSite=Lax`、`Path=/panel`），任何网关密钥（包括多密钥与顶层 `api_key`）只能用于 `/v1/*` 与 `/status`，不能再打开控制台；`legacy_api_key` 只是升级迁移/逃生模式，登录后可在「控制台安全」一键切到独立密码。会话默认 720 小时（30 天）绝对过期、不启用空闲过期（`0`），SHA-256 摘要持久化在 `data/panel-sessions.json`，重启进程不会丢失未过期登录态，改超时策略也不踢出当前会话。
+界面**默认跟随系统明暗**（`prefers-color-scheme`，系统切主题时实时生效），顶栏主题按钮按「跟随系统 → 浅色 → 深色 → 跟随系统」三态循环并记住选择。左侧导航九个视图（按「观测 / 运行 / 系统」分组）：
 
 | 视图 | 功能 |
 |---|---|
-| **账号池** | 统计条（账号总数 / 可用 / 冷却中 / 已禁用 / 已暂停选号 / 积分剩余·总额 / 粘性会话）+ **积分到期提醒卡**（按最近到期批次估算、FEFO 口径；点「检查」拉逐包明细）+ 账号表：**按 CN 国内版 / Global 国际版分组**，组头给域名徽标、账号数、可用 / 冷却 / 禁用（含待重登）/ 暂停与域级积分汇总；工具栏 `全部 / CN / Global` 筛选（本机记忆，只影响表格）；行内健康色条与状态标签（可用 / 限流冷却 / 积分冷却 / 熔断 / 连败降权 / 已禁用）、积分量条、成功·失败计数、在途、最近一次用量（次数 / token / 延迟 / 速率）、最近成功时间；单号操作 签到 / 余额 / 任务 / 暂停选号 / 恢复选号 / 解冻 / 禁用 / 移除（国际版不渲染签到与成长任务，只保留余额 / 重登 / 暂停等适用动作）；批量「全部签到」「旅行巡检」「活跃上报」「全部保活」（签到 / 旅行 / 补偿仅 CN；活跃上报 / 保活 / 昵称同步含 Global）；下方**模型锁池**表列出被上游按模型限流的模型（整池不可用 / 没号可用 / 部分限流）、可选与总数、锁定账号数、最早解锁与全池解锁倒计时、限流原因，无锁定时显示「所有模型均可选」 |
-| **用量** | 指标卡（请求数 / 总 token / prompt / completion / 失败尝试 / 平均延迟，含占比与吐字速率）+ **Token 时序图**（渐变堆叠柱、均值参考线、峰值标注、悬停看单桶明细）+ **用量明细**（按账号 / 按模型 / 按域切换，可按合计 Token / 请求数 / 失败数 / 平均延迟排序，含 prompt·completion 占比条与「官方价」列）+ **积分扣除历史**（按账号 / 按模型，折算「积分 / 1M Token」）+ **已省**（一张账单：左边大字金额 + 覆盖率细条，右边按模型列出 请求 / token / 折算金额 / 占比条，金额降序、未定价排末尾；牌价快照与模型数压成 header 一行小字，点「展开全部」看全量）。积分单价 / 峰谷 / 走势已移到「模型与价格」页，这里只留一行跳转提示 |
+| **账号池** | 统计条（账号总数 / 可用 / 冷却中 / 已禁用 / 已暂停选号 / 积分剩余·总额 / 粘性会话）+ 批量掉号风控闸门触发告警横幅（支持一键「恢复后台调度」）+ **积分到期提醒卡**（按最近到期批次估算、FEFO 口径；点「检查」拉逐包明细）+ 账号表：**按 CN 国内版 / Global 国际版分组**，组头给域名徽标、账号数、可用 / 冷却 / 禁用（含待重登）/ 暂停与域级积分汇总；工具栏 `全部 / CN / Global` 筛选（本机记忆，只影响表格）；行内健康色条与状态标签（可用 / 限流冷却 / 积分冷却 / 熔断 / 连败降权 / 已禁用 / 已暂停选号，暂停号行内与「最近成功」列悬停透出后台保号心跳：签到 / 余额 / 保活 / 任务时间戳与状态）、积分量条、成功·失败计数、在途、最近一次用量（次数 / token / 延迟 / 速率）、最近成功时间；单号操作 签到 / 余额 / 任务 / 暂停选号 / 恢复选号 / 解冻 / 禁用 / 移除（国际版不渲染签到与成长任务，只保留余额 / 重登 / 暂停等适用动作）；批量「全部签到」「旅行巡检」「活跃上报」「全部保活」（签到 / 旅行 / 补偿仅 CN；活跃上报 / 保活 / 昵称同步含 Global）；下方**模型锁池**表列出被上游按模型限流的模型（整池不可用 / 没号可用 / 部分限流）、可选与总数、锁定账号数、最早解锁与全池解锁倒计时、限流原因，无锁定时显示「所有模型均可选」 |
+| **用量** | 指标卡（请求数 / 总 token / prompt / completion / 失败尝试 / 平均延迟，含占比与吐字速率）+ **Token 时序图**（渐变堆叠柱、均值参考线、峰值标注、悬停看单桶明细）+ **用量明细**（按账号 / 按模型 / 按域 / **按密钥**切换，可按合计 Token / 请求数 / 失败数 / 平均延迟排序，含 prompt·completion 占比条与「官方价」列；按密钥数据存在 `usage.json` 独立 `key_buckets` 字段，不影响既有桶格式）+ **积分扣除历史**（按账号 / 按模型，折算「积分 / 1M Token」）+ **已省**（一张账单：左边大字金额 + 覆盖率细条，右边按模型列出 请求 / token / 折算金额 / 占比条，金额降序、未定价排末尾；牌价快照与模型数压成 header 一行小字，点「展开全部」看全量）。积分单价 / 峰谷 / 走势已移到「模型与价格」页，这里只留一行跳转提示 |
 | **积分构成** | **剩余积分走势**（全池合计 + cn/global 分域折线，余额后台刷新/签到结束时采样；企业版不限量账号不计入合计）+ **积分到期分布**（按批次到期日聚合，颜色区分账号）+ **账号对比**（按来源归并的面额 / 余额 / 包数卡片与混合构成条）+ 逐包明细（按到期日排序，默认展开最近到期的 `panel.package_detail_limit` 个，其余与已用完的包折叠） |
 | **通道健康** | 上游拦截与出站改写：**6 张 KPI**（请求 / 失败率 / 11-128 拦截 / 搬移重试 / 出站改写 / 限流·容量，每张带单位与口径）+ **状态条**（通道正常/降级中徽标 + 提示词模式 + 上次降级 + 已学习指纹「本进程/历史」 + 跨域回退）+ **覆盖条**（窗口 + 事件/用量/归档各自的数据起点 + 服务端分桶时区）+ **双度量趋势图**（拦截事件堆叠柱：通道拒绝 / 限流·容量 / 流中断·超时 / 其他；出站改写双折线：归一 / 清洗；可切绝对量/每千请求，覆盖带标出「数据起点」）+ **失败率折线**（窗口定域、断档分段、均值/峰值）+ **事件分类表**（注册表标签 / 次数 / 每千请求 / 最近一次 / 说明，可按表头排序）+ **分域对比**（只比较 cn/global，标注带域标记覆盖率，不把历史全算「未标注」）。支持关 / 30 秒 / 60 秒 / 5 分钟自动刷新。事件计数来自网关决策点（**含被救回的请求**），失败率来自用量账本（90 天），分域来自请求归档 |
-| **任务中心** | 成长任务队列：一键扫描全部账号未完成待办（默认口径 + 小程序口径）→ 按账号排队执行（账号内串行，账号间可选并发 1-3），进度实时更新；另含开学季券码查询（活动已结束，仅历史券）。详见 [任务中心](#-任务中心面板新视图) |
+| **任务中心** | 成长任务队列：一键扫描全部账号未完成待办（默认口径 + 小程序口径）→ 按账号排队执行（账号内串行，账号间可选并发 1-3，API 支持 1-4），进度实时更新；另含开学季券码查询（活动已结束，仅历史券）。详见 [任务中心](#-任务中心面板新视图) |
 | **模型与价格** | **主从页**：左列模型列表（sticky、可独立滚动；每行给倍率、谷/峰价或输出价、有效价、区间扣费），右列详情。目录来自共享缓存（零切页探测，点「重新获取」显式刷新），价格来自逐请求 `usage.credit` 反推，两边按「域 + 模型」合并，账本里有、目录里已下架的模型补一行「目录外」。详情固定顺序：**模型卡**（生效倍率 + 划线牌价 + 促销标签；上下文 / 最大输出（有探测数据时叠实测上限与钳制告警）/ 默认档 / 支持档位 / 能力 / 模型 ID）→ **现在**（当前星期+小时的峰/谷档、三档价、比峰时低多少、下次切换）→ **峰时 vs 谷时**（输入/缓存/输出的谷价、峰价、峰谷比 + 同一份 token 结构的谷/实际/峰折算 + token 占比）→ **7×24 热力图**（星期 × 小时，颜色=峰/谷/免费/无样本，点格子看该小时样本）→ **价格走势**（单指标折线，峰段底纹、峰/谷参考线、调价虚线、断档断开）→ **口径与样本**（样本 / 覆盖率 / 命中率 / 拟合模式 / R² / 价格与峰谷窗口 / 首末观测）。支持按关键词（ID / 名称 / 描述 / 厂商 / 标签，空格分词 AND）、域、能力、思考档位、价格（有峰谷 / 有价格 / 免费 / 折扣 / 未定价）筛选，按倍率 / 区间扣费 / 输出价 / 有效价 / 上下文 / 最大输出 / ID 排序；窄屏（≤1180）切成列表 ⇄ 详情，详情顶部通栏返回条 |
-| **配置** | 在线编辑 config.json：服务（监听地址 / API 密钥 / 单账号明细条数）、定时任务（签到 / 保活 / 旅行 / 活跃 / 成长 / 补领清扫 时点与开关 + 余额刷新间隔；夜猫子时点与开关仅 `config.json`）、账号池与流量治理、上游与高级（超时 / 出站 UA / 提示词模式 / 指纹脱敏 / system→user 兜底 / 粘性路由）、日志（调用来源记录开关） |
-| **运行日志** | **请求记录表**（时间 / 结果 / 模型 / 账号 / **来源 IP** / **User-Agent** / 耗时 / Token / 积分 / 请求 ID），支持按 IP·UA·模型·账号·请求 ID 与结果筛选、读取条数、时间范围；下方 **运行日志** 按「任务 / 对话 / 系统」分频道，可开关自动滚动；新增 **积分历史**（每次真实查到余额与上次比对，变动即留痕） |
+| **API 密钥** | 多密钥管理（与控制台登录、配置表单完全隔离）：创建/命名/备注/启用·禁用/吊销删除 `wb-...` 密钥，支持查看前缀与最近使用时间，新建时**一次性展示完整密钥**；顶部展示当前兼容全局 `api_key`（含 `WB2A_API_KEY` 覆盖状态）并支持非 env 场景一键清空 |
+| **配置** | 在线编辑 config.json（已移出 `api_key` 与控制台密码设置）：服务（监听地址 / 单账号明细条数）、定时任务（签到 / 保活 / 旅行 / 活跃 / 成长 / 补领清扫 时点与开关 + 余额刷新间隔；夜猫子时点与开关仅 `config.json`）、账号池与流量治理、上游与高级（超时 / 出站 UA / 提示词模式 / 指纹脱敏 / system→user 兜底 / 粘性路由）、日志（调用来源记录开关）；控制台密码与会话超时策略位于配置页顶部的「控制台安全」独立表单 |
+| **运行日志** | **请求记录表**（时间 / 结果 / 模型 / 账号·**API 密钥** / **来源 IP** / **User-Agent** / 耗时 / Token / 积分 / 请求 ID），支持按密钥（`key`）·IP·UA·模型·账号·请求 ID 与结果筛选、读取条数、时间范围；下方 **运行日志** 按「任务 / 对话 / 系统」分频道，可开关自动滚动；新增 **积分历史**（每次真实查到余额与上次比对，变动即留痕） |
 
 顶部另有「刷新余额」（向上游全量查询真实余额并回写；5 秒自动轮询只读内存，不打上游）与「添加账号」（浏览器内完成 OAuth 设备授权：显示授权链接 + 自动轮询，登录后凭证落盘并**热加载进池，免重启**，也支持导入 cockpit tools 导出的 JSON）。
 
@@ -1329,9 +1330,10 @@ python3 scripts/tps-report.py --dir data/request-logs \
 
 | 分组 | 端点 |
 |---|---|
-| 控制台登录 | `GET auth/state`（公开）· `POST auth/login`（公开，body `{"secret":"..."}`，成功下发 Cookie）· `POST auth/logout` · `POST auth/password`（需会话 + `current_secret` / `new_password`，成功后旧会话全部失效） |
-| 只读 | `GET overview` · `GET usage`（`hours` 或 `from`/`to`；响应含 `saved_yuan` / `priced_tokens` / `unpriced_tokens` 与 `pricing{enabled,source,updated,coverage_pct,lifetime_saved_yuan,...}`） · `GET credit_prices`（同 `hours` / `from`/`to`；`series=none|auto|hour|day`、`model=cn:xxx`、`profile=1`（只在带 `model` 的单模型请求里生效）；响应含逐模型三档价 / 峰谷 / 混合价 / 现在 / 7×24 时段表与 `tz` / `tz_offset` / `now_hour` / `now_dow`；**识别到峰谷时 `models[].input/cache/output` 是峰价**，谷价看 `off_peak`、混合价看 `mix`、全窗有效价看 `effective`）· `GET packages`（只读缓存）· `GET models`（只读缓存）· `GET model_probes` · `GET logs` · `GET request_metrics` · `GET request_logs`（`limit` / `outcome` / `account` / `model` / `upstream_model` / `model_mismatch=1` / `client_ip` / `user_agent` / `from` / `to`；条目含 `upstream_model` / `upstream_provider`）· `GET credit_history`（`limit` / `uid`）· `GET credit_trend`（`from` / `to`；走势采样点 + 实时 `current`）· `GET channel_health`（`from` / `to`；`requests` 失败率序列 + `events` 事件序列（每点带 `groups`）+ `groups` 堆叠组元数据 + `kinds` 事件表（`label/group/unit/hint/per_1k/last_at`）+ `state`（未接线为 `null`）+ `sources` 各源 `from/to/since` + `tz` + `realms` 分域 + `realm_labeled/realm_total` + `upstreams` / `upstream_totals` 上游模型分布 + `model_mismatches` / `model_mismatch_totals` 请求→实际不一致）· `GET config`（**已脱敏**：不含 `api_key` / `password_hash`，带 `api_key_set` / `panel_password_set`）· `GET tasks/scan`（只读缓存）· `GET tasks/queue` · `GET school/vouchers`（只读缓存） |
-| 账号运维 | `POST accounts/{uid}/checkin` · `balance` · `revive` · `disable` · `pause` · `resume` · `refresh`（手动刷一次 token，回包带 `needs_relogin` / `access_usable`）· `relogin/start`（给该 uid 发一张扫码码；扫回来必须同 uid、就地改写、成功后自动解禁）· `remove`（凭证看起来仍有效时需 `?force=1`）；`POST checkin_all` · `travel_all` · `activity_all` · `keepalive_all` · `balance_all`（异步单飞）· `nicknames/sync`（低频手动同步昵称）· `packages/refresh`（异步扫描积分包明细）· `models/refresh`（防抖重探目录） |
+| 控制台登录 | `GET auth/state`（公开）· `POST auth/login`（公开，body `{"secret":"..."}`，成功下发持久化会话 Cookie）· `POST auth/logout` · `POST auth/password`（需会话 + `current_secret` / `new_password` / `session_ttl` / `session_idle`；仅改超时策略时保留当前会话，改密码后旧会话全部失效） |
+| API 密钥 | `GET /panel/api/keys`（列表含脱敏前缀、`persist_blocked`、`legacy_config_key_set`、`env_key_override`、`can_clear_legacy` 等状态）· `POST /panel/api/keys`（创建并一次性返回完整 `wb-...` 明文）· `POST /panel/api/keys/{id}/update`（改名/备注/启停）· `POST /panel/api/keys/{id}/delete`（吊销删除）· `POST /panel/api/keys/clear_legacy`（清空顶层兼容 `api_key`） |
+| 只读 | `GET overview`（含 `batch_dead_gate` 与逐账号后台任务心跳字段）· `GET usage`（`hours` 或 `from`/`to`；响应含 `by_key`、`saved_yuan` / `priced_tokens` / `unpriced_tokens` 与 `pricing{enabled,source,updated,coverage_pct,lifetime_saved_yuan,...}`） · `GET credit_prices`（同 `hours` / `from`/`to`；`series=none|auto|hour|day`、`model=cn:xxx`、`profile=1`（只在带 `model` 的单模型请求里生效）；响应含逐模型三档价 / 峰谷 / 混合价 / 现在 / 7×24 时段表与 `tz` / `tz_offset` / `now_hour` / `now_dow`；**识别到峰谷时 `models[].input/cache/output` 是峰价**，谷价看 `off_peak`、混合价看 `mix`、全窗有效价看 `effective`）· `GET packages`（只读缓存）· `GET models`（只读缓存）· `GET model_probes` · `GET logs` · `GET request_metrics` · `GET request_logs`（`limit` / `outcome` / `key` / `account` / `model` / `upstream_model` / `model_mismatch=1` / `client_ip` / `user_agent` / `from` / `to`；条目含 `key_id` / `key_name` / `upstream_model` / `upstream_provider`）· `GET credit_history`（`limit` / `uid`）· `GET credit_trend`（`from` / `to`；走势采样点 + 实时 `current`）· `GET channel_health`（`from` / `to`；`requests` 失败率序列 + `events` 事件序列（每点带 `groups`）+ `groups` 堆叠组元数据 + `kinds` 事件表（`label/group/unit/hint/per_1k/last_at`）+ `state`（未接线为 `null`）+ `sources` 各源 `from/to/since` + `tz` + `realms` 分域 + `realm_labeled/realm_total` + `upstreams` / `upstream_totals` 上游模型分布 + `model_mismatches` / `model_mismatch_totals` 请求→实际不一致）· `GET config`（**已脱敏**：不含 `api_key` / `password_hash`，带 `api_key_set` / `panel_password_set`）· `GET tasks/scan`（只读缓存）· `GET tasks/queue` · `GET school/vouchers`（只读缓存） |
+| 账号运维 | `POST accounts/{uid}/checkin` · `balance` · `revive` · `disable` · `pause` · `resume` · `refresh`（手动刷一次 token，回包带 `needs_relogin` / `access_usable`）· `relogin/start`（给该 uid 发一张扫码码；扫回来必须同 uid、就地改写、成功后自动解禁）· `remove`（凭证看起来仍有效时需 `?force=1`）；`POST checkin_all` · `travel_all` · `activity_all` · `keepalive_all` · `balance_all`（异步单飞）· `POST pool/resume-gate`（解除批量掉号风控闸门）· `nicknames/sync`（低频手动同步昵称）· `packages/refresh`（异步扫描积分包明细）· `models/refresh`（防抖重探目录） |
 | 补偿 | `GET compensation`（只读内存补偿缓存，零上游请求）；`POST compensation/scan`（显式触发异步单飞扫描）；`POST accounts/{uid}/compensation`（单号领）；`POST compensation_all`（全量串行隔峰领，返回 `summary{claimed,skipped,errored,credit}`——**先看 `errored` 再看 `claimed`**，否则会把「全部查询失败」说成「没有待领补偿」） |
 | 任务 | `GET accounts/{uid}/tasks`；`POST accounts/{uid}/tasks/accept` · `accept_all` · `claim` · `auto` · `auto_all`；`POST tasks/scan_all`（异步单飞扫描）· `tasks/run_queue` · `school/vouchers/refresh`（异步查询券码） |
 | 添加账号 | `POST login/start` · `GET login/poll` · `GET login/regions` · `POST import/cockpit`（默认**跳过**已存在的 uid，`overwrite=1` 才覆盖且保留 `device_token` 等手写键，回包含 `imported` / `overwritten` / `skipped`） |
@@ -1344,8 +1346,8 @@ python3 scripts/tps-report.py --dir data/request-logs \
 **安全响应头**：面板页面与全部 `/panel/api/*` 响应统一带 `Content-Security-Policy`（`default-src 'none'`，脚本仅同源，`frame-ancestors 'none'` 禁嵌套）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 等；面板 API 额外 `Cache-Control: no-store`。前端脚本独立为同源 `app.js`，不含内联脚本与内联事件处理器（`index.html` 里禁止出现 `on*=`，由 `TestIndexHTMLNoInlineEventHandler` 守着——被 CSP 静默拦掉的内联处理器表现为「点了没反应」，登录表单上那个还会让回车触发整页重载）。
 
 **鉴权实现**：
-- 网关 `/v1/*` 与 `/status`：`internal/httpauth` 的 SHA-256 摘要 + `subtle.ConstantTimeCompare` 常量时间比较；
-- 控制台 `password` 模式：独立密码用 `crypto/pbkdf2`（HMAC-SHA256、600k 迭代）哈希，登录后签发 32 字节随机会话 token，服务端只存 SHA-256 摘要；Cookie 为 `HttpOnly` + `SameSite=Strict` + `Path=/panel`，非 GET 写操作要求 `X-WB2A-CSRF: 1`（若浏览器带 `Origin` 还要求同源；`Sec-Fetch-Site` 存在时只接受 `same-origin`/`none`）；登录失败按 IP 限流并记日志（不含密码）；
+- 网关 `/v1/*` 与 `/status`：`internal/apikeys` 托管多密钥（`data/api-keys.json` 只存 SHA-256 摘要，常量时间比对，命中归因 `key_id`/`key_name`）与 `internal/httpauth` 对兼容全局 `api_key` 的 SHA-256 摘要 + `subtle.ConstantTimeCompare` 并存校验；只要任一托管密钥存在，即使全部禁用也保持 fail-closed；
+- 控制台 `password` 模式：独立密码用 `crypto/pbkdf2`（HMAC-SHA256、600k 迭代）哈希，登录后签发 32 字节随机会话 token，SHA-256 摘要持久化到 `data/panel-sessions.json`（默认 `720h` 绝对过期 / `0` 空闲过期，重启保留）；Cookie 为 `HttpOnly` + `SameSite=Lax` + `Path=/panel`，非 GET 写操作要求 `X-WB2A-CSRF: 1`（若浏览器带 `Origin` 还要求同源；`Sec-Fetch-Site` 存在时只接受 `same-origin`/`none`）；登录失败按 IP 限流并记日志（不含密码）；
 - `legacy_api_key` 只作为迁移/逃生模式，兼容旧 Bearer 脚本；`GET /panel/api/config` 不再下发 `api_key` / `password_hash`。
 
 > ⚠️ 公网部署提示：服务自身只提供明文 HTTP，**请务必置于 HTTPS 反向代理之后**（Nginx/Caddy 等）并配置访问限流；仅本机或私有网络使用时可直接运行。
@@ -1354,13 +1356,13 @@ python3 scripts/tps-report.py --dir data/request-logs \
 
 | 端点 | 鉴权 | 说明 |
 |---|---|---|
-| `POST /v1/chat/completions` | Bearer（`api_key` 非空时） | OpenAI 兼容补全；流式/非流式；请求体上限 64 MiB（安全网），超限网关直接返回 413 `request_too_large` |
-| `POST /v1/responses` | Bearer（`api_key` 非空时） | OpenAI Responses API（Codex CLI 直连）；流式语义事件/非流式 Response 对象；请求体 64 MiB 安全网；无服务端会话存储（见下节） |
-| `GET /v1/models` | Bearer（`api_key` 非空时） | 模型列表（纯动态拉取，缓存 1h；失败返回空列表 + 5min 负缓存）；ID 写法随 `models.id_style`（默认 `cn:`，`slash` 时 `cn/`），可用 `?style=colon\|slash` 仅覆盖本次响应（调试/验证用）；每模型带 `context_length`/`max_output_tokens`（四级查找链：上游目录 → 内置知识表 → model.json 缓存 → models.dev）、`reasoning_supported_efforts`/`reasoning_default_effort` 思考档位及描述/标签/倍率等全字段（上游有返回时） |
-| `GET /status` | Bearer（`api_key` 非空时） | 账号状态汇总 + 每账号详情（积分/冷却/熔断/在途/粘性）+ `model_locks`（按「域 + 模型」聚合的限流视图：可选 / 总数、锁定账号数、`state`、最早解锁与全池解锁时间、限流原因；无锁定为空） |
+| `POST /v1/chat/completions` | Bearer（启用密钥时） | OpenAI 兼容补全；流式/非流式；请求体上限 64 MiB（安全网），超限网关直接返回 413 `request_too_large` |
+| `POST /v1/responses` | Bearer（启用密钥时） | OpenAI Responses API（Codex CLI 直连）；流式语义事件/非流式 Response 对象；请求体 64 MiB 安全网；无服务端会话存储（见下节） |
+| `GET /v1/models` | Bearer（启用密钥时） | 模型列表（纯动态拉取，缓存 1h；失败返回空列表 + 5min 负缓存）；ID 写法随 `models.id_style`（默认 `cn:`，`slash` 时 `cn/`），可用 `?style=colon\|slash` 仅覆盖本次响应（调试/验证用）；每模型带 `context_length`/`max_output_tokens`（四级查找链：上游目录 → 内置知识表 → model.json 缓存 → models.dev）、`reasoning_supported_efforts`/`reasoning_default_effort` 思考档位及描述/标签/倍率等全字段（上游有返回时） |
+| `GET /status` | Bearer（启用密钥时） | 账号状态汇总 + 每账号详情（积分/冷却/熔断/在途/粘性/后台任务心跳）+ `model_locks`（按「域 + 模型」聚合的限流视图：可选 / 总数、锁定账号数、`state`、最早解锁与全池解锁时间、限流原因；无锁定为空） |
 | `GET /healthz` | 无 | 健康检查：有 healthy 且未占满账号返回 200，否则 503；响应带身份标识（见下） |
 
-> 鉴权规则：仅当 `api_key` 非空才校验 `Authorization: Bearer <api_key>`；**`api_key` 为空时上述端点直接放行**；`/healthz` 恒无鉴权。
+> 鉴权规则：当「API 密钥」页存在任意托管密钥或配置了非空 `api_key` 时校验 `Authorization: Bearer <secret>`（多密钥全部禁用时依然拒绝 401）；仅当二者皆空时上述端点才直接放行。`/healthz` 恒无鉴权；所有网关密钥在 `password` 模式下都不能访问 `/panel/api/*`。
 
 `/healthz` 响应示例（200 / 503 同结构，仅状态码与计数变化）：
 
@@ -1712,7 +1714,7 @@ WB2A_AUDIT_URL=http://127.0.0.1:7863 WB2A_AUDIT_KEY=sk-xxx \
 - **位置**：`./auths`（`auth_dir` 可配），文件名 `workbuddy-<uid>.json`
 - **内容**：明文 `accessToken` / `refreshToken` + 账号元信息（`account.uid` / `enterpriseId` / `nickname`）
 - **权限**：容器内以 `app` 用户（uid 10001）运行；token 刷新由 `SaveAtomic` 以 `0600` 原子写回（tmp + rename）；`login.sh` 落盘同样显式 `0600`（`os.open` 指定 mode + 写后 `chmod`，覆盖旧文件也不会继承宽权限）
-- **控制台凭据**：`password` 模式下 `panel.auth.password_hash` 只存 PBKDF2-HMAC-SHA256（600k 迭代、随机盐），`config.json` 仍为 `0600`；会话 token 只存内存中的 SHA-256 摘要，Cookie 为 `HttpOnly`。浏览器不再把 `api_key` 写进 `localStorage`；`GET /panel/api/config` 不再回显 `api_key` / `password_hash`。
+- **控制台凭据**：`password` 模式下 `panel.auth.password_hash` 只存 PBKDF2-HMAC-SHA256（600k 迭代、随机盐），`config.json` 仍为 `0600`；会话 token 只存 SHA-256 摘要并原子持久化到 `data/panel-sessions.json`（`0600`，重启不丢），Cookie 为 `HttpOnly` + `SameSite=Lax`；多 API 密钥在 `data/api-keys.json` 中同样只存 SHA-256 摘要（`0600`，受损时保持 fail-closed）。浏览器不再把 `api_key` 写进 `localStorage`；`GET /panel/api/config` 不再回显 `api_key` / `password_hash`。
 - **切勿提交 git**：`.gitignore` 已排除 `auths/`、`data/`、`backups/`、`config.json`、`*.key`、`*.pem`、`*.env`；公开文档在 `docs/` 与 `AGENTS.md`，其他 `*.md` 工作文档仍默认忽略
 
 ### 2. 网络暴露与日志敏感度

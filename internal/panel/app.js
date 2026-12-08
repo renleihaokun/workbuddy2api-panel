@@ -48,7 +48,7 @@ let mdLoadedAt = 0;
 const LS_MD_SEL = 'wb2api.mdsel.v1';
 const MD_WIDE_MQ = matchMedia('(min-width: 1181px)');
 try { mdSelKey = localStorage.getItem(LS_MD_SEL) || ''; } catch (e) { mdSelKey = ''; }
-let reqFilter = { q: '', outcome: '', mismatchOnly: false };
+let reqFilter = { q: '', outcome: '', key: '', mismatchOnly: false };
 let reqEntries = [];
 let reqVisible = 20; // 手机/平板首屏只渲染 20 条，避免 100 张卡一次进 DOM
 let usDim = 'account', usCreditDim = 'account', usSort = 'total';
@@ -664,6 +664,61 @@ function syncAuthUi() {
   if ($('secLegacyHint')) $('secLegacyHint').hidden = !legacy;
   if ($('secCurrentLabel')) $('secCurrentLabel').textContent = legacy ? '当前 API 密钥' : '当前控制台密码';
   if ($('secCurrent')) $('secCurrent').placeholder = legacy ? '当前网关 api_key' : '先验证当前控制台密码';
+  if ($('btnSecSave')) $('btnSecSave').textContent = legacy ? '设置控制台密码' : '保存安全设置';
+  const ttlSec = Number(s.session_ttl_sec || 0);
+  const idleSec = Number(s.session_idle_sec || 0);
+  const ttlText = ttlSec > 0 ? (ttlSec % 86400 === 0 ? (ttlSec / 86400) + ' 天' : dur(ttlSec)) : (s.session_ttl || '—');
+  const idleText = idleSec > 0 ? dur(idleSec) : '关闭';
+  if ($('secSessionInfo')) {
+    $('secSessionInfo').textContent = (s.session_persistent ? '持久化会话' : '内存会话') + ' · 保持 ' + ttlText + ' · 空闲超时 ' + idleText;
+  }
+function parsePolicyDurSec(strVal) {
+  const s = String(strVal || '').trim();
+  if (!s) return NaN;
+  if (s === '0') return 0;
+  let total = 0;
+  const rest = s.replace(/(\d+)(h|m|s)/g, (_, n, u) => {
+    total += Number(n) * (u === 'h' ? 3600 : u === 'm' ? 60 : 1);
+    return '';
+  });
+  return rest === '' ? total : NaN;
+}
+function formatPolicyDurValue(strVal, secVal, zeroDefault) {
+  let target = String(strVal || '').trim();
+  if (target === '0s') target = '0';
+  if (!target && secVal != null && Number.isFinite(Number(secVal))) {
+    target = Number(secVal) === 0 && zeroDefault ? '0' : (Number(secVal) + 's');
+  }
+  if (/^\d+h0m0s$/.test(target)) return target.replace(/0m0s$/, '');
+  if (/^\d+m0s$/.test(target)) return target.replace(/0s$/, '');
+  if (/^\d+h0m$/.test(target)) return target.replace(/0m$/, '');
+  return target;
+}
+  const syncSelectVal = (id, strVal, secVal, zeroDefault) => {
+    const sel = $(id);
+    if (!sel) return;
+    const target = formatPolicyDurValue(strVal, secVal, zeroDefault);
+    if (!target) return;
+    const opts = [...sel.options];
+    let hit = opts.find(o => o.value === target);
+    if (!hit) {
+      const targetSec = parsePolicyDurSec(target);
+      if (Number.isFinite(targetSec)) {
+        hit = opts.find(o => parsePolicyDurSec(o.value) === targetSec);
+      }
+    }
+    if (hit) {
+      sel.value = hit.value;
+      return;
+    }
+    const opt = document.createElement('option');
+    opt.value = target;
+    opt.textContent = '当前自定义：' + target;
+    sel.appendChild(opt);
+    sel.value = target;
+  };
+  syncSelectVal('secSessionTTL', s.session_ttl, s.session_ttl_sec, false);
+  syncSelectVal('secSessionIdle', s.session_idle, s.session_idle_sec, true);
 }
 
 function openSecurity() {
@@ -675,6 +730,25 @@ function openSecurity() {
 }
 $('btnSecurity').onclick = openSecurity;
 $('btnLegacySetup').onclick = openSecurity;
+if ($('btnResumeGate')) $('btnResumeGate').onclick = async () => {
+  const ok = await askConfirm({
+    title: '恢复后台调度',
+    body: '批量掉号风控闸门当前已触发。确认网络/上游已恢复，解除闸门并恢复签到/保活/旅行等定时任务？',
+    confirmText: '恢复调度',
+  });
+  if (!ok) return;
+  const btn = $('btnResumeGate');
+  btn.disabled = true;
+  try {
+    await api('pool/resume-gate', { method: 'POST' });
+    toast('已解除批量掉号风控闸门，后台调度恢复', 'ok');
+    await loadOverview(true);
+  } catch (e) {
+    toast(e.message || '恢复失败', 'bad');
+  } finally {
+    btn.disabled = false;
+  }
+};
 
 $('btnLogout').onclick = async () => {
   try {
@@ -698,27 +772,44 @@ $('btnSecSave').onclick = async () => {
   const cur = $('secCurrent').value;
   const np = $('secNew').value;
   const np2 = $('secNew2').value;
+  const ttl = $('secSessionTTL') ? $('secSessionTTL').value : '';
+  const idle = $('secSessionIdle') ? $('secSessionIdle').value : '';
   if (!cur) { toast('请先输入当前凭据', 'err'); return; }
-  if (np.length < 12) { toast('新密码至少 12 个字符', 'err'); return; }
-  if (np !== np2) { toast('两次输入的新密码不一致', 'err'); return; }
+  if (np !== '' || np2 !== '') {
+    if (np.length < 12) { toast('新密码至少 12 个字符', 'err'); return; }
+    if (np !== np2) { toast('两次输入的新密码不一致', 'err'); return; }
+  }
   const btn = $('btnSecSave');
+  const prevBtnLabel = btn.textContent;
   const done = setBusy(btn, '保存中…');
   try {
-    await api('auth/password', {
+    const payload = { current_secret: cur };
+    if (np) payload.new_password = np;
+    if (ttl) payload.session_ttl = ttl;
+    if (idle !== '') payload.session_idle = idle;
+    const r = await api('auth/password', {
       method: 'POST',
-      body: JSON.stringify({ current_secret: cur, new_password: np }),
+      body: JSON.stringify(payload),
     });
     $('secCurrent').value = '';
     $('secNew').value = '';
     $('secNew2').value = '';
-    authStateCache = Object.assign({}, authStateCache, { authenticated: false, mode: 'password', legacy: false, password_set: true });
-    toast('控制台密码已更新，请重新登录', 'ok');
-    stopTimers();
-    showLogin(authStateCache);
+    if (r.relogin_required) {
+      authStateCache = Object.assign({}, authStateCache, {
+        authenticated: false, mode: 'password', legacy: false, password_set: true,
+      });
+      toast('控制台密码已更新，请重新登录', 'ok');
+      stopTimers();
+      showLogin(authStateCache);
+    } else {
+      await loadAuthState();
+      syncAuthUi();
+      toast('控制台会话保持策略已更新（当前登录保持有效）', 'ok');
+    }
   } catch (e) {
     toast('设置失败：' + e.message, 'err');
   } finally {
-    done('设置控制台密码');
+    done(prevBtnLabel);
   }
 };
 
@@ -747,7 +838,7 @@ let lastPackagesAt = 0;
 let expFetching = false;                       // 到期卡片在途标记（防重复打上游）
 const EXP_FRESH_MS = 2 * 60 * 1000;            // 缓存新鲜窗口：2 分钟内复用
 
-const TITLES = { accounts: '账号池', usage: '用量', packages: '积分构成', channel: '通道健康', taskscenter: '任务中心', models: '模型与价格', config: '配置', logs: '运行日志' };
+const TITLES = { accounts: '账号池', usage: '用量', packages: '积分构成', channel: '通道健康', taskscenter: '任务中心', models: '模型与价格', keys: 'API 密钥', config: '配置', logs: '运行日志' };
 function viewFromHash() {
   const hash = (location.hash || '#accounts').slice(1);
   return hash in TITLES ? hash : 'accounts';
@@ -769,6 +860,7 @@ function go(v) {
   $('ttl').textContent = TITLES[v];
   document.title = TITLES[v] + ' · WorkBuddy2API';
   if (v === 'models') mdOnEnter();
+  if (v === 'keys') loadKeys();
   if (v === 'config') loadConfig();
   if (v === 'logs') loadLogs();
   if (v === 'usage') loadUsage();
@@ -1028,6 +1120,47 @@ function realmTag(realm, cls) {
   return '<span class="realm-tag' + (cls ? ' ' + cls : '') + '">国际版</span>';
 }
 
+/* bgHeartbeatInfo 汇总单账号最近一次后台保号任务时间戳与结果（签到 / 余额 / 保活 / 旅行·活动）。 */
+function bgHeartbeatInfo(s) {
+  if (!s) return { short: '', col8: '', tip: '' };
+  const tips = [];
+  const items = [];
+  const ciLabels = { ok: '成功', already: '已签', error: '失败' };
+  const kaLabels = { renewed: '已续期', skipped_fresh: '未临期跳过', skipped_rt_dead: 'RT已失效跳过', error: '失败' };
+  const parseTs = ts => {
+    if (typeof parseAPITime === 'function') return parseAPITime(ts);
+    const text = String(ts || '');
+    if (!text || text.startsWith('0001-')) return 0;
+    const ms = Date.parse(text);
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  const pushItem = (shortTag, label, ts, statusText) => {
+    const ms = parseTs(ts);
+    if (!ms) return;
+    const rel = ago(ts);
+    tips.push(label + '：' + (statusText ? statusText + '（' + rel + '）' : rel));
+    items.push({ ms, short: shortTag + ' ' + rel });
+  };
+  pushItem('签', '签到', s.last_checkin_at, ciLabels[s.last_checkin_status] || s.last_checkin_status);
+  pushItem('余', '余额', s.last_balance_at, '');
+  pushItem('保', '保活', s.last_keepalive_at, kaLabels[s.last_keepalive_status] || s.last_keepalive_status);
+  pushItem('务', '任务', s.last_task_at, s.last_task_summary || '');
+  if (!items.length) return { short: '', col8: '', tip: '' };
+  items.sort((a, b) => b.ms - a.ms);
+  const top = items[0];
+  const shortParts = [];
+  const ck = items.find(x => x.short.startsWith('签 '));
+  if (ck) shortParts.push(ck.short);
+  if (top && (!ck || top !== ck)) shortParts.push(top.short);
+  const bal = items.find(x => x.short.startsWith('余 '));
+  if (shortParts.length < 2 && bal && !shortParts.includes(bal.short)) shortParts.push(bal.short);
+  return {
+    short: shortParts.slice(0, 2).join(' · '),
+    col8: top.short,
+    tip: '后台保号心跳：\n' + tips.join('\n'),
+  };
+}
+
 function acctRowHtml(s, nameCounts, now, maxCred) {
   if (!(maxCred > 0)) maxCred = 1;
   const uid = String(s.uid || '');
@@ -1046,7 +1179,13 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
       ? '<span class="tag bad" title="refresh token 已被上游作废：revive 救不回，只能重新登录">待重登</span>'
       : '<span class="tag bad">已禁用</span>';
   }
-  else if (state === 'paused') { cls = 'cool'; tag = '<span class="tag warn">已暂停选号</span>'; }
+  else if (state === 'paused') {
+    cls = 'cool';
+    const pauseTip = s.enterprise
+      ? '已暂停选号（不参与对话分配；仍照常保活 / 刷新额度）'
+      : '已暂停选号（不参与对话分配；仍照常参与签到 / 活跃上报 / 保活 / 刷新余额 / 旅行）';
+    tag = '<span class="tag warn" title="' + esc(pauseTip) + '">已暂停选号</span>';
+  }
   else if (state === 'cooling') {
     cls = 'cool';
     const kind = ci.bl > Math.max(ci.base, ci.dg > 0 ? ci.dg : 0) ? '熔断'
@@ -1062,7 +1201,11 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
     rtTag = '<span class="tag warn" title="refresh token 已失效（无法续期）；access token 到期后只能重新登录">RT 已失效' +
       (left > 0 ? ' · AT 剩 ' + dur(left) : '') + '</span>';
   }
-  const note = s.reason ? '<div class="sub-note">' + esc(s.reason) + '</div>' : '';
+  const hb = bgHeartbeatInfo(s);
+  const pauseNote = state === 'paused'
+    ? '<div class="sub-note"' + (hb.tip ? ' title="' + esc(hb.tip) + '"' : '') + '>' + esc(hb.short ? '保号: ' + hb.short : '保号任务照常运行') + '</div>'
+    : '';
+  const note = (s.reason ? '<div class="sub-note">' + esc(s.reason) + '</div>' : '') + pauseNote;
   const rateLimits = rateLimitRowsHtml(s.rate_limited_models, now);
   const short = uid.length > 16 ? uid.slice(0, 16) + '…' : uid;
   // 企业版不限量：上游 limitNum == -1，网关以 credits_total=-1 透出（见 upstream
@@ -1125,7 +1268,7 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
       '<span class="usage-item usage-latency' + (Number(tu.last_latency_ms) > 2000 ? ' slow' : '') + '"><b>' + latency + '</b></span>' +
       '<span class="usage-item usage-rate' + (Number(tu.last_tokens_per_second) > 0 && Number(tu.last_tokens_per_second) < 10 ? ' slow' : '') + '"><b>' + rate + '</b></span>' +
     '</span></td>' +
-    '<td class="num muted">' + ago(s.last_success) + '</td>' +
+    '<td class="num muted"' + (hb.tip ? ' title="' + esc(hb.tip) + '"' : '') + '>' + ago(s.last_success) + (hb.col8 ? '<div class="sub-note">' + esc(hb.col8) + '</div>' : '') + '</td>' +
     '<td class="acts">' +
       // 企业版无个人成长体系（签到 400「企业账号不支持该操作」/ 成长任务 403）：
       // 不渲染「签到」「任务」按钮，只留「额度」——点它走 /balance，企业额度由
@@ -1376,6 +1519,21 @@ async function loadOverview(quiet) {
     renderAccounts(d.accounts || []);
     syncAcctRealmTabs(d.accounts || []);
     renderModelLocks(d.model_locks);
+    const gate = d.batch_dead_gate;
+    if ($('batchGateBanner')) {
+      const tripped = !!(gate && gate.tripped);
+      $('batchGateBanner').hidden = !tripped;
+      if (tripped && $('batchGateText')) {
+        const parts = [];
+        if (gate.recent_count && gate.threshold) {
+          const win = gate.window_seconds ? Math.round(gate.window_seconds / 60) + 'm' : '';
+          parts.push((win ? win + ' 内 ' : '') + gate.recent_count + '/' + gate.threshold + ' 个账号判 session_dead');
+        }
+        if (gate.tripped_at) parts.push('触发于 ' + ago(gate.tripped_at));
+        $('batchGateText').textContent = '批量掉号风控闸门已触发，后台定时任务已自动暂停' +
+          (parts.length ? '（' + parts.join(' · ') + '）' : '') + '。';
+      }
+    }
     // 到期卡片跟随首页统计同步刷新（用同一份响应里的按日批次，不额外发请求）。
     // 2 分钟内的实时明细最新且更全，保留；过期后由 state 快照接管，避免点过一次
     // 「检查」之后卡片永远停在那一刻的旧数据。
@@ -3114,9 +3272,13 @@ async function loadCreditHistory() {
 function reqMatch(e, f) {
   f = f || reqFilter;
   if (f.outcome && String(e && e.outcome || '') !== f.outcome) return false;
+  if (f.key) {
+    const k = String(e && (e.key_id || e.key_name) || '');
+    if (k !== f.key) return false;
+  }
   if (f.mismatchOnly && !modelMismatch(e)) return false;
   if (f.q) {
-    const text = [e && e.client_ip, e && e.user_agent, e && e.model, e && e.upstream_model, e && e.account, e && e.request_id]
+    const text = [e && e.client_ip, e && e.user_agent, e && e.model, e && e.upstream_model, e && e.account, e && e.key_name, e && e.key_id, e && e.request_id]
       .filter(Boolean).join(' ').toLowerCase();
     for (const kw of f.q.toLowerCase().split(/\s+/).filter(Boolean)) {
       if (!text.includes(kw)) return false;
@@ -3146,9 +3308,30 @@ function reqCreditCell(e) {
   return Number.isFinite(v) ? trimFixed(v.toFixed(2)) : '<span class="muted">—</span>';
 }
 
+function syncReqKeySelect() {
+  const sel = $('reqKey');
+  if (!sel) return;
+  const seen = new Map();
+  for (const e of reqEntries) {
+    const kid = e && (e.key_id || e.key_name);
+    if (!kid) continue;
+    if (!seen.has(kid)) seen.set(kid, e.key_name || e.key_id);
+  }
+  const cur = reqFilter.key || '';
+  const opts = ['<option value="">全部密钥</option>'];
+  for (const [k, label] of seen.entries()) {
+    opts.push('<option value="' + esc(k) + '"' + (k === cur ? ' selected' : '') + '>' + esc(label) + '</option>');
+  }
+  if (cur && !seen.has(cur)) {
+    opts.push('<option value="' + esc(cur) + '" selected>' + esc(cur) + '</option>');
+  }
+  sel.innerHTML = opts.join('');
+}
+
 /* renderRequestTable 渲染请求记录表。来源列是这一版的重点：IP 用等宽字体方便扫，
    UA 单行截断（完整值在 title 里，行本身用 requestLogText 作 tooltip）。 */
 function renderRequestTable() {
+  syncReqKeySelect();
   const filteredList = reqEntries.filter(e => reqMatch(e));
   const mobile = matchMedia('(max-width: 1000px)').matches;
   const list = mobile ? filteredList.slice(0, reqVisible) : filteredList;
@@ -3163,6 +3346,9 @@ function renderRequestTable() {
     const up = diff
       ? '<div class="note ' + (/economy/i.test(e.upstream_model) ? 'up-eco' : '') + '">实际 ' + esc(e.upstream_model) + '</div>'
       : '';
+    const keyLine = e && (e.key_name || e.key_id)
+      ? '<div class="note">密钥 ' + esc(e.key_name || e.key_id) + '</div>'
+      : '';
     return '<tr title="' + esc(requestLogText(e)) + '">' +
       '<td class="num">' + esc(when) + '</td>' +
       '<td>' + reqOutcomeTag(e) + '</td>' +
@@ -3172,7 +3358,7 @@ function renderRequestTable() {
         // 全量 title，与 IP / UA / 请求 ID 三列同一套规则。
         ? '<span class="clip" title="' + esc(e.model) + '">' + esc(e.model) + '</span>'
         : '<span class="muted">—</span>') + up + '</td>' +
-      '<td>' + esc(e && e.account || '—') + '</td>' +
+      '<td>' + esc(e && e.account || '—') + keyLine + '</td>' +
       '<td>' + (ip ? '<span class="clip ip" title="' + esc(ip) + '">' + esc(ip) + '</span>' : '<span class="muted">—</span>') + '</td>' +
       '<td>' + (ua ? '<span class="clip" title="' + esc(ua) + '">' + esc(ua) + '</span>' : '<span class="muted">—</span>') + '</td>' +
       '<td class="num">' + fmtMs(e && e.duration_ms) + '</td>' +
@@ -3215,6 +3401,11 @@ if ($('reqOutcome')) $('reqOutcome').onchange = () => {
   reqVisible = 20;
   renderRequestTable();
 };
+if ($('reqKey')) $('reqKey').onchange = () => {
+  reqFilter.key = $('reqKey').value;
+  reqVisible = 20;
+  renderRequestTable();
+};
 if ($('reqMismatch')) $('reqMismatch').onchange = () => {
   reqFilter.mismatchOnly = $('reqMismatch').checked;
   reqVisible = 20;
@@ -3253,8 +3444,9 @@ function requestLogText(e) {
     fmtTok(token) + ' tok',
     credit,
     cacheRateText(e && e.cache_hit_tokens, e && e.cache_miss_tokens) === '—' ? '' : '命中 ' + cacheRateText(e && e.cache_hit_tokens, e && e.cache_miss_tokens),
-    // 服务域 / 跨域回退：只有归档里存在该字段时才追加（旧归档与既有断言输出不变）。
+    // 服务域 / 密钥 / 跨域回退：只有归档里存在该字段时才追加（旧归档与既有断言输出不变）。
     e && e.realm ? '域 ' + e.realm : '',
+    e && (e.key_name || e.key_id) ? '密钥 ' + (e.key_name || e.key_id) : '',
     e && e.fallback ? '跨域回退' : '',
     modelMismatch(e) ? '实际 ' + e.upstream_model : '',
     e && e.request_id || '—',
@@ -3303,7 +3495,7 @@ const CFG_MAP = {
   strategy_international: ['pool', 'strategy', 'international'],
   domestic_account_order: ['pool', 'account_order', 'domestic'],
   international_account_order: ['pool', 'account_order', 'international'],
-  listen: ['listen'], api_key: ['api_key'],
+  listen: ['listen'],
   package_detail_limit: ['panel', 'package_detail_limit'],
   checkin_hours: ['schedule', 'checkin_hours'], checkin_enabled: ['schedule', 'checkin_enabled'], growth_hours: ['schedule', 'growth_hours'], growth_enabled: ['schedule', 'growth_enabled'],
   travel_hours: ['schedule', 'travel_hours'], travel_enabled: ['schedule', 'travel_enabled'],
@@ -3438,8 +3630,6 @@ async function loadConfig() {
       else el.value = v == null ? (name.startsWith('strategy_') ? 'weighted_random' : '') : v;
     }
     markDurationFields(); // 回填后重置校验态（清掉残留红框；现值来自后端必然合法）
-    if ($('cfgKeyState')) $('cfgKeyState').textContent = d.api_key_set ? '已设置' : '未设置';
-    if ($('cfgKey')) $('cfgKey').placeholder = d.api_key_set ? '已设置，留空保持不变' : '未设置（留空 = 不鉴权）';
     cfgBaseline = collectConfig();
     setConfigReady(true, '');
   } catch (e) {
@@ -3514,34 +3704,6 @@ $('cfgForm').addEventListener('input', ev => {
   syncCfgDirty();
 });
 $('cfgForm').addEventListener('change', syncCfgDirty);
-$('btnEye').onclick = () => {
-  const el = $('cfgKey');
-  const show = el.type === 'password';
-  el.type = show ? 'text' : 'password';
-  $('btnEye').textContent = show ? '隐藏' : '显示';
-};
-$('btnGenKey').onclick = async () => {
-  if (!(await askConfirm({
-    title: '生成新的 API 密钥？',
-    confirmText: '生成',
-    body: '保存后旧密钥立即失效，所有 /v1 客户端都要改成新密钥。\n新密钥只在输入框里显示，保存前请先复制。',
-  }))) return;
-  if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') {
-    toast('当前浏览器不支持 crypto.getRandomValues', 'err');
-    return;
-  }
-  const b = new Uint8Array(32);
-  window.crypto.getRandomValues(b);
-  let s = '';
-  for (const x of b) s += String.fromCharCode(x);
-  const key = 'sk-' + btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  const el = $('cfgKey');
-  el.value = key;
-  el.type = 'text';
-  $('btnEye').textContent = '隐藏';
-  syncCfgDirty();
-  toast('已生成新密钥；保存后生效，请先复制', 'ok');
-};
 $('btnCfgReload').onclick = async () => {
   if (cfgDirty && !(await askConfirm({
     title: '放弃未保存修改',
@@ -3583,18 +3745,208 @@ $('cfgForm').onsubmit = async ev => {
     if (!changed.length) toast('配置没有改动', '');
     else if (!needRestart.length) toast('配置已保存并立即生效', 'ok');
     else toast('配置已保存，其中 ' + needRestart.length + ' 项需重启进程生效：' + needRestart.join('、'), 'ok');
-    // API key 与面板登录已解耦：保存后清空输入框，不再写 localStorage；
-    // 密码模式下轮换 api_key 不会让当前控制台会话失效。
-    if ($('cfgKey').value.trim()) {
-      $('cfgKey').value = '';
-      $('cfgKey').type = 'password';
-      $('btnEye').textContent = '显示';
-      if ($('cfgKeyState')) $('cfgKeyState').textContent = '已设置';
-    }
     loadConfig();
     loadOverview(true);
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
   finally { done('保存配置'); }
+};
+
+/* ── 多 API 密钥管理 ─────────────────────────────────────────────── */
+let keysCache = [];
+function fmtKeyTime(iso) {
+  const ms = parseAPITime(iso);
+  return ms ? fmtLocalDateTime(ms) : '—';
+}
+function renderKeys(d) {
+  const rows = (d && Array.isArray(d.keys)) ? d.keys : [];
+  keysCache = rows;
+  const tb = $('keysBody');
+  const blocked = !!(d && d.persist_blocked);
+  if ($('btnKeyAdd')) $('btnKeyAdd').disabled = blocked;
+  const note = $('keysNote');
+  if (note) {
+    note.textContent = blocked
+      ? '密钥文件受损（已锁定写入 · fail-closed）'
+      : (rows.length
+        ? '共 ' + (d.total || rows.length) + ' 把 · 启用 ' + (d.enabled || 0) + ' 把'
+        : '尚无托管密钥');
+  }
+  const leg = $('keysLegacyCard');
+  if (leg) {
+    const hasLegacy = !!(d && (d.legacy_config_key_set || d.env_key_override));
+    leg.hidden = !hasLegacy;
+    if (hasLegacy) {
+      $('keysLegacyTag').textContent = d.env_key_override ? 'WB2A_API_KEY 环境变量生效中' : 'config.json 旧单密钥兼容中';
+      $('keysLegacyDesc').textContent = d.env_key_override
+        ? '运行环境已配置 WB2A_API_KEY：它将继续作为兼容网关密钥校验 /v1/* 与 /status（不可用于独立密码模式的控制台）。如需完全切换，请在移除环境变量并确认客户端均已换用下方多密钥后生效。'
+        : 'config.json 中仍配置了顶层单把 api_key：升级过渡期间它与下方托管密钥均可调用 /v1/* 与 /status。建议在下方建好分端密钥并迁移客户端后清空旧密钥。';
+      const clrBtn = $('btnClearLegacyKey');
+      if (clrBtn) {
+        clrBtn.hidden = !!d.env_key_override;
+        clrBtn.disabled = !d.can_clear_legacy;
+        clrBtn.title = d.can_clear_legacy
+          ? '安全清空 config.json 的单把 api_key（后续网关鉴权完全由多密钥仓库接管）'
+          : (d.panel_auth_mode === 'legacy_api_key'
+            ? '请先在「配置 → 控制台安全」设置独立控制台密码'
+            : '请先新建并启用至少一把托管密钥，再清空旧密钥');
+      }
+    }
+  }
+  if (!tb) return;
+  if (!rows.length) {
+    if (blocked) {
+      tb.innerHTML = '<tr><td colspan="7"><div class="empty inline"><div class="big txt-bad">密钥文件读取或解析失败</div>' +
+        '<div class="d">当前已进入写入保护与 fail-closed 模式（托管密钥请求一律拒绝 401，防止误判为无密钥开放）。请检查或从备份恢复 data/api-keys.json 后再重启/管理密钥。</div>' +
+        '</div></td></tr>';
+      return;
+    }
+    const openMode = !(d && (d.legacy_config_key_set || d.env_key_override));
+    tb.innerHTML = '<tr><td colspan="7"><div class="empty inline"><div class="big">还没有托管 API 密钥</div>' +
+      '<div class="d">' + (openMode
+        ? '当前网关没有任何密钥（处于开放模式）。点击「新建密钥」后即可为不同客户端分配独立凭证；一旦创建密钥，即使全部停用也会严格拒绝无密钥请求。'
+        : '当前仅由旧配置/环境变量的单个兼容密钥保护网关。点击右上角「新建密钥」为每个客户端分配可独立启停和统计的密钥。') +
+      '</div></div></td></tr>';
+    return;
+  }
+  tb.innerHTML = rows.map(k => {
+    const id = esc(k.id);
+    const stTag = k.enabled ? '<span class="tag ok">启用中</span>' : '<span class="tag bad">已停用</span>';
+    const noteHtml = k.note ? '<div class="sub-note">' + esc(k.note) + '</div>' : '';
+    const toggleTxt = k.enabled ? '停用' : '启用';
+    return '<tr>' +
+      '<td><div class="nm">' + esc(k.name) + '</div>' + noteHtml + '<div class="id">' + id + '</div></td>' +
+      '<td><code class="mono-sm">' + esc(k.prefix) + '</code></td>' +
+      '<td>' + stTag + '</td>' +
+      '<td class="num">' + Number(k.request_count || 0) + '</td>' +
+      '<td class="num muted">' + ago(k.last_used_at) + '</td>' +
+      '<td class="num muted">' + esc(fmtKeyTime(k.created_at)) + '</td>' +
+      '<td class="acts">' +
+        '<button type="button" class="xs ghost" data-ka="toggle" data-id="' + id + '">' + toggleTxt + '</button>' +
+        '<button type="button" class="xs ghost" data-ka="edit" data-id="' + id + '">编辑</button>' +
+        '<button type="button" class="xs ghost danger" data-ka="delete" data-id="' + id + '">吊销</button>' +
+      '</td></tr>';
+  }).join('');
+}
+async function loadKeys() {
+  try {
+    const d = await api('keys');
+    renderKeys(d);
+  } catch (e) {
+    toast('读取 API 密钥失败：' + e.message, 'err');
+  }
+}
+if ($('btnKeysRefresh')) $('btnKeysRefresh').onclick = loadKeys;
+if ($('btnKeyAdd')) $('btnKeyAdd').onclick = () => {
+  $('keyInName').value = '';
+  $('keyInNote').value = '';
+  $('keyInSecret').value = '';
+  openVeil('keyCreateVeil');
+  setTimeout(() => $('keyInName').focus(), 40);
+};
+if ($('btnKeyCreateClose')) $('btnKeyCreateClose').onclick = () => closeVeil('keyCreateVeil');
+if ($('btnKeyEditClose')) $('btnKeyEditClose').onclick = () => closeVeil('keyEditVeil');
+if ($('btnKeySecretDone')) $('btnKeySecretDone').onclick = () => {
+  $('keySecretOut').textContent = '';
+  closeVeil('keySecretVeil');
+};
+if ($('btnKeySecretCopy')) $('btnKeySecretCopy').onclick = () => copyText($('keySecretOut').textContent)
+  .then(() => toast('密钥已复制', 'ok'), () => toast('复制失败，请手动选中复制', 'err'));
+async function submitKeyCreate() {
+  const name = $('keyInName').value.trim();
+  const note = $('keyInNote').value.trim();
+  const secret = $('keyInSecret').value;
+  if (!name) { toast('请填写密钥名称', 'err'); $('keyInName').focus(); return; }
+  if (secret && secret.trim().length < 16) { toast('自定义密钥至少 16 位（或留空自动生成）', 'err'); $('keyInSecret').focus(); return; }
+  const btn = $('btnKeyCreateSubmit');
+  const done = setBusy(btn, '创建中…');
+  try {
+    const r = await api('keys', { method: 'POST', body: JSON.stringify({ name, note, secret }) });
+    closeVeil('keyCreateVeil');
+    $('keyInSecret').value = '';
+    $('keySecretLabel').textContent = (r.key && r.key.name ? r.key.name : name) + '（' + (r.key && r.key.prefix ? r.key.prefix : '') + '）';
+    $('keySecretOut').textContent = r.secret || '';
+    openVeil('keySecretVeil');
+    loadKeys();
+  } catch (e) {
+    toast('创建失败：' + e.message, 'err');
+  } finally {
+    done('创建密钥');
+  }
+}
+if ($('btnKeyCreateSubmit')) $('btnKeyCreateSubmit').onclick = submitKeyCreate;
+if ($('keyCreateForm')) $('keyCreateForm').onsubmit = ev => { ev.preventDefault(); submitKeyCreate(); };
+async function submitKeyEdit() {
+  const id = $('keyEditID').value;
+  const name = $('keyEditName').value.trim();
+  const note = $('keyEditNote').value.trim();
+  if (!name) { toast('名称不能为空', 'err'); $('keyEditName').focus(); return; }
+  const btn = $('btnKeyEditSubmit');
+  const done = setBusy(btn, '保存中…');
+  try {
+    await api('keys/' + encodeURIComponent(id) + '/update', { method: 'POST', body: JSON.stringify({ name, note }) });
+    closeVeil('keyEditVeil');
+    toast('已更新密钥信息', 'ok');
+    loadKeys();
+  } catch (e) {
+    toast('更新失败：' + e.message, 'err');
+  } finally {
+    done('保存');
+  }
+}
+if ($('btnKeyEditSubmit')) $('btnKeyEditSubmit').onclick = submitKeyEdit;
+if ($('keyEditForm')) $('keyEditForm').onsubmit = ev => { ev.preventDefault(); submitKeyEdit(); };
+if ($('keysBody')) $('keysBody').onclick = async ev => {
+  const btn = ev.target.closest('button[data-ka]');
+  if (!btn) return;
+  const action = btn.dataset.ka, id = btn.dataset.id;
+  const item = keysCache.find(x => x.id === id);
+  if (!item) return;
+  if (action === 'toggle') {
+    const next = !item.enabled;
+    const done = setBusy(btn, next ? '启用中…' : '停用中…');
+    try {
+      await api('keys/' + encodeURIComponent(id) + '/update', { method: 'POST', body: JSON.stringify({ enabled: next }) });
+      toast(next ? '已启用密钥「' + item.name + '」' : '已停用密钥「' + item.name + '」', 'ok');
+      await loadKeys();
+    } catch (e) { toast(e.message, 'err'); }
+    finally { done(item.enabled ? '停用' : '启用'); }
+  } else if (action === 'edit') {
+    $('keyEditID').value = item.id;
+    $('keyEditName').value = item.name || '';
+    $('keyEditNote').value = item.note || '';
+    openVeil('keyEditVeil');
+    setTimeout(() => $('keyEditName').focus(), 40);
+  } else if (action === 'delete') {
+    if (!(await askConfirm({
+      title: '吊销并删除密钥',
+      confirmText: '确认吊销',
+      danger: true,
+      body: '确定吊销「' + item.name + '（' + item.prefix + '）」？\n删除后使用该密钥的客户端将立即收到 401，且不可恢复。',
+    }))) return;
+    const done = setBusy(btn, '吊销中…');
+    try {
+      await api('keys/' + encodeURIComponent(id) + '/delete', { method: 'POST' });
+      toast('已吊销密钥「' + item.name + '」', 'ok');
+      await loadKeys();
+    } catch (e) { toast(e.message, 'err'); }
+    finally { done('吊销'); }
+  }
+};
+if ($('btnClearLegacyKey')) $('btnClearLegacyKey').onclick = async () => {
+  if (!(await askConfirm({
+    title: '清空旧配置单密钥',
+    confirmText: '确认清空',
+    danger: true,
+    body: '将清除 config.json 顶层的旧 api_key，后续 /v1/* 与 /status 仅认多密钥仓库中的密钥。\n请确保所有客户端已改用新建的独立密钥。确认继续？',
+  }))) return;
+  const btn = $('btnClearLegacyKey');
+  const done = setBusy(btn, '清理中…');
+  try {
+    await api('keys/clear_legacy', { method: 'POST' });
+    toast('已清空旧兼容 api_key，多密钥已完全接管', 'ok');
+    await loadKeys();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { done('清空 config.json 中的旧 api_key'); }
 };
 
 /* ── 添加账号 ─────────────────────────────────────────────────────── */
@@ -4098,6 +4450,8 @@ function start() {
   // 任务中心，重新挂上，避免要切一次视图才恢复自动刷新。
   if (view === 'channel') { try { chStartAuto(); } catch (e) { /* TDZ/测试桩 */ } }
   if (view === 'taskscenter') { try { reattachQueueView(); } catch (e) { /* TDZ/测试桩 */ } }
+  if (view === 'keys') { try { loadKeys(); } catch (e) { /* TDZ/测试桩 */ } }
+  if (view === 'config') { try { loadConfig(); } catch (e) { /* TDZ/测试桩 */ } }
   syncAuthUi();
 }
 function stopTimers() {
@@ -5029,6 +5383,7 @@ const US_DIMS = {
   account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 11 },
   model: { key: 'by_model', title: '模型', withRealm: false, withPerf: false, span: 8 },
   realm: { key: 'by_realm', title: 'realm', withRealm: false, withPerf: false, span: 8 },
+  key: { key: 'by_key', title: 'API 密钥', withRealm: false, withPerf: true, span: 10 },
 };
 
 // usSortRows 按当前排序字段降序（默认合计 Token，最大者最相关）。
@@ -5064,7 +5419,7 @@ function usTabsHtml(dims, active, counts) {
   }).join('');
 }
 
-const US_DIM_TABS = [['account', '按账号'], ['model', '按模型'], ['realm', '按域']];
+const US_DIM_TABS = [['account', '按账号'], ['model', '按模型'], ['realm', '按域'], ['key', '按密钥']];
 
 function renderUsageDim() {
   const d = usageData || {};
@@ -5074,18 +5429,22 @@ function renderUsageDim() {
     account: (d.by_account || []).length,
     model: (d.by_model || []).length,
     realm: (d.by_realm || []).length,
+    key: (d.by_key || []).length,
   });
   $('usDimHead').innerHTML = usDimHead(usDim);
   $('usDimBody').innerHTML = rows.map(x => {
     const isAcct = usDim === 'account';
+    const isKey = usDim === 'key';
     // 账号行以「昵称」为主标识、uid8 为副标识——与账号池那张表保持一致。
     // 旧实现反过来（把 uid 截 8 位当主标识、昵称塞进副行），uid 前缀相同的账号
     // 在表里会全部显示成同一个 "u_demo_0"，根本分不出谁是谁。
     const uidFull = isAcct ? String(x.key || '') : '';
     const nick = isAcct ? String(x.extra || '').trim() : '';
-    const primary = isAcct ? (nick || uidFull) : x.key;
+    const keyName = isKey ? String(x.extra || '').trim() : '';
+    const primary = isAcct ? (nick || uidFull) : (isKey ? (keyName || x.key) : x.key);
+    const sub = isAcct && nick ? uidFull : (isKey && keyName && x.key && x.key !== keyName ? x.key : '');
     return usRow(primary,
-      isAcct && nick ? uidFull : '',
+      sub,
       x,
       isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' : '',
       m.withPerf,

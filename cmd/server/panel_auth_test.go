@@ -93,6 +93,18 @@ func TestPanelAuthValidation(t *testing.T) {
 	}
 
 	c = base()
+	c.Panel.Auth.SessionIdle = "-1m"
+	if err := c.normalize(); err == nil {
+		t.Error("negative session_idle should fail")
+	}
+
+	c = base()
+	c.Panel.Auth.SessionIdle = "0"
+	if err := c.normalize(); err != nil {
+		t.Errorf("zero session_idle should validate: %v", err)
+	}
+
+	c = base()
 	c.Panel.Auth.SessionTTL = "1h"
 	c.Panel.Auth.SessionIdle = "2h"
 	if err := c.normalize(); err != nil {
@@ -117,7 +129,7 @@ func TestPanelAuthDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := c.PanelAuthRuntime
-	if a.SessionTTL != 12*time.Hour || a.SessionIdle != 30*time.Minute {
+	if a.SessionTTL != 30*24*time.Hour || a.SessionIdle != 0 {
 		t.Errorf("session defaults=%v/%v", a.SessionTTL, a.SessionIdle)
 	}
 	if a.LoginMaxFails != 5 || a.LoginLockout != 15*time.Minute {

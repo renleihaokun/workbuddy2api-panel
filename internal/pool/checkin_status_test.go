@@ -102,6 +102,50 @@ func TestSetNicknamePersists(t *testing.T) {
 	}
 }
 
+func TestPausedAccountBackgroundTelemetryPersists(t *testing.T) {
+	fp := filepath.Join(t.TempDir(), "state.json")
+	p := New(fp)
+	p.Add(&auth.Auth{UID: "u-paused"})
+	if !p.Pause("u-paused") {
+		t.Fatal("Pause should succeed")
+	}
+
+	// 签到失败应记录状态但不误标记 CheckinDone。
+	p.NoteCheckinResult("u-paused", "error")
+	stErr, _ := p.Status("u-paused")
+	if stErr.CheckinDone || stErr.LastCheckinStatus != "error" || stErr.LastCheckinAt == nil {
+		t.Fatalf("after checkin error: %+v", stErr)
+	}
+
+	p.NoteCheckinResult("u-paused", "ok")
+	p.SetCreditsSnapshot("u-paused", CreditsSnapshot{Remain: 120, Total: 200})
+	p.NoteKeepalive("u-paused", "renewed")
+	p.NoteBackgroundTask("u-paused", "旅行:派出")
+	p.Flush()
+
+	p2 := New(fp)
+	p2.Add(&auth.Auth{UID: "u-paused"})
+	st, ok := p2.Status("u-paused")
+	if !ok {
+		t.Fatal("expected u-paused in reloaded pool")
+	}
+	if !st.Paused || !st.CheckinDone {
+		t.Fatalf("paused=%v checkinDone=%v, want both true", st.Paused, st.CheckinDone)
+	}
+	if st.LastCheckinAt == nil || st.LastCheckinStatus != "ok" {
+		t.Fatalf("checkin telemetry mismatch: at=%v status=%q", st.LastCheckinAt, st.LastCheckinStatus)
+	}
+	if st.LastBalanceAt == nil {
+		t.Fatalf("expected LastBalanceAt to persist")
+	}
+	if st.LastKeepaliveAt == nil || st.LastKeepaliveStatus != "renewed" {
+		t.Fatalf("keepalive telemetry mismatch: at=%v status=%q", st.LastKeepaliveAt, st.LastKeepaliveStatus)
+	}
+	if st.LastTaskAt == nil || st.LastTaskSummary != "旅行:派出" {
+		t.Fatalf("task telemetry mismatch: at=%v summary=%q", st.LastTaskAt, st.LastTaskSummary)
+	}
+}
+
 func mustRead(t *testing.T, path string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(path)

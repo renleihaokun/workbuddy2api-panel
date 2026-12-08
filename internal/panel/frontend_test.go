@@ -953,7 +953,6 @@ if (start < 0 || end < 0 || end < start) throw new Error('collectConfig region n
 const mk = v => ({ type: 'text', value: v });
 const cfgForm = { elements: {
   listen: mk(''),
-  api_key: mk('secret'),
   user_agent: mk(''),
   prompt_file: mk(''),
   checkin_hours: mk(''),
@@ -972,7 +971,7 @@ process.stdout.write(JSON.stringify([
   has(out.prompt, 'file'), (out.prompt || {}).file,
   has(out, 'listen'),
   has(out.schedule, 'checkin_hours'),
-  out.api_key
+  has(out, 'api_key')
 ]));`
 	f, err := os.CreateTemp(t.TempDir(), "cfgc-*.cjs")
 	if err != nil {
@@ -986,8 +985,8 @@ process.stdout.write(JSON.stringify([
 	if err != nil {
 		t.Fatalf("collectConfig node test failed: %v\n%s", err, out)
 	}
-	// [user_agent 已发, 其值, prompt.file 已发, 其值, listen 未发, checkin_hours 未发, api_key]
-	const want = `[true,"",true,"",false,false,"secret"]`
+	// [user_agent 已发, 其值, prompt.file 已发, 其值, listen 未发, checkin_hours 未发, 不含 api_key]
+	const want = `[true,"",true,"",false,false,false]`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("collectConfig=%s want %s", strings.TrimSpace(string(out)), want)
 	}
@@ -2889,5 +2888,56 @@ process.stdout.write(JSON.stringify({long:ctx.shortUid('0ff3a47b-d495-48b7-9c1e-
 	want := `{"long":"0ff3a47b…6d7e","short":"abc123"}`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("shortUid=%s want %s", strings.TrimSpace(string(out)), want)
+	}
+}
+
+func TestBatchGateBannerAndHeartbeatTelemetry(t *testing.T) {
+	html := panelReadIndex(t)
+	for _, want := range []string{`id="batchGateBanner"`, `id="batchGateText"`, `id="btnResumeGate"`} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html 缺少 %s", want)
+		}
+	}
+	b, err := os.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(b)
+	for _, want := range []string{`d.batch_dead_gate`, `pool/resume-gate`, `function bgHeartbeatInfo`, `['key', '按密钥']`} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js 缺少 %q", want)
+		}
+	}
+
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; bgHeartbeatInfo test skipped")
+	}
+	script := `const fs=require('fs'),vm=require('vm');
+const src=fs.readFileSync(process.argv[2],'utf8');
+const s1=src.indexOf('function ago(');
+const e1=src.indexOf('function fmtLocalDateTime(', s1);
+const s2=src.indexOf('function bgHeartbeatInfo(');
+const e2=src.indexOf('function acctRowHtml(', s2);
+if(s1<0||e1<0||s2<0||e2<0) throw new Error('helpers not found');
+const ctx={Date,String,Number,Math,isNaN}; vm.createContext(ctx);
+vm.runInContext(src.slice(s1,e1)+'\n'+src.slice(s2,e2)+'\nthis.bgHeartbeatInfo=bgHeartbeatInfo;',ctx);
+const now=new Date().toISOString();
+const res=ctx.bgHeartbeatInfo({last_checkin_at:now,last_checkin_status:'ok',last_balance_at:now,last_keepalive_at:now,last_keepalive_status:'renewed',last_task_at:now,last_task_summary:'旅行:派出'});
+process.stdout.write(JSON.stringify(res));`
+	f, err := os.CreateTemp(t.TempDir(), "hb-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("bgHeartbeatInfo node test failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "旅行:派出") || !strings.Contains(string(out), "签到：成功") || !strings.Contains(string(out), "保活：已续期") {
+		t.Fatalf("bgHeartbeatInfo output unexpected: %s", out)
 	}
 }

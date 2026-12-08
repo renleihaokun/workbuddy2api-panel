@@ -1,6 +1,8 @@
 package panel
 
 import (
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -61,18 +63,26 @@ func TestAppJSAuthFlowContract(t *testing.T) {
 	}
 }
 
-// 配置页的 API 密钥字段必须明确“留空保持不变”，并提示不再用于控制台。
-func TestIndexAPIKeyFieldIsWriteOnly(t *testing.T) {
+// API 密钥管理视图已彻底与配置表单、控制台密码表单隔离。
+func TestAPIKeysDecoupledFromConfigAndSecurityForms(t *testing.T) {
 	body := string(indexHTML)
 	for _, want := range []string{
-		`id="cfgKey"`,
-		`placeholder="留空保持不变"`,
-		`id="btnGenKey"`,
-		"不再用于控制台登录",
+		`href="#keys"`,
+		`id="view-keys"`,
+		`id="keysBody"`,
+		`id="btnKeyAdd"`,
+		`id="keyCreateVeil"`,
+		`id="keySecretVeil"`,
+		`id="secSessionTTL"`,
+		`id="secSessionIdle"`,
+		"API 密钥",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("index.html missing %q", want)
 		}
+	}
+	if strings.Contains(body, `id="cfgKey"`) {
+		t.Error("index.html still embeds legacy single api_key input cfgKey inside config view")
 	}
 }
 
@@ -121,7 +131,47 @@ func TestSecurityFormDecoupledFromConfigForm(t *testing.T) {
 			t.Errorf("cfgForm control %q must set autocomplete=\"off\"", want)
 		}
 	}
-	if !strings.Contains(cfgForm, `id="cfgKey" type="password" placeholder="留空保持不变" autocomplete="new-password"`) {
-		t.Error("cfgKey must use autocomplete=\"new-password\" to avoid credential autofill into cfgForm")
+	if strings.Contains(cfgForm, `api_key`) || strings.Contains(cfgForm, `cfgKey`) {
+		t.Error("cfgForm must not embed api_key inputs after multi-key separation")
+	}
+	if !strings.Contains(secForm, `id="secSessionTTL"`) || !strings.Contains(secForm, `id="secSessionIdle"`) {
+		t.Error("secForm must expose session policy controls")
+	}
+}
+
+func TestSyncAuthUiNormalizesGoDurationStrings(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; duration normalization test skipped")
+	}
+	script := `const fs=require('fs'),vm=require('vm');
+const src=fs.readFileSync(process.argv[2],'utf8');
+const s=src.indexOf('function parsePolicyDurSec(');
+const e=src.indexOf('  const syncSelectVal =', s);
+if(s<0||e<0) throw new Error('duration helpers not found');
+const ctx={Number,String,isNaN}; vm.createContext(ctx);
+vm.runInContext(src.slice(s,e)+'\nthis.parsePolicyDurSec=parsePolicyDurSec;\nthis.formatPolicyDurValue=formatPolicyDurValue;',ctx);
+const out={
+  ttl: ctx.formatPolicyDurValue('720h0m0s', 2592000, false),
+  idle30: ctx.formatPolicyDurValue('30m0s', 1800, true),
+  idle0: ctx.formatPolicyDurValue('0s', 0, true),
+  sec720h: ctx.parsePolicyDurSec('720h0m0s') === ctx.parsePolicyDurSec('720h'),
+};
+process.stdout.write(JSON.stringify(out));`
+	f, err := os.CreateTemp(t.TempDir(), "dur-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("node duration test failed: %v\n%s", err, out)
+	}
+	want := `{"ttl":"720h","idle30":"30m","idle0":"0","sec720h":true}`
+	if strings.TrimSpace(string(out)) != want {
+		t.Fatalf("got %s want %s", strings.TrimSpace(string(out)), want)
 	}
 }

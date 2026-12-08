@@ -15,11 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/apikeys"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/creditprice"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/prompt"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/redisstore"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/reqlog"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/usage"
@@ -1372,6 +1374,120 @@ func TestAPIKeyAuth(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Errorf("right key: code=%d", rec.Code)
+	}
+}
+
+func TestMultiAPIKeyAuthAndFailClosed(t *testing.T) {
+	store := apikeys.NewStore("")
+	v1, s1, err := store.Create("Codex", "", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, s2, err := store.Create("DSH", "", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(Config{
+		Pool:     testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}),
+		Upstream: upstream.New(),
+		APIKeys:  store,
+	})
+
+	callStatus := func(bearer string) int {
+		req := httptest.NewRequest("GET", "/status", nil)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if code := callStatus(""); code != 401 {
+		t.Fatalf("missing token with managed keys want 401 got %d", code)
+	}
+	if code := callStatus(s1); code != 200 {
+		t.Fatalf("key1 want 200 got %d", code)
+	}
+	if code := callStatus(s2); code != 200 {
+		t.Fatalf("key2 want 200 got %d", code)
+	}
+
+	// 停用 key1 后仅 key2 可用；再停用 key2 则全部 fail-closed 返回 401。
+	off := false
+	if _, err := store.Update(v1.ID, apikeys.UpdatePatch{Enabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if code := callStatus(s1); code != 401 {
+		t.Fatalf("disabled key1 want 401 got %d", code)
+	}
+	if code := callStatus(s2); code != 200 {
+		t.Fatalf("active key2 want 200 got %d", code)
+	}
+	if _, err := store.Update(v2.ID, apikeys.UpdatePatch{Enabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if code := callStatus(""); code != 401 {
+		t.Fatalf("all keys disabled must fail-closed 401, got %d", code)
+	}
+	if code := callStatus(s2); code != 401 {
+		t.Fatalf("disabled key2 want 401 got %d", code)
+	}
+}
+
+func TestMultiAPIKeyAttributionToReqlogAndUsage(t *testing.T) {
+	store := apikeys.NewStore("")
+	v1, s1, err := store.Create("Codex", "", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
+		return 200, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n" +
+			"data: {\"choices\":[{\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4,\"total_tokens\":7}}\n\n" +
+			"data: [DONE]\n\n", true
+	})
+	rl := reqlog.New(reqlog.Config{})
+	us := usage.New("")
+	h := NewHandler(Config{
+		Pool:       testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}),
+		Upstream:   up,
+		APIKeys:    store,
+		RequestLog: rl,
+		Usage:      us,
+	})
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":false}`))
+	req.Header.Set("Authorization", "Bearer "+s1)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rlSnap := rl.Snapshot()
+	if len(rlSnap.Recent) == 0 || rlSnap.Recent[0].KeyID != v1.ID || rlSnap.Recent[0].KeyName != "Codex" {
+		t.Fatalf("reqlog missing key attribution: %+v", rlSnap.Recent)
+	}
+	uSnap := us.Snapshot(24, nil)
+	if len(uSnap.ByKey) != 1 || uSnap.ByKey[0].Key != v1.ID || uSnap.ByKey[0].TotalTokens != 7 {
+		t.Fatalf("usage missing by_key attribution: %+v", uSnap.ByKey)
+	}
+}
+
+func TestCorruptKeyStoreFailsClosed(t *testing.T) {
+	fp := t.TempDir() + string(os.PathSeparator) + "api-keys.json"
+	if err := os.WriteFile(fp, []byte(`{corrupt json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := apikeys.NewStore(fp)
+	h := NewHandler(Config{
+		Pool:    testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}),
+		APIKeys: store,
+	})
+	for _, target := range []string{"/status", "/v1/models"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", target, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s with corrupt key store and empty legacy api_key must fail-closed 401, got %d", target, rec.Code)
+		}
 	}
 }
 

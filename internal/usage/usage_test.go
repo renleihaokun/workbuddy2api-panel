@@ -526,3 +526,41 @@ func TestSnapshotPricingPeakHours(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyBucketsPersistAndRollupWithoutTouchingAccountBuckets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.json")
+	now := time.Now()
+	old := now.AddDate(0, 0, -100)
+
+	r := New(path)
+	r.Add(now, "cn", "uid1", "glm-5.2", Delta{TotalTokens: 100, HasTotal: true, KeyID: "k_alpha"}, true)
+	r.Add(now, "cn", "uid1", "glm-5.2", Delta{TotalTokens: 50, HasTotal: true, KeyID: "k_beta"}, true)
+	r.Add(old, "cn", "uid1", "glm-5.2", Delta{TotalTokens: 25, HasTotal: true, KeyID: "k_alpha"}, true)
+	r.Save()
+
+	// 验证落盘 JSON：Buckets 不被 key 拆分污染（同 hour/uid/model 仅 1 个账号桶），KeyBuckets 单独存在。
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted file
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Buckets) != 2 { // now 1 个 + old 1 个
+		t.Fatalf("account buckets=%d want 2 (must not split by key)", len(persisted.Buckets))
+	}
+	if len(persisted.KeyBuckets) != 3 { // k_alpha@now, k_beta@now, k_alpha@old
+		t.Fatalf("key buckets=%d want 3", len(persisted.KeyBuckets))
+	}
+
+	r2 := New(path)
+	r2.Rollup(now)
+	snap := r2.Snapshot(0, map[string]string{"uid1": "alice"})
+	if snap.Totals.TotalTokens != 175 {
+		t.Fatalf("totals=%d want 175", snap.Totals.TotalTokens)
+	}
+	if len(snap.ByKey) != 2 || snap.ByKey[0].Key != "k_alpha" || snap.ByKey[0].TotalTokens != 125 {
+		t.Fatalf("by_key=%+v", snap.ByKey)
+	}
+}

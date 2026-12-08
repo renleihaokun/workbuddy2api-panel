@@ -46,9 +46,9 @@ const (
 )
 
 // fileVersion 是 usage.json 的当前格式版本。版本 2 增加积分观测字段，版本 3
-// 增加模型生效倍率分区，版本 4 增加前缀缓存命中/未命中累计；
-// 旧版本缺失字段按零值加载，旧数据不会丢弃。
-const fileVersion = 4
+// 增加模型生效倍率分区，版本 4 增加前缀缓存命中/未命中累计，
+// 版本 5 在顶层新增 key_buckets 按 API Key 归因（保留 Buckets 结构零回归/可安全回滚）。
+const fileVersion = 5
 
 // bucket 一个 (时间片, realm, uid, model, rate) 的累计量。
 // JSON 字段名刻意取短，因为桶数量会随时间增长。
@@ -74,20 +74,23 @@ type bucket struct {
 	CM    int64   `json:"cm,omitempty"` // 前缀缓存未命中 token 累计
 }
 
-// file 落盘结构。
+// file 落盘结构。KeyBuckets 与 Buckets 分离保存：兼容旧版 loader（按 uid 建键），
+// 避免版本回滚时把按 key 拆分的桶当成同一个账号桶相互覆盖。
 type file struct {
-	Version int      `json:"version"`
-	Saved   string   `json:"saved"`
-	Buckets []bucket `json:"buckets"`
+	Version    int      `json:"version"`
+	Saved      string   `json:"saved"`
+	Buckets    []bucket `json:"buckets"`
+	KeyBuckets []bucket `json:"key_buckets,omitempty"`
 }
 
 // Recorder 并发安全的用量记录器。
 type Recorder struct {
-	mu      sync.Mutex
-	path    string
-	buckets map[string]*bucket // key: scope|realm|uid|model|rate
-	dirty   bool
-	started time.Time
+	mu         sync.Mutex
+	path       string
+	buckets    map[string]*bucket // key: scope|realm|uid|model|rate
+	keyBuckets map[string]*bucket // key: scope|realm|keyID|model|rate
+	dirty      bool
+	started    time.Time
 
 	stopOnce sync.Once
 	stop     chan struct{}
@@ -97,11 +100,12 @@ type Recorder struct {
 // New 创建记录器。path 为空时禁用落盘（纯内存，测试用）。
 func New(path string) *Recorder {
 	r := &Recorder{
-		path:    path,
-		buckets: make(map[string]*bucket),
-		started: time.Now(),
-		stop:    make(chan struct{}),
-		done:    make(chan struct{}),
+		path:       path,
+		buckets:    make(map[string]*bucket),
+		keyBuckets: make(map[string]*bucket),
+		started:    time.Now(),
+		stop:       make(chan struct{}),
+		done:       make(chan struct{}),
 	}
 	if path != "" {
 		if err := r.load(); err != nil {
@@ -160,33 +164,11 @@ type Delta struct {
 	HasLatency      bool
 	TokensPerSecond float64
 	HasTPS          bool
+	KeyID           string // 可选 API Key 归因（空 = 无归因，只写账号维度）
 }
 
-// Add 记录一次请求尝试。
-//
-// ok=false 表示该次尝试失败（传输错误 / 上游 >=400 / 解析失败）。失败尝试通常
-// 没有 usage，但**仍要计入请求数与失败数**——重试放大正是靠这一列才看得出来。
-func (r *Recorder) Add(now time.Time, realm, uid, model string, d Delta, ok bool) {
-	if r == nil {
-		return
-	}
-	if realm == "" {
-		realm = "cn"
-	}
-	if model == "" {
-		model = "(unknown)"
-	}
-	scope := "h:" + now.Format(hourLayout)
-	key := scope + "|" + realm + "|" + uid + "|" + model + "|" + d.ModelRate
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	b := r.buckets[key]
-	if b == nil {
-		b = &bucket{Scope: scope, Realm: realm, UID: uid, Model: model, Rate: d.ModelRate}
-		r.buckets[key] = b
-	}
+// applyBucketDelta 将一次请求的测量增量累加到单个桶。
+func applyBucketDelta(b *bucket, d Delta, ok bool) {
 	b.Req++
 	if !ok {
 		b.Err++
@@ -226,23 +208,54 @@ func (r *Recorder) Add(now time.Time, realm, uid, model string, d Delta, ok bool
 		b.TPS += d.TokensPerSecond
 		b.TPSN++
 	}
-	r.dirty = true
 }
 
-// Rollup 把超出 hourlyKeep 的小时桶折叠为日桶（按本地日历日）。
-// 幂等：同一小时反复折叠不会重复计数（先累加再删源桶）。
-func (r *Recorder) Rollup(now time.Time) {
+// Add 记录一次请求尝试。
+//
+// ok=false 表示该次尝试失败（传输错误 / 上游 >=400 / 解析失败）。失败尝试通常
+// 没有 usage，但**仍要计入请求数与失败数**——重试放大正是靠这一列才看得出来。
+func (r *Recorder) Add(now time.Time, realm, uid, model string, d Delta, ok bool) {
 	if r == nil {
 		return
 	}
-	cutoff := now.Add(-hourlyKeep)
+	if realm == "" {
+		realm = "cn"
+	}
+	if model == "" {
+		model = "(unknown)"
+	}
+	scope := "h:" + now.Format(hourLayout)
+	key := scope + "|" + realm + "|" + uid + "|" + model + "|" + d.ModelRate
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	b := r.buckets[key]
+	if b == nil {
+		b = &bucket{Scope: scope, Realm: realm, UID: uid, Model: model, Rate: d.ModelRate}
+		r.buckets[key] = b
+	}
+	applyBucketDelta(b, d, ok)
+
+	if d.KeyID != "" {
+		if r.keyBuckets == nil {
+			r.keyBuckets = make(map[string]*bucket)
+		}
+		kkey := scope + "|" + realm + "|" + d.KeyID + "|" + model + "|" + d.ModelRate
+		kb := r.keyBuckets[kkey]
+		if kb == nil {
+			kb = &bucket{Scope: scope, Realm: realm, UID: d.KeyID, Model: model, Rate: d.ModelRate}
+			r.keyBuckets[kkey] = kb
+		}
+		applyBucketDelta(kb, d, ok)
+	}
+	r.dirty = true
+}
+
+func rollupBucketMap(buckets map[string]*bucket, cutoff time.Time) int {
 	type move struct{ from, to string }
 	var moves []move
-	for k, b := range r.buckets {
+	for k, b := range buckets {
 		if !strings.HasPrefix(b.Scope, "h:") {
 			continue
 		}
@@ -254,16 +267,16 @@ func (r *Recorder) Rollup(now time.Time) {
 		moves = append(moves, move{from: k, to: day + "|" + b.Realm + "|" + b.UID + "|" + b.Model + "|" + b.Rate})
 	}
 	for _, m := range moves {
-		src := r.buckets[m.from]
+		src := buckets[m.from]
 		if src == nil {
 			continue
 		}
-		dst := r.buckets[m.to]
+		dst := buckets[m.to]
 		if dst == nil {
 			cp := *src
 			cp.Scope = strings.SplitN(m.to, "|", 2)[0]
 			dst = &cp
-			r.buckets[m.to] = dst
+			buckets[m.to] = dst
 		} else {
 			dst.Req += src.Req
 			dst.Err += src.Err
@@ -280,11 +293,27 @@ func (r *Recorder) Rollup(now time.Time) {
 			dst.CH += src.CH
 			dst.CM += src.CM
 		}
-		delete(r.buckets, m.from)
+		delete(buckets, m.from)
 	}
-	if len(moves) > 0 {
+	return len(moves)
+}
+
+// Rollup 把超出 hourlyKeep 的小时桶折叠为日桶（按本地日历日）。
+// 幂等：同一小时反复折叠不会重复计数（先累加再删源桶）。
+func (r *Recorder) Rollup(now time.Time) {
+	if r == nil {
+		return
+	}
+	cutoff := now.Add(-hourlyKeep)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	moved := rollupBucketMap(r.buckets, cutoff)
+	movedKeys := rollupBucketMap(r.keyBuckets, cutoff)
+	if moved > 0 || movedKeys > 0 {
 		r.dirty = true
-		log.Printf("[usage] 折叠 %d 个小时桶为日桶（保留 %v 细粒度）", len(moves), hourlyKeep)
+		log.Printf("[usage] 折叠 %d 个小时桶为日桶（按密钥 %d 个，保留 %v 细粒度）", moved, movedKeys, hourlyKeep)
 	}
 }
 
@@ -306,7 +335,11 @@ func (r *Recorder) load() error {
 		b := f.Buckets[i]
 		r.buckets[b.Scope+"|"+b.Realm+"|"+b.UID+"|"+b.Model+"|"+b.Rate] = &b
 	}
-	log.Printf("[usage] 已恢复 %d 个用量桶（%s）", len(r.buckets), r.path)
+	for i := range f.KeyBuckets {
+		b := f.KeyBuckets[i]
+		r.keyBuckets[b.Scope+"|"+b.Realm+"|"+b.UID+"|"+b.Model+"|"+b.Rate] = &b
+	}
+	log.Printf("[usage] 已恢复 %d 个用量桶（按密钥 %d 个，%s）", len(r.buckets), len(r.keyBuckets), r.path)
 	return nil
 }
 
@@ -319,9 +352,17 @@ func (r *Recorder) flush(force bool) {
 		r.mu.Unlock()
 		return
 	}
-	snap := file{Version: fileVersion, Saved: time.Now().Format(time.RFC3339), Buckets: make([]bucket, 0, len(r.buckets))}
+	snap := file{
+		Version:    fileVersion,
+		Saved:      time.Now().Format(time.RFC3339),
+		Buckets:    make([]bucket, 0, len(r.buckets)),
+		KeyBuckets: make([]bucket, 0, len(r.keyBuckets)),
+	}
 	for _, b := range r.buckets {
 		snap.Buckets = append(snap.Buckets, *b)
+	}
+	for _, b := range r.keyBuckets {
+		snap.KeyBuckets = append(snap.KeyBuckets, *b)
 	}
 	r.dirty = false
 	r.mu.Unlock()
@@ -514,6 +555,7 @@ type Snapshot struct {
 	ByRealm         []KeyedAgg  `json:"by_realm"`
 	ByAccount       []KeyedAgg  `json:"by_account"`
 	ByModel         []KeyedAgg  `json:"by_model"`
+	ByKey           []KeyedAgg  `json:"by_key,omitempty"`
 	Series          []Point     `json:"series"`
 	CreditByAccount []CreditAgg `json:"credit_by_account"`
 	CreditByModel   []CreditAgg `json:"credit_by_model"`
@@ -622,6 +664,10 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 	bs := make([]bucket, 0, len(r.buckets))
 	for _, b := range r.buckets {
 		bs = append(bs, *b)
+	}
+	kbs := make([]bucket, 0, len(r.keyBuckets))
+	for _, b := range r.keyBuckets {
+		kbs = append(kbs, *b)
 	}
 	r.mu.Unlock()
 
@@ -787,6 +833,32 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 		}
 	}
 
+	keyAgg := map[string]*aggAcc{}
+	for i := range kbs {
+		kb := &kbs[i]
+		ts, tsOK := scopeTime(kb.Scope)
+		if windowed {
+			if !tsOK {
+				continue
+			}
+			if !from.IsZero() && ts.Before(from) {
+				continue
+			}
+			if !to.IsZero() && ts.After(to) {
+				continue
+			}
+		}
+		if keyAgg[kb.UID] == nil {
+			keyAgg[kb.UID] = &aggAcc{}
+		}
+		keyAgg[kb.UID].add(kb)
+		if calc != nil && tsOK {
+			yuan, priced := calc.Cost(kb.Realm, canonicalUsageModel(kb.Model), ts,
+				strings.HasPrefix(kb.Scope, "h:"), kb.PT, kb.CT, kb.CH, kb.CM)
+			keyAgg[kb.UID].addCost(yuan, priced, kb.PT+kb.CT)
+		}
+	}
+
 	totals := total.finish()
 	snap := Snapshot{
 		Totals: totals,
@@ -797,6 +869,7 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 			return k, nicks[k]
 		}),
 		ByModel:         keyed(modelAgg, func(k string) (string, string) { return k, "" }),
+		ByKey:           keyed(keyAgg, func(k string) (string, string) { return k, "" }),
 		CreditByAccount: creditKeyed(creditAcctAgg),
 		CreditByModel:   creditKeyed(creditModelAgg),
 		Buckets:         matched,

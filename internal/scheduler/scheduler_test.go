@@ -678,9 +678,19 @@ func TestPausedAccountStillRunsKeepaliveTasks(t *testing.T) {
 	if st, _ := p.Status("u2"); st.Credits != 700 {
 		t.Errorf("暂停号 credits=%d want 700（余额刷新应覆盖）", st.Credits)
 	}
-	// 保号任务不得改变暂停状态（签到解冻的是冷却，不是 paused）
+	// 保号任务不得改变暂停状态（签到解冻的是冷却，不是 paused），且必须留下后台任务心跳证据
 	if st, _ := p.Status("u2"); !st.Paused {
 		t.Errorf("保号任务后暂停状态应保持: %+v", st)
+	} else {
+		if st.LastCheckinAt == nil || st.LastCheckinStatus != "ok" {
+			t.Errorf("暂停号签到心跳缺失: at=%v status=%q", st.LastCheckinAt, st.LastCheckinStatus)
+		}
+		if st.LastKeepaliveAt == nil || st.LastKeepaliveStatus != "renewed" {
+			t.Errorf("暂停号保活心跳缺失: at=%v status=%q", st.LastKeepaliveAt, st.LastKeepaliveStatus)
+		}
+		if st.LastBalanceAt == nil {
+			t.Errorf("暂停号余额刷新心跳缺失")
+		}
 	}
 	// 选号侧始终排除暂停号
 	if got := p.Pick(); got == nil || got.UID != "u1" {
@@ -711,7 +721,6 @@ func TestPausedVsDisabledTaskParticipation(t *testing.T) {
 		t.Errorf("checkin calls=%d want 2（正常 + 暂停参与；禁用跳过）", got)
 	}
 }
-
 
 // TestPausedStillTravels 暂停号照常跑旅行：旅行是纯 RPC（状态/派出/领奖 +
 // 领养前置上报），不发模型对话，与「让位防风控」不冲突——唯一被跳过的

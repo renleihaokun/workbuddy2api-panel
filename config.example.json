@@ -1,5 +1,5 @@
 {
-  "_comment_api_key": "api_key 留空 = 网关 /v1/* 与 /status 不鉴权（任何能访问本端口的人都能调用接口）。部署前务必填一个随机长串，例如 `openssl rand -hex 32`；或者直接删掉本文件——程序首次启动会自动生成配置并写入随机 api_key。不要用 test_key 这类公开占位符，那等于没有密钥。控制台是否开放由 panel.auth 独立决定。",
+  "_comment_api_key": "兼容单网关密钥：留空且未创建「API 密钥」页中的托管密钥时，网关 /v1/* 与 /status 不鉴权；只要任一渠道存在密钥（推荐在面板「API 密钥」生成多把 wb-... 独立密钥存 data/api-keys.json，或在 config.json 填顶层 api_key），网关立即要求 Bearer 鉴权。部署前务必启用密钥；控制台登录由 panel.auth 独立决定。",
   "listen": ":7863",
   "api_key": "",
   "auth_dir": "./auths",
@@ -10,12 +10,12 @@
   },
   "panel": {
     "package_detail_limit": 5,
-    "_comment_auth": "控制台独立登录（与网关 api_key 解耦）。mode 空串 = 迁移默认：有 api_key 时沿用 legacy_api_key（旧行为），否则 none；显式 password 时会话 Cookie + 独立密码，api_key 不能再进控制台。password_hash 用 `./wb2api -hash-password` 从 stdin 生成，格式 pbkdf2-sha256$<iter>$<salt>$<hash>；为空表示“面板锁定、等待配置”。升级现有部署可先留空 mode 用原 api_key 登录，再在面板「控制台安全」一键设置密码。",
+    "_comment_auth": "控制台独立登录（与网关 API 密钥完全解耦）。mode 空串 = 迁移默认：有 api_key 时沿用 legacy_api_key，否则 none；显式 password 时使用独立密码 + 持久化 HttpOnly 会话 Cookie（摘要落盘 data/panel-sessions.json，重启保留，默认 session_ttl=720h / session_idle=0），任何网关密钥都无法进入控制台。",
     "auth": {
       "mode": "",
       "password_hash": "",
-      "session_ttl": "12h",
-      "session_idle": "30m",
+      "session_ttl": "720h",
+      "session_idle": "0",
       "cookie_secure": "auto",
       "login_max_fails": 5,
       "login_lockout": "15m"

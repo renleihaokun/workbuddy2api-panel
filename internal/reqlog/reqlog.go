@@ -94,6 +94,9 @@ type Event struct {
 	UpstreamProvider string `json:"upstream_provider,omitempty"`
 	ClientIP         string `json:"client_ip,omitempty"`
 	UserAgent        string `json:"user_agent,omitempty"`
+	// KeyID / KeyName 调用方网关 API Key 归因（非秘密标识与备注名称）。
+	KeyID   string `json:"key_id,omitempty"`
+	KeyName string `json:"key_name,omitempty"`
 	// Realm 实际服务域（cn / global）。一个号都没选到的失败按请求声明的域记。
 	// 面板「反代劣化」看板据此按域切分成功率。
 	Realm string `json:"realm,omitempty"`
@@ -121,6 +124,7 @@ type Filter struct {
 	ModelMismatchOnly bool
 	ClientIP          string
 	UserAgent         string
+	Key               string
 	From              time.Time
 	To                time.Time
 }
@@ -652,6 +656,9 @@ func (f Filter) match(e Event) bool {
 		return false
 	}
 	if !containsFold(e.UserAgent, f.UserAgent) {
+		return false
+	}
+	if f.Key != "" && !containsFold(e.KeyName, f.Key) && !containsFold(e.KeyID, f.Key) {
 		return false
 	}
 	if !f.From.IsZero() && e.Time.Before(f.From) {

@@ -22,6 +22,15 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 重要迁移版本：1.40.0-panel（持久化会话 + 多 API 密钥与后台心跳观测）
+
+- **版本**：`appVersion = 1.40.0-panel`，tag `v1.40.0`。
+- **性质**：**重要迁移版本**。控制台会话与网关多 API 密钥均引入持久化存储与数据口径升级（注：版本号跳过已废弃的只读探活分支，直接从 `1.38.1-panel` 跨到 `1.40.0-panel`）。
+- **新增持久化文件**（均落于 `state_file` 同级 `data/` 目录，`0600` 原子写入，只存 SHA-256 摘要）：
+  - `data/panel-sessions.json`：持久化控制台登录会话摘要，默认 `session_ttl = 720h`（30 天）、`session_idle = 0`（不启用空闲超时）、Cookie `SameSite=Lax`；进程重启后有效登录态不丢失，在「控制台安全」只改会话时长时不再踢出当前会话；
+  - `data/api-keys.json`：托管多 API 密钥仓库（`wb-...` 新建仅显示一次），支持与顶层 `api_key` / `WB2A_API_KEY` 兼容并存、在「API 密钥」页按需清空顶层 `api_key`；托管密钥全部禁用时网关依然 **fail-closed（回 401）**，任何网关密钥均不能进 `/panel/api/*`。
+- **账本与状态兼容**：`data/usage.json` 新增 `key_buckets` 顶层字段（保留原有 `Buckets` 结构不变）并按密钥归因 `reqlog`/`usage`；`data/state.json` 为账号新增可选后台心跳字段（`last_checkin_at/status`、`last_balance_at`、`last_keepalive_at/status`、`last_task_at/summary`），均带 `omitempty`。如需回滚至 `1.38.1-panel`，回滚前先备份 `data/`，旧版二进制会忽略未知顶层/可选字段，但已写进 `data/api-keys.json` 的新密钥不会生效（需确保 `config.json` 保留兜底 `api_key`）。
+
 ## 重要迁移版本：1.38.0-panel（控制台凭据解耦）
 
 - **版本**：`appVersion = 1.38.0-panel`，tag `v1.38.0`。
@@ -97,11 +106,37 @@ Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.s
 
 ## 版本记录
 
+### 1.40.0（2026-12-08）
+
+- **控制台持久化会话与长效策略**（`internal/panelauth`、`cmd/server`、`internal/panel`）：
+  - 新增 `NewPersistentSessionStore`，将控制台会话 SHA-256 摘要以 `0600` 原子写入 `data/panel-sessions.json`（与 `state_file` 同目录），启动自动恢复并剔除过期摘要、进程退出主动 `FlushSessions()`；
+  - 默认 `session_ttl` 由 `12h` 改为 `720h`（30 天），`session_idle` 由 `30m` 改为 `0`（不启用空闲超时；`>=0` 合法），Cookie 切为 `SameSite=Lax`；
+  - `#secForm` 新增持久化会话有效期/空闲超时选择器，`POST /panel/api/auth/password` 仅改策略且未改密码时保留当前登录会话。
+- **网关多 API 密钥管理与控制台完全隔离**（`internal/apikeys`、`internal/server`、`internal/panel`、`internal/reqlog`、`internal/usage`）：
+  - 新增 `internal/apikeys`（`data/api-keys.json`，`0600` 只存 SHA-256 摘要 + 前缀，新建仅返回一次完整 `wb-...` 明文）；网关 `/v1/*` 与 `/status` 同时校验托管多密钥与尚未清空时的顶层 `api_key`/`WB2A_API_KEY`，存在托管密钥时即使全部禁用也 **fail-closed** 返回 401；
+  - 面板新增独立「**API 密钥**」视图（`#view-keys`）与 `/panel/api/keys*`、`clear_legacy` 接口，并从 `#cfgForm` 移除 `#cfgKey`；增加 `EnvAPIKeyOverride` 只读感知；
+  - `reqlog` 新增 `key_id` / `key_name` 与 `?key=` 过滤；`usage` 升级到 `fileVersion = 5`，在独立顶层 `key_buckets` 累计按密钥用量（保持既有 `Buckets` 不变，保证 `1.38.1` 回滚兼容），面板用量明细新增「**按密钥**」维度。
+- **暂停选号账号的后台保号心跳与 `batch_dead_gate` 告警横幅**（`internal/pool`、`internal/scheduler`、`internal/panel`）：
+  - `Entry`/`AccountStatus`/`state.json` 新增 `last_checkin_at/status`、`last_balance_at`、`last_keepalive_at/status`、`last_task_at/summary`，由 `scheduler`（签到/保活/活跃上报/猫猫旅行）与 `panel`（手动签到/手动刷新/补领清扫/成长任务队列）统一记录；
+  - 账号表「状态」列（含 1001–1400px 窄屏）对暂停账号展示「保号」紧凑心跳摘要，悬停与「最近成功」列给出全部四类任务时间戳与结果；
+  - 账号池页顶部新增 `#batchGateBanner`：当 `d.batch_dead_gate.tripped` 为真时显著提醒并支持确认后一键调用 `POST /panel/api/pool/resume-gate` 恢复后台调度。
+- **文档同步与版本号**：跳过已废弃分支直接发布 `1.40.0-panel`，修复 `README.md` Go 版本徽标 / 任务并发描述 / 视角清单，补齐 `1.37.0`–`1.38.0` 版本记录，同步 `docs/*` 与 `scripts/check-docs.js`。
+
 ### 1.38.1（2026-12-08）
 
 - **CN 登录站点切回 `www.workbuddy.cn`**（`internal/loginsite`）：`copilot.tencent.com/login` 已会 `302` 重定向至 `www.codebuddy.cn`；将 `siteCN.API` 切换为 `https://www.workbuddy.cn`，使 CN 授权链路（`auth/state`、`auth/token`、`login/account` 与授权页）原生留在 `www.workbuddy.cn`。
 - **模型目录周期保活与跨域回退修复**（`internal/upstream/catalog.go`、`cmd/server/main.go`、`internal/server/handler.go`）：`catalogTTL` 调整为 `2h` 并新增 45m 周期刷新循环 `startModelCatalogRefresh`（CN 走 `RefreshCNModels`，global 走 `RefreshGlobalModelInfos` 以绕过 1h 内存缓存早退并刷新 `storeCatalogNames` 时间戳），避免整夜无 `/v1/models` 流量后跨域模型回退因快照过期误报 `400 model_unavailable`；跨切失败改按 `pickRealm` 归因 `ModelBlockedForRealm`。
 - **面板密码表单与配置表单解耦**（`internal/panel/index.html`、`internal/panel/app.js`）：将「控制台安全」移出 `#cfgForm` 放入独立 `#secForm`，`#cfgKey` 改用 `autocomplete="new-password"`，并为 `user_agent` / `client_version` / `cli_version` / `listen` / `prompt_file` 补齐 `autocomplete="off"`，防止改密或登录保存时浏览器误将网址回填到 `upstream.user_agent`。
+
+### 1.38.0（2026-12-07）
+
+- **控制台凭据与网关 `api_key` 正式解耦**（重要迁移版本）：`panel.auth.mode=password` 下要求独立控制台密码（PBKDF2 600k 迭代）与 HttpOnly 会话 Cookie + CSRF 防护，`api_key` 不再被 `/panel/api/*` 接受；`GET /panel/api/config` 脱敏不再返回 `api_key` / `password_hash`。
+- 移除 `1.37.x` 遗留的 `WB2A_PANEL_AUTH_MODE` / `WB2A_PANEL_PASSWORD_HASH` 环境变量支持，统一从 `config.json` 读写并保留 `WB2A_API_KEY` 顶层运行期覆盖；补齐安全文档 `docs/security-2026-12-crypto.md` 与 `check-docs` 校验门禁。
+
+### 1.37.0 / 1.37.1（2026-12-07）
+
+- **密码学与控制台登录基础设施上线**：引入 `internal/httpauth` 常量时间摘要校验、`internal/panelauth` 会话存储与按 IP 登录失败限流，新增 `-hash-password` CLI 与浏览器登录页 / CSRF / 安全响应头；Go 工具链与 `go.mod` 升级至 `1.27.4`（确保默认启用 `X25519MLKEM768` 后量子 TLS）。
+- 新增 `-tls-probe` 诊断入口与 `scripts/check-docs.js` 文档/敏感信息防泄漏门禁脚本。
 
 ### 1.36.0（2026-12-05）
 

@@ -474,6 +474,12 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
   font-size: var(--fs-meta); line-height: 1.45;
 }
 .legacy-banner .grow { flex: 1; }
+.secret-out {
+  margin: 10px 0; padding: 12px 14px; border-radius: var(--r-md);
+  border: 1px solid var(--accent); background: var(--surface-2);
+  font: 600 var(--fs-mono)/1.45 var(--mono); word-break: break-all; user-select: all;
+}
+.mono-sm { font-family: var(--mono); font-size: var(--fs-mono); color: var(--ink-2); }
 
 /* ── 指标卡（统计条 / 用量 KPI 共用一套规格）────────────────────────
    v3：.stat 与 .kpi 原本是两套（数值在上 vs 标签在上、26px vs 24px、内边距也不同）。
@@ -782,6 +788,7 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 .acc.pool th:nth-child(6) { width: 48px; }     /* 在途 */
 .acc.pool th:nth-child(7) { width: 176px; }    /* 用量：四枚 chip 2×2 */
 .acc.pool th:nth-child(8) { width: 96px; }     /* 最近成功 */
+.acc.pool td:nth-child(8) .sub-note { overflow: hidden; text-overflow: ellipsis; }
 .acc.pool th:nth-child(9) { width: 176px; }    /* 操作：签到 余额 暂停 ⋯ */
 /* 笔记本档：先把信息密度最低的「最近成功」整列收起（手机卡片模式不受影响）。 */
 @media (min-width: 1001px) and (max-width: 1400px) {
@@ -1807,6 +1814,9 @@ button.ghost.danger:hover:not(:disabled) {
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 14 5v6L8 14.2 2 11V5z"/><path d="M2 5l6 3.2L14 5M8 8.2v6"/></svg>
         模型与价格</a></li>
       <li class="nav-sec" aria-hidden="true">系统</li>
+      <li><a href="#keys" data-view="keys">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="5.2" cy="8" r="2.7"/><path d="M7.9 8h6.1M11.6 8v2.4M13.6 8v1.8"/></svg>
+        API 密钥</a></li>
       <li><a href="#config" data-view="config">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v1.9M8 12.5v1.9M1.6 8h1.9M12.5 8h1.9M3.5 3.5l1.3 1.3M11.2 11.2l1.3 1.3M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3"/></svg>
         配置</a></li>
@@ -1849,6 +1859,11 @@ button.ghost.danger:hover:not(:disabled) {
     <div class="legacy-banner" id="legacyBanner" hidden>
       <span class="grow">控制台仍在复用网关 <code>api_key</code> 登录。设置独立密码后，API 密钥将不能再进入控制台。</span>
       <button type="button" class="xs" id="btnLegacySetup">设置控制台密码</button>
+    </div>
+
+    <div class="legacy-banner" id="batchGateBanner" hidden>
+      <span class="grow" id="batchGateText">批量掉号风控闸门已触发，后台定时任务已自动暂停。</span>
+      <button type="button" class="xs primary" id="btnResumeGate">恢复后台调度</button>
     </div>
 
     <!-- 账号池 -->
@@ -2178,6 +2193,7 @@ button.ghost.danger:hover:not(:disabled) {
             <button data-dim="account" class="on">按账号</button>
             <button data-dim="model">按模型</button>
             <button data-dim="realm">按域</button>
+            <button data-dim="key">按密钥</button>
           </span>
           <span class="grow"></span>
           <span class="note" id="usDimNote">—</span>
@@ -2325,28 +2341,78 @@ button.ghost.danger:hover:not(:disabled) {
       </div>
     </section>
 
+    <!-- API 密钥（与控制台登录完全隔离） -->
+    <section class="view" id="view-keys" hidden>
+      <div class="box" id="keysLegacyCard" hidden>
+        <header><h3>旧版兼容单密钥状态</h3><span class="grow"></span><span class="tag warn" id="keysLegacyTag">兼容模式启用中</span></header>
+        <div class="pad">
+          <div class="hint" id="keysLegacyDesc">—</div>
+          <div class="row-actions">
+            <button type="button" class="xs danger" id="btnClearLegacyKey" hidden>清空 config.json 中的旧 api_key</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="box">
+        <header>
+          <h3>多 API 密钥<span class="hint">仅用于网关 /v1/* 与 /status 鉴权，不可打开控制台 · 服务端仅存 SHA-256 哈希</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="keysNote">—</span>
+          <button type="button" class="xs" id="btnKeysRefresh">刷新</button>
+          <button type="button" class="xs primary" id="btnKeyAdd">新建密钥</button>
+        </header>
+        <div class="tbl-wrap">
+          <table class="acc">
+            <thead><tr>
+              <th>名称 / 备注</th><th>前缀</th><th>状态</th><th class="num">调用次数</th><th class="num">最近使用</th><th class="num">创建时间</th><th class="c-acts"><span class="sr-only">操作</span></th>
+            </tr></thead>
+            <tbody id="keysBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <!-- 配置 -->
     <section class="view" id="view-config" hidden>
       <!-- 独立密码表单：避免浏览器把“修改控制台密码”的自动保存/回填误绑定到 cfgForm 里的 user_agent 等文本字段 -->
       <form id="secForm">
         <div class="box">
-          <header><h3>控制台安全</h3><span class="grow"></span><span class="note" id="secMode">—</span></header>
+          <header><h3>控制台安全与会话保持</h3><span class="grow"></span><span class="note" id="secSessionInfo">—</span><span class="note" id="secMode">—</span></header>
           <div class="pad">
             <div class="hint" id="secLegacyHint" hidden>
-              当前控制台仍复用网关 API 密钥。设置独立密码后，<code>api_key</code> 将不能再进入控制台；
-              轮换 API 密钥也不会把控制台踢下线。
+              当前控制台仍复用网关 API 密钥。设置独立密码后，所有 <code>API 密钥</code> 都只能调用 <code>/v1/*</code> 与 <code>/status</code>，不能再进入控制台。
             </div>
             <div class="grid2">
               <label class="fld"><span class="lb" id="secCurrentLabel">当前控制台密码</span>
                 <input id="secCurrent" type="password" autocomplete="current-password" spellcheck="false" placeholder="先验证当前凭据"></label>
-              <label class="fld"><span class="lb">新控制台密码</span>
-                <input id="secNew" type="password" autocomplete="new-password" spellcheck="false" placeholder="至少 12 个字符"></label>
+              <label class="fld"><span class="lb">新控制台密码（不改密码可留空）</span>
+                <input id="secNew" type="password" autocomplete="new-password" spellcheck="false" placeholder="至少 12 个字符；仅调会话时长可留空"></label>
             </div>
-            <label class="fld"><span class="lb">确认新密码</span>
-              <input id="secNew2" type="password" autocomplete="new-password" spellcheck="false" placeholder="再输入一次"></label>
+            <div class="grid2">
+              <label class="fld"><span class="lb">确认新密码</span>
+                <input id="secNew2" type="password" autocomplete="new-password" spellcheck="false" placeholder="再输入一次"></label>
+              <label class="fld"><span class="lb">登录保持时长（绝对过期）</span>
+                <select id="secSessionTTL">
+                  <option value="24h">24 小时（1 天）</option>
+                  <option value="168h">168 小时（7 天）</option>
+                  <option value="720h" selected>720 小时（30 天 · 默认）</option>
+                  <option value="2160h">2160 小时（90 天）</option>
+                </select>
+                <span class="hint">会话摘要持久化保存在 data/，重启/发版不掉线</span></label>
+            </div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">无操作空闲踢出</span>
+                <select id="secSessionIdle">
+                  <option value="0" selected>关闭（默认，不因离开/休眠退出）</option>
+                  <option value="30m">30 分钟</option>
+                  <option value="2h">2 小时</option>
+                  <option value="24h">24 小时</option>
+                </select>
+                <span class="hint">设为 0 时只按上面的绝对时长过期；改密码或点退出仍立即作废</span></label>
+            </div>
             <div class="row-actions">
-              <button type="button" class="primary" id="btnSecSave">设置控制台密码</button>
-              <span class="hint">修改成功后所有旧会话立即失效，需要重新登录。</span>
+              <button type="button" class="primary" id="btnSecSave">保存安全设置</button>
+              <span class="hint">仅改会话时长不会踢掉当前登录；修改密码则所有旧会话立即失效。</span>
             </div>
           </div>
         </div>
@@ -2360,11 +2426,9 @@ button.ghost.danger:hover:not(:disabled) {
               <label class="fld"><span class="lb">监听地址</span>
                 <input name="listen" placeholder=":7863" autocomplete="off" spellcheck="false">
                 <span class="hint">改动需重启进程</span></label>
-              <label class="fld"><span class="lb">API 密钥 <span class="note" id="cfgKeyState">—</span></span>
-                <div class="inline"><input name="api_key" id="cfgKey" type="password" placeholder="留空保持不变" autocomplete="new-password" spellcheck="false">
-                <button type="button" class="xs" id="btnEye">显示</button>
-                <button type="button" class="xs" id="btnGenKey">生成</button></div>
-                <span class="hint">只用于 <code>/v1</code> 与 <code>/status</code>；不再用于控制台登录。留空 = 不修改</span></label>
+              <div class="fld"><span class="lb">网关 API 密钥</span>
+                <div class="inline"><button type="button" class="xs" data-goto="keys">前往「API 密钥」管理多密钥 →</button></div>
+                <span class="hint">API 密钥已拆分为多把独立密钥管理（仅用于 <code>/v1</code> 与 <code>/status</code>），与此处配置保存互不干扰</span></div>
             </div>
             <!-- v5：这一项原来是整行 label.fld，1–2 位数的输入框被拉到 1112px。
                  放进 .grid2 并用 .fld-num 收口，现在只有 180px。 -->
@@ -2659,7 +2723,10 @@ button.ghost.danger:hover:not(:disabled) {
         </header>
         <div class="box-sub"><span id="reqSummary">—</span><span id="reqNote">—</span></div>
         <div class="fbar" id="reqFilter">
-          <input id="reqQ" type="search" placeholder="搜索 IP / UA / 模型 / 实际模型 / 账号 / 请求 ID" aria-label="搜索请求记录">
+          <input id="reqQ" type="search" placeholder="搜索 IP / UA / 模型 / 实际模型 / 账号 / 密钥 / 请求 ID" aria-label="搜索请求记录">
+          <select id="reqKey" aria-label="按密钥筛选">
+            <option value="">全部密钥</option>
+          </select>
           <select id="reqOutcome" aria-label="按结果筛选">
             <option value="">全部结果</option>
             <option value="success">成功</option>
@@ -2870,6 +2937,71 @@ button.ghost.danger:hover:not(:disabled) {
       <span class="grow"></span>
       <button id="btnRemarkClose">关闭</button>
       <button class="primary" id="btnRemarkSave">保存</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 新建 API 密钥 -->
+<div class="veil" id="keyCreateVeil">
+  <div class="dlg sm">
+    <header>
+      <h3>新建 API 密钥</h3>
+      <div class="hint">服务端只保存密钥哈希，完整明文仅在创建成功时展示一次。</div>
+    </header>
+    <div class="body">
+      <form id="keyCreateForm" autocomplete="off">
+        <label class="fld"><span class="lb">名称 / 用途标签</span>
+          <input id="keyInName" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如：Codex CLI / DSH / 个人主力"></label>
+        <label class="fld"><span class="lb">备注（可选）</span>
+          <input id="keyInNote" maxlength="200" autocomplete="off" spellcheck="false" placeholder="用途说明、客户端设备等"></label>
+        <label class="fld"><span class="lb">自定义密钥（留空自动生成）</span>
+          <input id="keyInSecret" type="password" autocomplete="new-password" spellcheck="false" placeholder="留空生成 wb-... 随机密钥；手填需至少 16 位"></label>
+      </form>
+    </div>
+    <footer>
+      <span class="grow"></span>
+      <button type="button" id="btnKeyCreateClose">取消</button>
+      <button type="button" class="primary" id="btnKeyCreateSubmit">创建密钥</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 编辑 API 密钥标签 -->
+<div class="veil" id="keyEditVeil">
+  <div class="dlg sm">
+    <header><h3>编辑 API 密钥信息</h3></header>
+    <div class="body">
+      <form id="keyEditForm" autocomplete="off">
+        <input type="hidden" id="keyEditID">
+        <label class="fld"><span class="lb">名称</span>
+          <input id="keyEditName" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+        <label class="fld"><span class="lb">备注</span>
+          <input id="keyEditNote" maxlength="200" autocomplete="off" spellcheck="false" placeholder="可选"></label>
+      </form>
+    </div>
+    <footer>
+      <span class="grow"></span>
+      <button type="button" id="btnKeyEditClose">取消</button>
+      <button type="button" class="primary" id="btnKeyEditSubmit">保存</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 一次性展示新建 API 密钥 -->
+<div class="veil" id="keySecretVeil" data-lock="1">
+  <div class="dlg sm">
+    <header>
+      <h3>API 密钥已创建</h3>
+      <div class="hint">请立即复制并妥善保存。关闭此弹窗后服务端无法再次显示完整密钥（仅保留前缀与哈希）。</div>
+    </header>
+    <div class="body">
+      <div class="mono-sm" id="keySecretLabel">—</div>
+      <div class="secret-out" id="keySecretOut"></div>
+    </div>
+    <footer>
+      <button type="button" id="btnKeySecretCopy">复制密钥</button>
+      <span class="grow"></span>
+      <button type="button" class="primary" id="btnKeySecretDone">我已保存</button>
     </footer>
   </div>
 </div>

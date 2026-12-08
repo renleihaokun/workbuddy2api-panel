@@ -54,7 +54,7 @@ func (p *Panel) sessionStore() *panelauth.SessionStore {
 	p.authMu.Lock()
 	defer p.authMu.Unlock()
 	if p.sessions == nil {
-		p.sessions = panelauth.NewSessionStore(64)
+		p.sessions = panelauth.NewPersistentSessionStore(p.cfg.SessionFile, 128)
 	}
 	return p.sessions
 }
@@ -162,7 +162,11 @@ func (p *Panel) authState(w http.ResponseWriter, r *http.Request) {
 		"password_set":              a.PasswordHash != "",
 		"legacy":                    a.Mode == panelauth.ModeLegacyAPIKey,
 		"password_change_available": p.cfg.SaveConfig != nil && a.Mode != panelauth.ModeNone,
+		"session_ttl":               a.SessionTTL.String(),
 		"session_ttl_sec":           int(a.SessionTTL.Seconds()),
+		"session_idle":              a.SessionIdle.String(),
+		"session_idle_sec":          int(a.SessionIdle.Seconds()),
+		"session_persistent":        p.sessionStore().Persistent(),
 		"login_lockout_sec":         int(a.LoginLockout.Seconds()),
 	})
 }
@@ -246,7 +250,7 @@ func (p *Panel) authLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// authPassword 修改控制台密码；legacy 模式输入当前 api_key 后自动切到 password。
+// authPassword 修改控制台密码或会话保持策略；legacy 模式设置密码后自动切到 password。
 func (p *Panel) authPassword(w http.ResponseWriter, r *http.Request) {
 	a := p.authConfig()
 	if a.Mode == panelauth.ModeNone {
@@ -264,13 +268,38 @@ func (p *Panel) authPassword(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		CurrentSecret string `json:"current_secret"`
 		NewPassword   string `json:"new_password"`
+		SessionTTL    string `json:"session_ttl"`
+		SessionIdle   string `json:"session_idle"`
 	}
 	if !decodeJSONBody(w, r, &body, loginBodyLimit) {
 		return
 	}
-	if n := utf8.RuneCountInString(body.NewPassword); n < panelauth.MinPasswordLen || n > panelauth.MaxPasswordLen {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("password_length_%d_%d", panelauth.MinPasswordLen, panelauth.MaxPasswordLen))
+	changePW := body.NewPassword != ""
+	ttlStr := strings.TrimSpace(body.SessionTTL)
+	idleStr := strings.TrimSpace(body.SessionIdle)
+	if !changePW && ttlStr == "" && idleStr == "" {
+		writeErr(w, http.StatusBadRequest, "no_changes")
 		return
+	}
+	if changePW {
+		if n := utf8.RuneCountInString(body.NewPassword); n < panelauth.MinPasswordLen || n > panelauth.MaxPasswordLen {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("password_length_%d_%d", panelauth.MinPasswordLen, panelauth.MaxPasswordLen))
+			return
+		}
+	}
+	if ttlStr != "" {
+		d, err := time.ParseDuration(ttlStr)
+		if err != nil || d < panelauth.MinSessionTTL {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid_session_ttl_min_%s", panelauth.MinSessionTTL))
+			return
+		}
+	}
+	if idleStr != "" {
+		d, err := time.ParseDuration(idleStr)
+		if err != nil || d < 0 {
+			writeErr(w, http.StatusBadRequest, "invalid_session_idle")
+			return
+		}
 	}
 
 	ip := p.clientIP(r)
@@ -290,22 +319,30 @@ func (p *Panel) authPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		limiter.Fail(ip, now)
-		log.Printf("panel: 修改控制台密码时当前凭据校验失败 ip=%s mode=%s", ip, a.Mode)
+		log.Printf("panel: 修改控制台安全设置时当前凭据校验失败 ip=%s mode=%s", ip, a.Mode)
 		writeErr(w, http.StatusUnauthorized, "invalid_current_secret")
 		return
 	}
 
-	hash, err := panelauth.Hash(body.NewPassword)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "hash_password_failed")
-		return
+	authPatch := map[string]any{}
+	if changePW {
+		hash, err := panelauth.Hash(body.NewPassword)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "hash_password_failed")
+			return
+		}
+		authPatch["mode"] = string(panelauth.ModePassword)
+		authPatch["password_hash"] = hash
+	}
+	if ttlStr != "" {
+		authPatch["session_ttl"] = ttlStr
+	}
+	if idleStr != "" {
+		authPatch["session_idle"] = idleStr
 	}
 	patch := map[string]any{
 		"panel": map[string]any{
-			"auth": map[string]any{
-				"mode":          string(panelauth.ModePassword),
-				"password_hash": hash,
-			},
+			"auth": authPatch,
 		},
 	}
 	raw, err := json.Marshal(patch)
@@ -318,14 +355,26 @@ func (p *Panel) authPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limiter.Reset(ip)
-	// 凭据已变：所有旧会话立即失效（包括当前这条），前端重新登录。
-	p.sessionStore().DeleteAll()
-	p.clearSessionCookie(w, r, a)
-	log.Printf("panel: 控制台密码已更新 ip=%s mode=password（旧会话已全部失效）", ip)
+	if changePW {
+		// 凭据已变：所有旧会话立即失效（包括当前这条），前端重新登录。
+		p.sessionStore().DeleteAll()
+		p.clearSessionCookie(w, r, a)
+		log.Printf("panel: 控制台密码已更新 ip=%s mode=password（旧会话已全部失效）", ip)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":               true,
+			"mode":             string(panelauth.ModePassword),
+			"relogin_required": true,
+		})
+		return
+	}
+	updated := p.authConfig()
+	log.Printf("panel: 控制台会话策略已更新 ip=%s session_ttl=%s session_idle=%s", ip, updated.SessionTTL, updated.SessionIdle)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
-		"mode":             string(panelauth.ModePassword),
-		"relogin_required": true,
+		"mode":             string(updated.Mode),
+		"relogin_required": false,
+		"session_ttl":      updated.SessionTTL.String(),
+		"session_idle":     updated.SessionIdle.String(),
 	})
 }
 
@@ -336,7 +385,7 @@ func (p *Panel) setSessionCookie(w http.ResponseWriter, r *http.Request, a panel
 		Path:     "/panel",
 		HttpOnly: true,
 		Secure:   p.cookieSecure(r, a),
-		SameSite: http.SameSiteStrictMode,
+		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(a.SessionTTL.Seconds()),
 	})
 }
@@ -348,7 +397,7 @@ func (p *Panel) clearSessionCookie(w http.ResponseWriter, r *http.Request, a pan
 		Path:     "/panel",
 		HttpOnly: true,
 		Secure:   p.cookieSecure(r, a),
-		SameSite: http.SameSiteStrictMode,
+		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 		Expires:  time.Unix(1, 0),
 	})

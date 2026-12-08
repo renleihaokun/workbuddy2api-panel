@@ -15,6 +15,23 @@ import (
 // bearerPrefix 认证方案前缀（大小写敏感，与 HTTP 规范及既有实现一致）。
 const bearerPrefix = "Bearer "
 
+// ExtractBearer 从 Authorization 请求头提取 Bearer 令牌（大小写敏感前缀）。
+// 空令牌或非 Bearer 前缀一律返回 false。
+func ExtractBearer(r *http.Request) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	authz := r.Header.Get("Authorization")
+	if !strings.HasPrefix(authz, bearerPrefix) {
+		return "", false
+	}
+	tok := authz[len(bearerPrefix):]
+	if tok == "" {
+		return "", false
+	}
+	return tok, true
+}
+
 // VerifyBearer 校验请求头是否携带正确的 Bearer 密钥。
 //
 // key 为空表示"未启用鉴权"，恒返回 true（调用方据此放行）。
@@ -26,13 +43,13 @@ func VerifyBearer(r *http.Request, key string) bool {
 	if key == "" {
 		return true
 	}
-	authz := r.Header.Get("Authorization")
-	if !strings.HasPrefix(authz, bearerPrefix) {
+	tok, ok := ExtractBearer(r)
+	if !ok {
 		// 缺头/方案不对：仍走一次摘要比较，保持耗时形状一致。
 		_ = VerifySecret("", key)
 		return false
 	}
-	return VerifySecret(authz[len(bearerPrefix):], key)
+	return VerifySecret(tok, key)
 }
 
 // VerifySecret 常量时间比较“用户提供的秘密”和“期望密钥”。

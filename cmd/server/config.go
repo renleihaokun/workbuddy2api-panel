@@ -32,8 +32,8 @@ type PanelAuthConfig struct {
 	// PasswordHash pbkdf2-sha256$<iter>$<salt>$<hash>；password 模式下为空表示
 	// “控制台尚未配置密码”，面板锁定但网关 API 照常。
 	PasswordHash  string `json:"password_hash"`
-	SessionTTL    string `json:"session_ttl"`     // 默认 "12h"
-	SessionIdle   string `json:"session_idle"`    // 默认 "30m"
+	SessionTTL    string `json:"session_ttl"`     // 默认 "720h"（30 天）
+	SessionIdle   string `json:"session_idle"`    // 默认 "0"（关闭空闲超时）
 	CookieSecure  string `json:"cookie_secure"`   // auto / true / false
 	LoginMaxFails int    `json:"login_max_fails"` // 默认 5，1-20
 	LoginLockout  string `json:"login_lockout"`   // 默认 "15m"
@@ -386,6 +386,8 @@ type Config struct {
 	// PanelAuthRuntime 控制台鉴权解析结果（mode / hash / 会话 / 限流），
 	// 由 normalizePanelAuth 填充；面板与 livecfg 只读这份。
 	PanelAuthRuntime panelauth.Config `json:"-"`
+	// EnvAPIKeyOverride 运行期 WB2A_API_KEY 是否覆盖了配置文件 api_key。
+	EnvAPIKeyOverride bool `json:"-"`
 }
 
 // defaultJitterMinutes 账号时刻抖动的默认窗口（分钟）。
@@ -408,8 +410,8 @@ func Default() *Config {
 	// 控制台鉴权默认值：mode 留空（迁移期按 api_key 推导），其余参数先给安全默认。
 	// 不在这里默认 password：老配置升级后仍要能用原 api_key 登录一次，再在面板里
 	// 一键设独立密码；显式 password 的部署由 config.example.json / 文档引导。
-	c.Panel.Auth.SessionTTL = "12h"
-	c.Panel.Auth.SessionIdle = "30m"
+	c.Panel.Auth.SessionTTL = "720h"
+	c.Panel.Auth.SessionIdle = "0"
 	c.Panel.Auth.CookieSecure = panelauth.CookieSecureAuto
 	c.Panel.Auth.LoginMaxFails = panelauth.DefaultLoginMaxFails
 	c.Panel.Auth.LoginLockout = "15m"
@@ -578,9 +580,11 @@ func WriteDefault(path string) (string, error) {
 func applyCredentialEnv(c *Config) bool {
 	v := strings.TrimSpace(os.Getenv("WB2A_API_KEY"))
 	if v == "" {
+		c.EnvAPIKeyOverride = false
 		return false
 	}
 	c.APIKey = v
+	c.EnvAPIKeyOverride = true
 	return true
 }
 
@@ -910,12 +914,12 @@ func (c *Config) normalizePanelAuth() error {
 	// 空串 = 未配置 → 回落默认；与项目其他时长字段保持同一风格。
 	ttlStr := strings.TrimSpace(c.Panel.Auth.SessionTTL)
 	if ttlStr == "" {
-		ttlStr = "12h"
+		ttlStr = "720h"
 		c.Panel.Auth.SessionTTL = ttlStr
 	}
 	idleStr := strings.TrimSpace(c.Panel.Auth.SessionIdle)
 	if idleStr == "" {
-		idleStr = "30m"
+		idleStr = "0"
 		c.Panel.Auth.SessionIdle = idleStr
 	}
 	lockoutStr := strings.TrimSpace(c.Panel.Auth.LoginLockout)
@@ -935,8 +939,11 @@ func (c *Config) normalizePanelAuth() error {
 	if err != nil {
 		return fmt.Errorf("panel.auth.login_lockout: %w", err)
 	}
-	if ttl <= 0 || idle <= 0 || lockout <= 0 {
-		return fmt.Errorf("panel.auth.session_ttl / session_idle / login_lockout 必须为正时长")
+	if ttl <= 0 || lockout <= 0 {
+		return fmt.Errorf("panel.auth.session_ttl / login_lockout 必须为正时长")
+	}
+	if idle < 0 {
+		return fmt.Errorf("panel.auth.session_idle: 不能为负时长")
 	}
 	cfg := panelauth.NormalizeConfig(panelauth.Config{
 		Mode:          mode,

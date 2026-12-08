@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -93,7 +95,7 @@ func TestPanelAuthStateIsPublicAndDoesNotLeakSecrets(t *testing.T) {
 	}
 }
 
-func TestPanelPasswordLoginSetsHttpOnlyStrictCookie(t *testing.T) {
+func TestPanelPasswordLoginSetsHttpOnlyLaxCookie(t *testing.T) {
 	p := newPasswordPanel(t)
 	rec := doLogin(t, p, "correct password 123")
 	if rec.Code != http.StatusOK {
@@ -106,8 +108,8 @@ func TestPanelPasswordLoginSetsHttpOnlyStrictCookie(t *testing.T) {
 	if !c.HttpOnly {
 		t.Error("cookie must be HttpOnly")
 	}
-	if c.SameSite != http.SameSiteStrictMode {
-		t.Errorf("SameSite=%v want Strict", c.SameSite)
+	if c.SameSite != http.SameSiteLaxMode {
+		t.Errorf("SameSite=%v want Lax", c.SameSite)
 	}
 	if c.Path != "/panel" {
 		t.Errorf("Path=%q want /panel", c.Path)
@@ -115,6 +117,84 @@ func TestPanelPasswordLoginSetsHttpOnlyStrictCookie(t *testing.T) {
 	if c.Value == "" {
 		t.Error("empty cookie value")
 	}
+}
+
+func TestPanelSessionPersistsAcrossRestartAndPolicyUpdateKeepsSession(t *testing.T) {
+	hash, err := panelauth.Hash("correct password 123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessFile := filepath.Join(t.TempDir(), "panel-sessions.json")
+	live := livecfg.New(livecfg.Snapshot{
+		APIKey: testPanelAPIKey,
+		PanelAuth: panelauth.Config{
+			Mode:         panelauth.ModePassword,
+			PasswordHash: hash,
+			SessionTTL:   30 * 24 * time.Hour,
+			SessionIdle:  0,
+			CookieSecure: panelauth.CookieSecureNever,
+		},
+	})
+	makePanel := func() *Panel {
+		return New(Config{
+			Version:     "test",
+			APIKey:      testPanelAPIKey,
+			SessionFile: sessFile,
+			Live:        live,
+			SaveConfig: func(raw []byte) ([]string, error) {
+				var patch map[string]any
+				if err := json.Unmarshal(raw, &patch); err != nil {
+					return nil, err
+				}
+				authPatch := patch["panel"].(map[string]any)["auth"].(map[string]any)
+				snap := live.Load()
+				if v, ok := authPatch["session_ttl"].(string); ok {
+					d, err := time.ParseDuration(v)
+					if err != nil {
+						return nil, err
+					}
+					snap.PanelAuth.SessionTTL = d
+				}
+				if v, ok := authPatch["session_idle"].(string); ok {
+					d, err := time.ParseDuration(v)
+					if err != nil {
+						return nil, err
+					}
+					snap.PanelAuth.SessionIdle = d
+				}
+				live.Store(snap)
+				return nil, nil
+			},
+		})
+	}
+	p1 := makePanel()
+	c := sessionCookie(doLogin(t, p1, "correct password 123"))
+	if c == nil {
+		t.Fatal("login failed")
+	}
+	p1.FlushSessions()
+
+	// 模拟进程重启构造新 Panel，旧 Cookie 应继续可用。
+	p2 := makePanel()
+	rec := doAuthed(t, p2, http.MethodGet, "/panel/api/auth/state", "", c, false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"authenticated":true`) {
+		t.Fatalf("persisted session rejected after restart: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 只调整会话策略（不改密码）时当前会话保持不掉线。
+	rec = doAuthed(t, p2, http.MethodPost, "/panel/api/auth/password",
+		`{"current_secret":"correct password 123","session_ttl":"168h","session_idle":"0"}`, c, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update policy code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"relogin_required":false`) {
+		t.Fatalf("expected relogin_required=false: %s", rec.Body.String())
+	}
+	rec = doAuthed(t, p2, http.MethodGet, "/panel/api/config", "", c, false)
+	if rec.Code == http.StatusUnauthorized {
+		t.Fatalf("session lost after TTL-only update: %s", rec.Body.String())
+	}
+	_ = os.Remove(sessFile)
 }
 
 func TestPanelCookieSecureFollowsForwardedProto(t *testing.T) {

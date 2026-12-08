@@ -122,6 +122,15 @@ func TestNormalizeConfigClamps(t *testing.T) {
 
 	c = NormalizeConfig(Config{
 		SessionTTL:    time.Hour,
+		SessionIdle:   -time.Minute,
+		LoginMaxFails: 99,
+	})
+	if c.SessionIdle != 0 {
+		t.Errorf("negative idle should clamp to 0, got %v", c.SessionIdle)
+	}
+
+	c = NormalizeConfig(Config{
+		SessionTTL:    time.Hour,
 		SessionIdle:   2 * time.Hour,
 		LoginMaxFails: 99,
 	})
@@ -179,6 +188,18 @@ func TestConfigValidate(t *testing.T) {
 	bad.SessionTTL = 0
 	if err := bad.Validate(); err == nil {
 		t.Error("zero session ttl should fail")
+	}
+
+	bad = valid
+	bad.SessionIdle = -time.Second
+	if err := bad.Validate(); err == nil {
+		t.Error("negative session idle should fail")
+	}
+
+	zeroIdle := valid
+	zeroIdle.SessionIdle = 0
+	if err := zeroIdle.Validate(); err != nil {
+		t.Errorf("zero session idle (disabled) should validate, got %v", err)
 	}
 }
 

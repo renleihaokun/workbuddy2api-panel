@@ -261,3 +261,27 @@ func TestArchivePruneHonorsSize(t *testing.T) {
 		t.Fatalf("remaining = %+v, want newest file only", entries)
 	}
 }
+
+func TestReadArchiveFilterByKey(t *testing.T) {
+	dir := t.TempDir()
+	r := New(Config{Dir: dir, Enabled: true, RetentionDays: 7, MaxBytes: 1 << 20})
+	now := time.Now()
+	r.Record(Event{Time: now, RequestID: "r1", Path: "/v1/chat/completions", Status: 200, OK: true, Outcome: OutcomeSuccess, KeyID: "k_1", KeyName: "Codex CLI"})
+	r.Record(Event{Time: now, RequestID: "r2", Path: "/v1/chat/completions", Status: 200, OK: true, Outcome: OutcomeSuccess, KeyID: "k_2", KeyName: "DSH"})
+	r.Close()
+
+	rows, err := r.ReadArchive(20, Filter{Key: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].RequestID != "r1" {
+		t.Fatalf("filter by key name got %+v", rows)
+	}
+	rows, err = r.ReadArchive(20, Filter{Key: "k_2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].RequestID != "r2" {
+		t.Fatalf("filter by key id got %+v", rows)
+	}
+}

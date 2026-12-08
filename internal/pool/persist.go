@@ -187,6 +187,13 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			lastErr:                  s.LastErr,
 			lastSuccess:              s.LastSuccess,
 			lastCheckinDay:           s.LastCheckinDay,
+			lastCheckinAt:            derefTime(s.LastCheckinAt),
+			lastCheckinStatus:        s.LastCheckinStatus,
+			lastBalanceAt:            derefTime(s.LastBalanceAt),
+			lastKeepaliveAt:          derefTime(s.LastKeepaliveAt),
+			lastKeepaliveStatus:      s.LastKeepaliveStatus,
+			lastTaskAt:               derefTime(s.LastTaskAt),
+			lastTaskSummary:          s.LastTaskSummary,
 			tokenUsage:               s.TokenUsage,
 			softStreak:               s.SoftStreak,
 			sessionDeadFails:         s.SessionDeadFails,
@@ -346,6 +353,13 @@ func (p *Pool) stateOverviewLocked() stateFile {
 			LastSuccess:              e.lastSuccess,
 			LastErr:                  e.lastErr,
 			LastCheckinDay:           e.lastCheckinDay,
+			LastCheckinAt:            timePtr(e.lastCheckinAt),
+			LastCheckinStatus:        e.lastCheckinStatus,
+			LastBalanceAt:            timePtr(e.lastBalanceAt),
+			LastKeepaliveAt:          timePtr(e.lastKeepaliveAt),
+			LastKeepaliveStatus:      e.lastKeepaliveStatus,
+			LastTaskAt:               timePtr(e.lastTaskAt),
+			LastTaskSummary:          e.lastTaskSummary,
 			TokenUsage:               e.tokenUsage,
 			SoftStreak:               e.softStreak,
 			SessionDeadFails:         e.sessionDeadFails,
@@ -398,4 +412,11 @@ func (p *Pool) stateOverviewLocked() stateFile {
 		sf.Accounts[uid] = s
 	}
 	return sf
+}
+
+func derefTime(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
 }

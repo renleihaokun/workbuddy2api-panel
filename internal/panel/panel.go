@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/apikeys"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/batch"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
@@ -42,14 +43,18 @@ import (
 
 // Config 面板依赖（main 装配注入）。
 type Config struct {
-	Pool      *pool.Pool
-	Upstream  *upstream.Client
-	Scheduler *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
-	AuthDir   string               // OAuth 登录完成后凭证落盘目录
-	APIKey    string               // 网关 api_key；仅 legacy_api_key 模式用于控制台登录
-	Auth      panelauth.Config     // 控制台独立鉴权（Live 为 nil 时的静态回落）
-	RedisMode string               // "upstash" / "noop"，仅观测透出
-	Version   string               // 面板版本号（展示用）
+	Pool              *pool.Pool
+	Upstream          *upstream.Client
+	Scheduler         *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
+	AuthDir           string               // OAuth 登录完成后凭证落盘目录
+	APIKeys           *apikeys.Store       // 网关多 API Key 仓库（与控制台认证完全解耦）
+	EnvAPIKeyOverride bool                 // Live 为 nil 时的 env 覆盖标记回落
+	ClearLegacyAPIKey func() error         // 清空 config.json 顶层 api_key 并刷新 livecfg
+	APIKey            string               // 兼容网关 api_key；仅 legacy_api_key 模式用于控制台登录
+	Auth              panelauth.Config     // 控制台独立鉴权（Live 为 nil 时的静态回落）
+	SessionFile       string               // 控制台会话摘要持久化文件（data/panel-sessions.json）
+	RedisMode         string               // "upstash" / "noop"，仅观测透出
+	Version           string               // 面板版本号（展示用）
 
 	// Live 运行期可变配置（在线改配置立即生效）。
 	Live *livecfg.Holder
@@ -364,12 +369,25 @@ func New(cfg Config) *Panel {
 		started:   time.Now(),
 		logs:      NewRing(500),
 		logins:    map[string]loginSession{},
-		sessions:  panelauth.NewSessionStore(64),
+		sessions:  panelauth.NewPersistentSessionStore(cfg.SessionFile, 128),
 		limiter:   panelauth.NewLimiter(cfg.Auth.LoginMaxFails, cfg.Auth.LoginLockout),
 		limiterID: limiterKey(cfg.Auth),
 	}
 	p.routes()
 	return p
+}
+
+// FlushSessions 在进程优雅退出前将控制台会话表刷入磁盘。
+func (p *Panel) FlushSessions() {
+	if p == nil {
+		return
+	}
+	p.authMu.Lock()
+	s := p.sessions
+	p.authMu.Unlock()
+	if s != nil {
+		s.Flush()
+	}
 }
 
 // Logs 返回日志环形缓冲（main 经 MultiWriter 镜像 log 与 chat 表格日志进来）。
@@ -440,6 +458,11 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/model_probes", p.withAuth(p.modelProbes))
 	p.mux.HandleFunc("GET /panel/api/config", p.withAuth(p.getConfig))
 	p.mux.HandleFunc("POST /panel/api/config", p.withAuth(p.saveConfig))
+	p.mux.HandleFunc("GET /panel/api/keys", p.withAuth(p.keysList))
+	p.mux.HandleFunc("POST /panel/api/keys", p.withAuth(p.keysCreate))
+	p.mux.HandleFunc("POST /panel/api/keys/{id}/update", p.withAuth(p.keysUpdate))
+	p.mux.HandleFunc("POST /panel/api/keys/{id}/delete", p.withAuth(p.keysDelete))
+	p.mux.HandleFunc("POST /panel/api/keys/clear_legacy", p.withAuth(p.keysClearLegacy))
 	p.mux.HandleFunc("GET /panel/api/compensation", p.withAuth(p.compensation))
 	p.mux.HandleFunc("POST /panel/api/compensation/scan", p.withAuth(p.compensationScan))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/compensation", p.withAuth(p.accountCompensationClaim))
@@ -620,6 +643,7 @@ func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 		ModelMismatchOnly: q.Get("model_mismatch") == "1" || q.Get("model_mismatch") == "true",
 		ClientIP:          q.Get("client_ip"),
 		UserAgent:         q.Get("user_agent"),
+		Key:               q.Get("key"),
 		From:              parseTimeParam(q.Get("from")),
 		To:                parseTimeParam(q.Get("to")),
 	})
@@ -1000,6 +1024,7 @@ func (p *Panel) accountRefresh(w http.ResponseWriter, r *http.Request) {
 		var ue *upstream.Error
 		isDead := errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead
 		if !isDead {
+			p.cfg.Pool.NoteKeepalive(uid, "error")
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok": false, "needs_relogin": false,
 				"message": "刷新失败（网络/上游抖动，可稍后重试）：" + err.Error(),
@@ -1011,9 +1036,11 @@ func (p *Panel) accountRefresh(w http.ResponseWriter, r *http.Request) {
 		usable := upstream.AccessUsableWithoutRefresh(a)
 		msg := "refresh token 已被上游作废，只能重新登录"
 		if usable {
+			p.cfg.Pool.NoteKeepalive(uid, "skipped_rt_dead")
 			msg = "refresh token 已失效，但 access token 仍有效至 " +
 				time.Unix(a.ExpiresAtValue(), 0).Format("2006-01-02") + "；建议尽快重登"
 		} else {
+			p.cfg.Pool.NoteKeepalive(uid, "error")
 			p.cfg.Pool.NoteSessionDead(uid)
 		}
 		log.Printf("panel: refresh uid=%s 被上游判死（access_usable=%v）", uid, usable)
@@ -1025,6 +1052,7 @@ func (p *Panel) accountRefresh(w http.ResponseWriter, r *http.Request) {
 	// 刷新成功 = 会话未死的实证：清计数与 RT 判死标记，再把新凭证落盘。
 	p.cfg.Pool.ClearSessionDead(uid)
 	p.cfg.Pool.ClearRefreshTokenDead(uid)
+	p.cfg.Pool.NoteKeepalive(uid, "renewed")
 	if err := a.SaveAtomic(); err != nil {
 		writeErr(w, http.StatusInternalServerError, "refreshed in memory but persist failed: "+err.Error())
 		return
@@ -1094,11 +1122,13 @@ func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 		checkinMsg = err.Error() // "今天已签到"等业务错误照常查余额
 		// 幂等拒绝同样是「今日已签」，标记后按钮显示「已签」。
 		if upstream.IsAlreadyCheckin(err) {
-			p.cfg.Pool.NoteCheckinDone(uid)
+			p.cfg.Pool.NoteCheckinResult(uid, "already")
 			checkinDone = true
+		} else {
+			p.cfg.Pool.NoteCheckinResult(uid, "error")
 		}
 	} else {
-		p.cfg.Pool.NoteCheckinDone(uid)
+		p.cfg.Pool.NoteCheckinResult(uid, "ok")
 		checkinDone = true
 	}
 	resp := map[string]any{"ok": true, "checkin_done": checkinDone}
@@ -1582,7 +1612,18 @@ func (p *Panel) usage(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Pricing != nil {
 		prices = p.cfg.Pricing.Current()
 	}
-	writeJSON(w, http.StatusOK, p.cfg.Usage.SnapshotWindowPricing(win, nicks, currentRate, prices))
+	snap := p.cfg.Usage.SnapshotWindowPricing(win, nicks, currentRate, prices)
+	if len(snap.ByKey) > 0 && p.cfg.APIKeys != nil {
+		for i := range snap.ByKey {
+			id := snap.ByKey[i].Key
+			if name, ok := p.cfg.APIKeys.NameByID(id); ok {
+				snap.ByKey[i].Extra = name
+			} else {
+				snap.ByKey[i].Extra = "已吊销密钥"
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, snap)
 }
 
 // parseTimeParam 解析时间查询参数：unix 秒（前端默认）或 RFC3339（便于手工调

@@ -53,14 +53,46 @@ func (p *Pool) SetNickname(uid, nickname string) bool {
 // NoteCheckinDone 标记账号今日已签到（签到成功与上游"今天已签到"幂等拒绝均算）。
 // 记录本地日期，跨零点自然过期；不触碰冷却/禁用状态（签到与冷却域正交）。
 func (p *Pool) NoteCheckinDone(uid string) {
+	p.NoteCheckinResult(uid, "ok")
+}
+
+// NoteCheckinResult 记录一次签到结果（"ok" / "already" / "error"）与时间戳；
+// 成功或幂等拒绝同步刷新当日已签日期。
+func (p *Pool) NoteCheckinResult(uid, status string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok {
-		day := time.Now().Format("2006-01-02")
-		if e.lastCheckinDay != day {
-			e.lastCheckinDay = day
-			p.dirty.Store(true)
+		now := time.Now()
+		e.lastCheckinAt = now
+		if status != "" {
+			e.lastCheckinStatus = status
 		}
+		if status == "ok" || status == "already" {
+			e.lastCheckinDay = now.Format("2006-01-02")
+		}
+		p.dirty.Store(true)
+	}
+}
+
+// NoteKeepalive 记录一次保活刷新尝试的结果与时间戳（renewed / skipped_fresh / skipped_rt_dead / error）。
+func (p *Pool) NoteKeepalive(uid, status string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e, ok := p.byUID[uid]; ok {
+		e.lastKeepaliveAt = time.Now()
+		e.lastKeepaliveStatus = status
+		p.dirty.Store(true)
+	}
+}
+
+// NoteBackgroundTask 记录一次旅行/活跃上报/成长任务/清扫等后台任务动作的时间与摘要。
+func (p *Pool) NoteBackgroundTask(uid, summary string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e, ok := p.byUID[uid]; ok {
+		e.lastTaskAt = time.Now()
+		e.lastTaskSummary = summary
+		p.dirty.Store(true)
 	}
 }
 
@@ -120,6 +152,7 @@ func (p *Pool) SetCreditsSnapshot(uid string, s CreditsSnapshot) {
 	e.creditsEarliestExpiry = earliestAt
 	e.creditsEarliestRemaining = earliestRemaining
 	e.expiryBuckets = buckets
+	e.lastBalanceAt = now
 	p.dirty.Store(true)
 }
 
