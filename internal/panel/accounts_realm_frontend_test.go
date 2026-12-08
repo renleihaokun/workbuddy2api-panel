@@ -32,7 +32,7 @@ function boot(initialFilter) {
   const store = {};
   if (initialFilter) store['wb2api.acctrealm.v1'] = initialFilter;
   const counts = {};
-  const box = { innerHTML: '' };
+  const box = { innerHTML: '', className: '' };
   const scrollStub = { scrollTop: 42 };
   function mkBtn(realm) {
     return {
@@ -53,7 +53,9 @@ function boot(initialFilter) {
       setItem: (k, v) => { store[k] = String(v); },
     },
     document: {
-      querySelectorAll: sel => (String(sel).indexOf('accRealmTabs') >= 0 ? tabs : []),
+      querySelectorAll: sel => (String(sel).indexOf('accRealmTabs') >= 0
+        ? tabs
+        : (String(sel).indexOf('tbl-wrap.acct-tall') >= 0 ? [scrollStub] : [])),
       querySelector: sel => (sel === '.tbl-wrap.acct-tall' ? scrollStub : undefined),
     },
     $: id => {
@@ -86,7 +88,7 @@ function boot(initialFilter) {
 
 const fixture = {
   cnA: { uid: 'cn-a', nickname: 'cn-a', realm: 'cn', credits: 100, credits_total: 200,
-    success_count: 5, err_total: 1, in_flight: 0,
+    success_count: 5, err_total: 1, in_flight: 2,
     token_usage: { request_count: 5, total_tokens: 1000, last_latency_ms: 120, last_tokens_per_second: 40 },
     last_success: '2026-12-04T10:00:00Z' },
   cnB: { uid: 'cn-b', nickname: 'cn-b', realm: 'cn', credits: 50, credits_total: 100,
@@ -155,6 +157,8 @@ const cnIdx = html.indexOf('grp-cn');
 const glIdx = html.indexOf('grp-global');
 process.stdout.write(JSON.stringify({
   order: cnIdx >= 0 && glIdx > cnIdx,
+  panes: (html.match(/class="acct-pane /g) || []).length,
+  splitClass: String(h.box.className || '').includes('acct-split'),
   cnGroup: html.includes('国内版') && html.includes('2 个账号') && html.includes('冷却 1'),
   cnCredits: html.includes('积分 <b>150</b>') && html.includes('/ 300'),
   glGroup: html.includes('国际版') && html.includes('Global') && html.includes('2 个账号'),
@@ -163,19 +167,29 @@ process.stdout.write(JSON.stringify({
   noSentinel: !html.includes('1099511627776') && !html.includes('1,099'),
   glNote: html.includes('签到 / 旅行 / 补偿不适用'),
   checkinBtns: (html.match(/data-a="checkin"/g) || []).length,
+  reviveBtns: (html.match(/data-a="revive"/g) || []).length,
   globalTags: (html.match(/<span class="realm-tag">国际版<\/span>/g) || []).length,
   cnRow: html.includes('title="uid: cn-a"') && html.includes('data-realm="cn"'),
   glRow: html.includes('title="uid: gl-a"') && html.includes('data-realm="global"'),
+  cnSub: html.includes('成功 5 / 失败 1') && html.includes('最近成功'),
+  inFlight: html.includes('在途 2'),
+  cnTable: html.includes('class="acc pool compact"'),
   noTasksInline: !html.includes('data-a="tasks"')
 }));`
 	got := decodeAccountsRealmJSON(t, runAccountsRealmNode(t, body))
-	for _, key := range []string{"order", "cnGroup", "cnCredits", "glGroup", "glDisabled", "glCredits", "noSentinel", "glNote", "cnRow", "glRow", "noTasksInline"} {
+	for _, key := range []string{"order", "splitClass", "cnGroup", "cnCredits", "glGroup", "glDisabled", "glCredits", "noSentinel", "glNote", "cnRow", "glRow", "cnSub", "inFlight", "cnTable", "noTasksInline"} {
 		if !boolField(t, got, key) {
-			t.Errorf("%s = false，分域组头/行结构不符合预期", key)
+			t.Errorf("%s = false，分域双栏/行结构不符合预期", key)
 		}
 	}
-	if n, _ := got["checkinBtns"].(float64); n != 2 {
-		t.Errorf("签到按钮数 = %v，want 2（两条 CN 个人号行各一枚，Global 行不渲染）", got["checkinBtns"])
+	if n, _ := got["panes"].(float64); n != 2 {
+		t.Errorf("双栏数 = %v，want 2", got["panes"])
+	}
+	if n, _ := got["checkinBtns"].(float64); n != 1 {
+		t.Errorf("签到按钮数 = %v，want 1（只有可用的 CN 个人号主操作是签到；冷却号主操作是解冻，Global 行不渲染）", got["checkinBtns"])
+	}
+	if n, _ := got["reviveBtns"].(float64); n != 1 {
+		t.Errorf("解冻按钮数 = %v，want 1（冷却中的 CN 号主操作是解冻）", got["reviveBtns"])
 	}
 	if n, _ := got["globalTags"].(float64); n != 2 {
 		t.Errorf("国际版徽标数 = %v，want 2（两条 Global 行各一枚）", got["globalTags"])
@@ -190,6 +204,7 @@ const h = boot();
 h.ctx.renderAccounts([fixture.cnA, fixture.cnB, fixture.glA, fixture.glB]);
 h.ctx.setAcctRealmFilter('global');
 const html = h.box.innerHTML;
+const oneClass = String(h.box.className || '').includes('one');
 const counts = [h.counts.accCntAll.textContent, h.counts.accCntCn.textContent, h.counts.accCntGl.textContent];
 const pressed = h.tabs.map(b => b.attrs['aria-pressed']);
 const stored = h.store['wb2api.acctrealm.v1'];
@@ -197,16 +212,19 @@ const scrollTop = h.scrollStub.scrollTop;
 h.ctx.setAcctRealmFilter('');
 const htmlAll = h.box.innerHTML;
 const allPressed = h.tabs[0].attrs['aria-pressed'] === 'true';
+const twoPanes = (htmlAll.match(/class="acct-pane /g) || []).length === 2;
 h.ctx.setAcctRealmFilter('bogus');
 process.stdout.write(JSON.stringify({
   counts,
   pressed,
   stored,
   scrollTop,
+  oneClass,
   onlyGlobal: html.includes('grp-global') && !html.includes('grp-cn'),
   hasCnRow: html.includes('title="uid: cn-a"'),
   hasGlRow: html.includes('title="uid: gl-a"'),
   allBack: htmlAll.includes('grp-cn') && htmlAll.includes('grp-global'),
+  twoPanes,
   allPressed,
   invalidNormalized: h.ctx.acctRealmFilterValue() === '' && h.store['wb2api.acctrealm.v1'] === ''
 }));`
@@ -217,7 +235,7 @@ process.stdout.write(JSON.stringify({
 	if got["scrollTop"].(float64) != 0 {
 		t.Errorf("切换筛选后 scrollTop = %v，want 0", got["scrollTop"])
 	}
-	for _, key := range []string{"onlyGlobal", "hasGlRow", "allBack", "allPressed", "invalidNormalized"} {
+	for _, key := range []string{"oneClass", "onlyGlobal", "hasGlRow", "allBack", "twoPanes", "allPressed", "invalidNormalized"} {
 		if !boolField(t, got, key) {
 			t.Errorf("%s = false，筛选行为不符合预期", key)
 		}
@@ -342,73 +360,85 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
-// TestHTMLAccountRealmMarkup 结构契约：工具栏 / 组头 CSS 存在，账号表仍是 9 列，
-// 组头用 9 个真实单元格（不用 colspan），移动端有对应的组头 / 筛选规则。
+// TestHTMLAccountRealmMarkup 结构契约：双栏容器 / 域头 / 紧凑 5 列表格 / 主操作+⋯ 菜单，
+// 以及移动端堆叠与卡片化规则存在。
 func TestHTMLAccountRealmMarkup(t *testing.T) {
 	html := panelReadIndex(t)
 	for _, want := range []string{
 		`id="accRealmTabs"`, `class="acct-bar"`, `class="acct-actions"`,
 		`data-realm=""`, `data-realm="cn"`, `data-realm="global"`,
 		`id="accCntAll"`, `id="accCntCn"`, `id="accCntGl"`,
-		`.acct-bar {`, `.grp-badge {`, `.gstat {`, `.grp-credits {`,
-		`.acc tr.grp {`, `.acc.pool tbody tr.grp > th.grp-head {`,
-		`--tbl-max-h: max(260px, calc(100vh - 380px))`,
+		`id="accBody"`, `class="acct-split"`,
+		`.acct-split {`, `.acct-pane {`, `.acct-pane-hd {`, `.acct-pane-empty {`,
+		`.grp-badge {`, `.gstat {`, `.grp-credits {`,
+		`@media (max-width: 1280px)`,
+		`--tbl-max-h: max(300px, calc(100vh - 500px))`,
+		// 8 列收缩规则不能把紧凑表的第 6 列（操作）一起隐藏。
+		`.acc.pool.compact th:nth-child(6)`,
+		// 操作列放大约 20%：双栏 1281–1440 时主操作 + ⋯ 才能排成一行。
+		`.acct-pane .acc.pool.compact th:nth-child(6) { width: 20%; }`,
+		`.acc.pool.compact td:nth-child(6) { display: flex; }`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("index.html 缺少 %q", want)
 		}
 	}
 
-	// 账号表仍是 9 列：组头必须用 9 个真实单元格，否则桌面固定布局会错列。
-	start := strings.Index(html, `<table class="acc pool">`)
-	if start < 0 {
-		t.Fatal("找不到账号池表")
-	}
-	end := strings.Index(html[start:], `</table>`)
-	if end < 0 {
-		t.Fatal("账号池表没有闭合")
-	}
-	table := html[start : start+end]
-	// 注意别用 "<th"：它会连 <thead> 一起数进去。
-	if n := strings.Count(table, "<th "); n != 9 {
-		t.Fatalf("账号表 thead 有 %d 个 th，want 9", n)
-	}
 	js, err := os.ReadFile("app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	jsText := string(js)
-	if !strings.Contains(jsText, `scope="rowgroup"`) {
-		t.Fatal("组头缺少 th[scope=rowgroup] 语义")
+	if !strings.Contains(jsText, "function acctPaneHtml") {
+		t.Fatal("找不到 acctPaneHtml")
 	}
-	// 组头必须是 9 个真实单元格（首列 th + 8 个空 td），不能用 colspan=9：
-	// Chrome 的 table-layout:fixed 会把跨列单元格算进列宽，账号列被压成 ~49px。
-	grpStart := strings.Index(jsText, "function acctGroupHeadHtml")
-	grpEnd := strings.Index(jsText, "function layoutAcctGroupRows")
-	if grpStart < 0 || grpEnd <= grpStart {
-		t.Fatal("找不到 acctGroupHeadHtml / layoutAcctGroupRows")
+	if strings.Contains(jsText, `scope="rowgroup"`) {
+		t.Fatal("账号池不应再使用 tbody 组头行（scope=rowgroup）")
 	}
-	grpSrc := jsText[grpStart:grpEnd]
-	if strings.Contains(grpSrc, `colspan="`) {
-		t.Fatal("组头仍在使用 colspan：会压窄 fixed 表格的账号列")
+	if strings.Contains(jsText, "function layoutAcctGroupRows") {
+		t.Fatal("layoutAcctGroupRows 已废弃，双栏不再需要量组头行高")
 	}
-	if !strings.Contains(grpSrc, `'<td></td>'.repeat(8)`) {
-		t.Fatal("组头没有补齐 8 个空 td：表格列数会与 thead 不一致")
+	// 紧凑表：色条列 + 账号/状态/积分/用量/操作 = 6 个 th。
+	paneStart := strings.Index(jsText, "function acctPaneHtml")
+	paneEnd := strings.Index(jsText, "function acctPaneHeadHtml")
+	if paneStart < 0 || paneEnd <= paneStart {
+		t.Fatal("找不到 acctPaneHtml / acctPaneHeadHtml")
 	}
-	renderStart := strings.Index(jsText, "function renderAccounts")
-	if renderStart < 0 || renderStart >= grpStart {
-		t.Fatal("找不到 renderAccounts")
+	paneSrc := jsText[paneStart:paneEnd]
+	if n := strings.Count(paneSrc, "<th "); n != 6 {
+		t.Fatalf("紧凑账号表 thead 有 %d 个 th，want 6（mark + 5 个数据列）", n)
 	}
-	if !strings.Contains(jsText[renderStart:grpStart], "layoutAcctGroupRows()") {
-		t.Fatal("renderAccounts 没有调用 layoutAcctGroupRows 量组头高度")
+	if !strings.Contains(paneSrc, `class="acc pool compact"`) {
+		t.Fatal("紧凑账号表缺少 .acc.pool.compact")
+	}
+	// 行操作：一个主操作 + ⋯，不再把签到/余额/暂停/重登全铺在行内。
+	rowStart := strings.Index(jsText, "function acctRowHtml")
+	rowEnd := strings.Index(jsText, "function acctPrimaryAction")
+	if rowStart < 0 || rowEnd <= rowStart {
+		t.Fatal("找不到 acctRowHtml / acctPrimaryAction")
+	}
+	rowSrc := jsText[rowStart:rowEnd]
+	for _, want := range []string{`data-a="more"`, `在途`, `最近成功`, `data-a="' + primary.a`} {
+		if !strings.Contains(rowSrc, want) {
+			t.Fatalf("acctRowHtml 缺少 %q", want)
+		}
+	}
+	if strings.Contains(rowSrc, `data-a="tasks"`) {
+		t.Fatal("账号行内不应再渲染成长任务入口（已收进 ⋯ 菜单）")
+	}
+	if !strings.Contains(jsText, "function acctPrimaryAction") {
+		t.Fatal("缺少 acctPrimaryAction")
+	}
+	if !strings.Contains(jsText, "function openAccountMenu") {
+		t.Fatal("缺少 openAccountMenu")
 	}
 
-	css, err := os.ReadFile("mobile.css")
+	mobile, err := os.ReadFile("mobile.css")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`#accRealmTabs`, `.acc tr.grp`, `.acc tr.grp-empty`} {
-		if !strings.Contains(string(css), want) {
+	for _, want := range []string{`#accBody`, `.acct-split`, `.acct-pane`, `.acct-pane-hd`} {
+		if !strings.Contains(string(mobile), want) {
 			t.Errorf("mobile.css 缺少 %q", want)
 		}
 	}

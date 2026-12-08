@@ -155,6 +155,11 @@ function mkProfile() {
 }
 const profile = mkProfile();
 const detailRow = Object.assign({}, mainRow, { profile: profile });
+// 明细接口若返回多行（缓存/网关合并），第一行是别的模型；选中模型必须按
+// realm+model 精确取自己的行，不能盲取 models[0] 把 999 的假价写进来。
+const otherDetailRow = Object.assign({}, mainRow, {
+  model: 'wrong-model', output: 999, effective: 999, profile: mkProfile()
+});
 
 const series = [];
 const t0 = Date.parse('2026-11-27T00:00:00+08:00');
@@ -196,6 +201,19 @@ const catalog = {
     { id: 'cn:hy4free', realm: 'cn', model: 'hy4free', name: 'Hy4 Free', credits: '0' }
   ]
 };
+// 使用频率：glm 9 > no-ledger 5 > deepseek 2，用来验证默认按请求数排序。
+const usage = {
+  by_model_realm: [
+    { key: 'glm-5.2', realm: 'cn', requests: 9 },
+    { key: 'no-ledger', realm: 'cn', requests: 5 },
+    { key: 'deepseek-v4.1-flash', realm: 'cn', requests: 2 }
+  ],
+  by_model: [
+    { key: 'glm-5.2', requests: 9 },
+    { key: 'no-ledger', requests: 5 },
+    { key: 'deepseek-v4.1-flash', requests: 2 }
+  ]
+};
 
 const sandbox = {
   console: console, JSON: JSON, Math: Math, Date: Date, Number: Number, String: String, Boolean: Boolean,
@@ -225,7 +243,7 @@ const sandbox = {
         });
       });
     }
-    if (u.indexOf('credit_prices?') >= 0 && u.indexOf('deepseek-v4.1-flash') >= 0) return jsonRes({ models: [detailRow], series: series });
+    if (u.indexOf('credit_prices?') >= 0 && u.indexOf('deepseek-v4.1-flash') >= 0) return jsonRes({ models: [otherDetailRow, detailRow], series: series });
     if (u.indexOf('credit_prices?') >= 0) return jsonRes({ models: [], series: [] });
     return pending();
   }
@@ -234,6 +252,7 @@ sandbox.window = sandbox;
 sandbox.globalThis = sandbox;
 sandbox.__catalog = catalog;
 sandbox.__price = priceList;
+sandbox.__usage = usage;
 sandbox.__flush = function () { const f = deferred.splice(0); f.forEach(function (fn) { fn(); }); };
 vm.createContext(sandbox);
 vm.runInContext(src, sandbox, { filename: 'app.js' });
@@ -242,18 +261,30 @@ const out = {};
 const key = 'cn\u0000deepseek-v4.1-flash';
 (async function () {
   try {
-    vm.runInContext('mdApply(__catalog, "", {data: __price}, {}, {}, {})', sandbox);
+    vm.runInContext('mdApply(__catalog, "", {data: __price}, {}, {}, {}, {data: __usage})', sandbox);
     out.list = els.mdList.innerHTML;
     out.sum = els.mdSum.textContent;
     out.count = els.mdCount.textContent;
     out.foot = els.mdListFoot.textContent;
     out.tz = sandbox.mdTzOffsetLabel();
+    // 默认按使用频率排序：glm(9) → no-ledger(5) → deepseek(2)。
+    out.order = [...els.mdList.innerHTML.matchAll(/data-key="([^"]+)"/g)].map(m => m[1]);
+    out.baseDefault = els.mdBase.value;
+    out.baseChip = els.mdList.innerHTML.indexOf('基准 ×4.55') >= 0;
+    out.selfChip = els.mdList.innerHTML.indexOf('基准 ×1</span>') >= 0;
+    out.freeChip = els.mdList.innerHTML.indexOf('基准 免费') >= 0;
+    // 切换基准到 glm 后，deepseek 的相对倍率应变成 0.11 / 0.50 = ×0.22。
+    vm.runInContext('mdBaseKey = "cn" + String.fromCharCode(0) + "glm-5.2"; mdRenderAll(); mdRenderDetail(mdSelectedModel());', sandbox);
+    out.switchedChip = els.mdList.innerHTML.indexOf('基准 ×0.22') >= 0;
+    out.baseDetail = els.mdDetailBody.innerHTML;
+    vm.runInContext('mdBaseKey = "cn" + String.fromCharCode(0) + "deepseek-v4.1-flash"; mdRenderAll();', sandbox);
 
     vm.runInContext('mdSelectKey(' + JSON.stringify(key) + ', true)', sandbox);
     out.openCls = els['view-models'].classList.contains('mdv-open');
     out.detail0 = els.mdDetailBody.innerHTML;
     await new Promise(function (r) { setTimeout(r, 60); });
     out.detail = els.mdDetailBody.innerHTML;
+    out.detailPxModel = vm.runInContext('mdSelectedModel() && mdSelectedModel().px && mdSelectedModel().px.model', sandbox);
     out.chart = els.mdChart ? els.mdChart.innerHTML : '';
     out.chartNote = els.mdChartNote ? els.mdChartNote.textContent : '';
     out.seriesLoaded = vm.runInContext('!!(mdSeries && mdSeries.profile)', sandbox);
@@ -356,6 +387,26 @@ const key = 'cn\u0000deepseek-v4.1-flash';
     out.ratio = sandbox.mdRatioText(2.01);
     out.priceFmt = sandbox.fmtPrice(136.097);
     out.escaped = els.mdList.innerHTML.indexOf('&lt;img') >= 0 && els.mdList.innerHTML.indexOf('<img src') < 0;
+
+    // 频率回退：by_model_realm 存在但没有本域行时必须是 0，不能拿合并行
+    // （realm 为空、含两个域）冒充本域请求数。
+    vm.runInContext('mdUsage = { by_model_realm: [{ key: "deepseek-v4.1-flash", realm: "cn", requests: 7 }], by_model: [{ key: "deepseek-v4.1-flash", requests: 7 }] };', sandbox);
+    out.crossRealmFreq = sandbox.mdFreqOf({ id: 'global:deepseek-v4.1-flash', realm: 'global', model: 'deepseek-v4.1-flash' });
+    out.cnRealmFreq = sandbox.mdFreqOf({ id: 'cn:deepseek-v4.1-flash', realm: 'cn', model: 'deepseek-v4.1-flash' });
+
+    // 目标域没有同名基准时回退到所选基准行，tooltip/详情要能说明实际用的是 CN 基准。
+    const fb = sandbox.mdBaseInfo({ id: 'global:glm-5.3', realm: 'global', model: 'glm-5.3', credits: '0.50' });
+    out.fallbackBaseRealm = fb.baseRealm;
+    out.fallbackRatio = fb.ratio;
+
+    // 上游 promo_credits 是外部数据：option 文本必须转义，不能把 </option><img> 拼进 innerHTML。
+    vm.runInContext('mdAll = [{ id: "cn:evil", realm: "cn", model: "evil", credits: "1</option></select><img src=x onerror=window.__xssRate=1>" }]; mdBaseKey = ""; mdRenderBaseSelect();', sandbox);
+    out.baseSelectEscaped = els.mdBase.innerHTML.indexOf('<img') < 0 && els.mdBase.innerHTML.indexOf('&lt;') >= 0;
+    out.baseSelect = els.mdBase.innerHTML;
+    const evilItem = sandbox.mdItemHtml({ id: 'cn:evil2', realm: 'cn</span><img src=x onerror=window.__xssItem=1>', model: 'evil2', credits: '0.1' });
+    out.itemRealmEscaped = evilItem.indexOf('<img') < 0 && evilItem.indexOf('&lt;') >= 0;
+    out.itemRealm = evilItem;
+
     // 等 stdout 真正写完再退出：stdout 是 Go 的管道，直接 process.exit() 有可能
     // 在刷新前退出（CI 实测过「退出码 0 + 空输出」，这里就成了 unexpected end of JSON）。
     const payload = JSON.stringify(out) + '\n';
@@ -450,6 +501,45 @@ func TestModelPriceFrontendNode(t *testing.T) {
 	}
 	if got["listRate"] != true {
 		t.Fatalf("列表里的倍率格式不对（不应出现 ×0.50x）：%s", list)
+	}
+	// 明细接口回多行时，选中模型必须按 realm+model 取自己的 px，不能盲取 models[0]。
+	if got["detailPxModel"] != "deepseek-v4.1-flash" {
+		t.Fatalf("选中模型的 px 被错误行覆盖：%v（want deepseek-v4.1-flash）", got["detailPxModel"])
+	}
+	// 默认使用频率排序：glm(9) → no-ledger(5) → deepseek(2)。
+	if order, _ := got["order"].([]any); len(order) < 3 ||
+		order[0] != "cn|glm-5.2" || order[1] != "cn|no-ledger" || order[2] != "cn|deepseek-v4.1-flash" {
+		t.Fatalf("默认使用频率排序=%v（want glm/no-ledger/deepseek）", got["order"])
+	}
+	if got["baseDefault"] != "cn|deepseek-v4.1-flash" {
+		t.Fatalf("基准默认值=%v（want cn|deepseek-v4.1-flash）", got["baseDefault"])
+	}
+	if got["baseChip"] != true || got["selfChip"] != true || got["freeChip"] != true {
+		t.Fatalf("相对基准 chip：glm4.55=%v self=%v free=%v", got["baseChip"], got["selfChip"], got["freeChip"])
+	}
+	if got["switchedChip"] != true {
+		t.Fatalf("切基准到 glm 后 deepseek 应显示 基准 ×0.22：%v", got["switchedChip"])
+	}
+	if d := str("baseDetail"); !strings.Contains(d, "相对基准") || !strings.Contains(d, "实测") {
+		t.Fatalf("详情缺少相对基准/实测口径：%s", d)
+	}
+	// 按域出现行缺失时不能把合并行算到别的域。
+	if got["crossRealmFreq"] != float64(0) || got["cnRealmFreq"] != float64(7) {
+		t.Fatalf("频率按域回退错误：global=%v cn=%v（want 0/7）", got["crossRealmFreq"], got["cnRealmFreq"])
+	}
+	// 目标域没有同名基准：回退到所选基准行，详情要能看出实际用了 CN 基准。
+	if got["fallbackBaseRealm"] != "cn" {
+		t.Fatalf("跨域基准回退 realm=%v（want cn）", got["fallbackBaseRealm"])
+	}
+	if ratio, _ := got["fallbackRatio"].(float64); ratio < 4.54 || ratio > 4.55 {
+		t.Fatalf("跨域基准回退倍率=%v（want ≈4.545）", got["fallbackRatio"])
+	}
+	// 上游 promo_credits / realm 都是外部数据，进 innerHTML 前必须转义。
+	if got["baseSelectEscaped"] != true {
+		t.Fatalf("基准选择器 option 文本未转义：%s", str("baseSelect"))
+	}
+	if got["itemRealmEscaped"] != true {
+		t.Fatalf("模型列表 realm 未转义：%s", str("itemRealm"))
 	}
 	// 缓存命中后，旧模型的迟到响应不得覆盖当前曲线。
 	if k := str("staleKey"); !strings.HasSuffix(k, "deepseek-v4.1-flash") {

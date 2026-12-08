@@ -39,6 +39,10 @@ const flushInterval = 30 * time.Second
 // maxBuckets 桶数硬上限。超过时立即触发一次折叠，避免异常流量把内存/文件撑爆。
 const maxBuckets = 400_000
 
+// keySep 查询期复合聚合键（域 / 模型 / 倍率）的分隔符。这三个字段都不会含 NUL
+// 字节，用 "\x00" 拼键不会被内容撞开；它只在内存聚合里用，不进落盘格式。
+const keySep = "\x00"
+
 // hourLayout / dayLayout 分片键的时间格式（本地时区，与用户直觉一致）。
 const (
 	hourLayout = "2006-01-02T15"
@@ -472,11 +476,13 @@ func (g *aggAcc) finish() Agg {
 
 // KeyedAgg 按某个维度聚合的一行。
 type KeyedAgg struct {
-	Key   string `json:"key"`
+	Key string `json:"key"`
+	// Realm 该行所属域（cn / global）。账号行恒有值；模型行只在「该模型只出现在
+	// 一个域」时填写，跨域合并的 by_model 行留空，分域明细看 by_model_realm。
 	Realm string `json:"realm,omitempty"`
 	Extra string `json:"extra,omitempty"` // 账号行放昵称
-	// PriceNote 模型行的单价摘要（如「入 8 · 出 28 · 缓存 2」），仅 ByModel 行有值；
-	// 未定价模型留空（前端据此显示「未定价」）。
+	// PriceNote 模型行的单价摘要（如「入 8 · 出 28 · 缓存 2」），by_model 与
+	// by_model_realm 都可能带；未定价或跨域合并行为空（前端据此显示「未定价」）。
 	PriceNote string `json:"price_note,omitempty"`
 	Agg
 }
@@ -489,6 +495,7 @@ type Point struct {
 }
 
 // CreditAgg 积分扣除统计的一行。Key 在账号维度是 UID，在模型维度是裸模型名；
+// Realm 是归一后的域（空域按 cn），模型维度按「域 + 模型 + 倍率」拆行；
 // Rate 仅模型维度使用；比例分母只统计与 credit 同时存在的 Token 样本。
 type CreditAgg struct {
 	Key                string  `json:"key"`
@@ -551,10 +558,13 @@ type PricingInfo struct {
 
 // Snapshot 面板一次拉取的全部用量视图数据。
 type Snapshot struct {
-	Totals          Agg         `json:"totals"`
-	ByRealm         []KeyedAgg  `json:"by_realm"`
-	ByAccount       []KeyedAgg  `json:"by_account"`
-	ByModel         []KeyedAgg  `json:"by_model"`
+	Totals    Agg        `json:"totals"`
+	ByRealm   []KeyedAgg `json:"by_realm"`
+	ByAccount []KeyedAgg `json:"by_account"`
+	ByModel   []KeyedAgg `json:"by_model"`
+	// ByModelRealm 按「域 + 裸模型名」拆开的口径：同一模型在 cn / global 是两行，
+	// 因为两域的牌价与额度口径不同。ByModel 仍是跨域合并口径（见 SnapshotWindowPricing）。
+	ByModelRealm    []KeyedAgg  `json:"by_model_realm,omitempty"`
 	ByKey           []KeyedAgg  `json:"by_key,omitempty"`
 	Series          []Point     `json:"series"`
 	CreditByAccount []CreditAgg `json:"credit_by_account"`
@@ -652,6 +662,11 @@ func (r *Recorder) SnapshotWindow(w Window, nicks map[string]string, currentRate
 // 折算刻意放在**查询时**做，不写进桶：改价后历史数字自动跟着修正，桶结构也不必
 // 迁移。「已省」= Σ(命中×缓存价 + 未命中×输入价 + 输出×输出价) / 1e6；峰谷价按桶的
 // 时间片取系数（小时桶精确到小时，日桶按当天高峰小时数加权）。
+//
+// 模型维度给两条口径：ByModel 跨域合并（同一模型一行，只在该模型只出现在一个域时
+// 才补 Realm/PriceNote）；ByModelRealm 按「归一域 + 裸模型名」拆行（cn / global
+// 各一行，各带自己的牌价摘要），供面板分域看单价与用量。桶格式不变，空域在查询期
+// 归一为 cn。
 func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, currentRate func(realm, model string) string, prices *pricing.Table) Snapshot {
 	if r == nil {
 		return Snapshot{Generated: time.Now().Format(time.RFC3339), Pricing: pricingInfo(nil, Agg{}, 0, nil)}
@@ -676,6 +691,10 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 	acctAgg := map[string]*aggAcc{}
 	acctRealm := map[string]string{}
 	modelAgg := map[string]*aggAcc{}
+	// modelRealms 原始模型名 → 出现过的归一域集合，供输出阶段判断 ByModel 行
+	// 该不该补域与单价（只出现在一个域才敢标）。
+	modelRealms := map[string]map[string]struct{}{}
+	modelRealmAgg := map[string]*aggAcc{} // key: 归一域 + keySep + 裸模型名
 	hourSeries := map[string]*aggAcc{}
 	daySeries := map[string]*aggAcc{}
 	creditAcctAgg := map[string]*creditAcc{}
@@ -687,8 +706,6 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 	var calc *pricing.Calculator
 	var lifetime float64
 	unpriced := map[string]struct{}{}
-	// modelNote 模型 → 单价摘要（首次出现时查一次，键与 ByModel 的行 key 一致）。
-	modelNote := map[string]string{}
 	if prices != nil {
 		calc = prices.NewCalculator()
 	}
@@ -712,6 +729,11 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 	matched := 0
 	for i := range bs {
 		b := &bs[i]
+		// 查询期把空 realm 归一为 cn（与 Add 写入时的默认一致）：旧文件或手改桶里的
+		// "r":"" 按 cn 统计，避免同一模型/账号在「按域」里再裂出一行空域。桶格式不动。
+		realm := canonicalUsageRealm(b.Realm)
+		// 裸模型名每桶只算一次，牌价折算、未定价清单、积分维度共用同一口径。
+		model := canonicalUsageModel(b.Model)
 		if b.Scope < since || since == "" {
 			since = b.Scope
 		}
@@ -720,7 +742,7 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 		yuan, priced := 0.0, false
 		tokens := b.PT + b.CT
 		if calc != nil && tsOK {
-			yuan, priced = calc.Cost(b.Realm, canonicalUsageModel(b.Model), ts,
+			yuan, priced = calc.Cost(realm, model, ts,
 				strings.HasPrefix(b.Scope, "h:"), b.PT, b.CT, b.CH, b.CM)
 			if priced {
 				lifetime += yuan
@@ -743,16 +765,16 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 		if calc != nil {
 			total.addCost(yuan, priced, tokens)
 			if !priced && tokens > 0 {
-				unpriced[canonicalUsageModel(b.Model)] = struct{}{}
+				unpriced[model] = struct{}{}
 			}
 		}
 
-		if realmAgg[b.Realm] == nil {
-			realmAgg[b.Realm] = &aggAcc{}
+		if realmAgg[realm] == nil {
+			realmAgg[realm] = &aggAcc{}
 		}
-		realmAgg[b.Realm].add(b)
+		realmAgg[realm].add(b)
 		if calc != nil {
-			realmAgg[b.Realm].addCost(yuan, priced, tokens)
+			realmAgg[realm].addCost(yuan, priced, tokens)
 		}
 
 		if acctAgg[b.UID] == nil {
@@ -765,20 +787,30 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 		// 一个账号只属于一个 realm，这里记下来供前端展示「域」列；
 		// keyed() 的 Realm 字段默认是空的（它按 key 分组，不知道 realm）。
 		if acctRealm[b.UID] == "" {
-			acctRealm[b.UID] = b.Realm
+			acctRealm[b.UID] = realm
 		}
 
+		// ByModel 是跨域合并口径（同一模型在 cn/global 只算一行）。
 		if modelAgg[b.Model] == nil {
 			modelAgg[b.Model] = &aggAcc{}
-			if prices != nil {
-				if pr, ok := prices.Lookup(b.Realm, canonicalUsageModel(b.Model)); ok {
-					modelNote[b.Model] = pr.Summary()
-				}
-			}
 		}
 		modelAgg[b.Model].add(b)
 		if calc != nil {
 			modelAgg[b.Model].addCost(yuan, priced, tokens)
+		}
+		// 再按「归一域 + 裸模型名」聚合一层：两域的牌价/额度口径不同，面板要看分域
+		// 明细；键用归一后的模型名，避免 cn:/cn/ 等写法在同一域内又裂成多行。
+		if modelRealms[b.Model] == nil {
+			modelRealms[b.Model] = map[string]struct{}{}
+		}
+		modelRealms[b.Model][realm] = struct{}{}
+		mrKey := realm + keySep + model
+		if modelRealmAgg[mrKey] == nil {
+			modelRealmAgg[mrKey] = &aggAcc{}
+		}
+		modelRealmAgg[mrKey].add(b)
+		if calc != nil {
+			modelRealmAgg[mrKey].addCost(yuan, priced, tokens)
 		}
 
 		if strings.HasPrefix(b.Scope, "h:") {
@@ -805,28 +837,29 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 			if ca == nil {
 				ca = &creditAcc{CreditAgg: CreditAgg{
 					Key:      b.UID,
-					Realm:    b.Realm,
+					Realm:    realm,
 					Nickname: nicks[b.UID],
 				}}
 				creditAcctAgg[b.UID] = ca
 			}
 			ca.add(b)
 
-			model := canonicalUsageModel(b.Model)
 			rate := b.Rate
 			if rate == "" && currentRate != nil {
-				cacheKey := b.Realm + "\x00" + model
+				cacheKey := realm + keySep + model
 				if cached, ok := rateCache[cacheKey]; ok {
 					rate = cached
 				} else {
-					rate = currentRate(b.Realm, model)
+					rate = currentRate(realm, model)
 					rateCache[cacheKey] = rate
 				}
 			}
-			modelKey := model + "\x00" + rate
+			// 同模型同倍率在两个域是两笔不同的额度记录，键里必须带域，否则
+			// 跨域积分会被合成一行、比例也一起失真。
+			modelKey := realm + keySep + model + keySep + rate
 			cm := creditModelAgg[modelKey]
 			if cm == nil {
-				cm = &creditAcc{CreditAgg: CreditAgg{Key: model, Rate: rate}}
+				cm = &creditAcc{CreditAgg: CreditAgg{Key: model, Realm: realm, Rate: rate}}
 				creditModelAgg[modelKey] = cm
 			}
 			cm.add(b)
@@ -853,7 +886,7 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 		}
 		keyAgg[kb.UID].add(kb)
 		if calc != nil && tsOK {
-			yuan, priced := calc.Cost(kb.Realm, canonicalUsageModel(kb.Model), ts,
+			yuan, priced := calc.Cost(canonicalUsageRealm(kb.Realm), canonicalUsageModel(kb.Model), ts,
 				strings.HasPrefix(kb.Scope, "h:"), kb.PT, kb.CT, kb.CH, kb.CM)
 			keyAgg[kb.UID].addCost(yuan, priced, kb.PT+kb.CT)
 		}
@@ -869,6 +902,7 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 			return k, nicks[k]
 		}),
 		ByModel:         keyed(modelAgg, func(k string) (string, string) { return k, "" }),
+		ByModelRealm:    modelRealmKeyed(modelRealmAgg, prices),
 		ByKey:           keyed(keyAgg, func(k string) (string, string) { return k, "" }),
 		CreditByAccount: creditKeyed(creditAcctAgg),
 		CreditByModel:   creditKeyed(creditModelAgg),
@@ -880,7 +914,17 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 		snap.ByAccount[i].Realm = acctRealm[snap.ByAccount[i].Key]
 	}
 	for i := range snap.ByModel {
-		snap.ByModel[i].PriceNote = modelNote[snap.ByModel[i].Key]
+		row := &snap.ByModel[i]
+		// 只有「该模型只出现在一个域」时才补域与单价：跨域合并行如果标上某一个域的
+		// 价，看起来就像整行都在那个域跑，属于误导——分域明细看 by_model_realm。
+		realms := modelRealms[row.Key]
+		if len(realms) != 1 {
+			continue
+		}
+		for realm := range realms {
+			row.Realm = realm
+			row.PriceNote = usagePriceNote(prices, realm, row.Key)
+		}
 	}
 
 	// 日点（升序）+ 小时点（升序）拼成一条连续时序。
@@ -940,6 +984,50 @@ func canonicalUsageModel(model string) string {
 	return model
 }
 
+// canonicalUsageRealm 归一用量域：空串统一当 cn。
+//
+// Add 写入时已经把空域改成 cn，所以空域只会出现在旧文件或手改的桶里；查询期
+// 再归一一次，避免同一账号/模型在「按域」「按模型分域」里多出一行空域。只影响
+// 聚合口径，桶结构和落盘内容都不动。
+func canonicalUsageRealm(realm string) string {
+	if realm == "" {
+		return "cn"
+	}
+	return realm
+}
+
+// usagePriceNote 某域某模型的单价摘要（如「入 8 · 出 28 · 缓存 2」）。
+// 没有牌价表或该模型未定价时返回空串——绝不编价格。
+func usagePriceNote(prices *pricing.Table, realm, model string) string {
+	if prices == nil {
+		return ""
+	}
+	pr, ok := prices.Lookup(realm, canonicalUsageModel(model))
+	if !ok {
+		return ""
+	}
+	return pr.Summary()
+}
+
+// modelRealmKeyed 把「归一域 + 裸模型名」的聚合结果转成行：Key 是裸模型名，
+// Realm 是该行所属域，PriceNote 取该域该模型的单价摘要（未定价留空）。
+//
+// 同一模型在两个域就是两行：两域牌价不同，面板据 Realm 分列展示。
+func modelRealmKeyed(m map[string]*aggAcc, prices *pricing.Table) []KeyedAgg {
+	out := make([]KeyedAgg, 0, len(m))
+	for k, v := range m {
+		realm, model, _ := strings.Cut(k, keySep)
+		out = append(out, KeyedAgg{
+			Key:       model,
+			Realm:     realm,
+			PriceNote: usagePriceNote(prices, realm, model),
+			Agg:       v.finish(),
+		})
+	}
+	sortKeyedAggs(out)
+	return out
+}
+
 func creditKeyed(m map[string]*creditAcc) []CreditAgg {
 	out := make([]CreditAgg, 0, len(m))
 	for _, v := range m {
@@ -955,7 +1043,11 @@ func creditKeyed(m map[string]*creditAcc) []CreditAgg {
 		if out[i].Key != out[j].Key {
 			return out[i].Key < out[j].Key
 		}
-		return out[i].Rate < out[j].Rate
+		if out[i].Rate != out[j].Rate {
+			return out[i].Rate < out[j].Rate
+		}
+		// 同 key 同倍率还会因域不同出多行，realm 兜底成全序（否则先后随 map 迭代变）。
+		return out[i].Realm < out[j].Realm
 	})
 	return out
 }
@@ -1008,7 +1100,14 @@ func keyed(m map[string]*aggAcc, label func(string) (string, string)) []KeyedAgg
 		key, extra := label(k)
 		out = append(out, KeyedAgg{Key: key, Extra: extra, Agg: v.finish()})
 	}
-	// 按总量降序；同量按 key 升序，保证输出稳定（前端 diff 不抖）。
+	sortKeyedAggs(out)
+	return out
+}
+
+// sortKeyedAggs 按总量降序、同量按请求数降序、再按 key/realm 升序，保证输出稳定
+// （前端 diff 不抖）。by_model_realm 里同一模型会按域出两行（key 相同），所以
+// Realm 也要参与比较，否则同量行的先后顺序会随 map 迭代顺序变。
+func sortKeyedAggs(out []KeyedAgg) {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].TotalTokens != out[j].TotalTokens {
 			return out[i].TotalTokens > out[j].TotalTokens
@@ -1016,9 +1115,11 @@ func keyed(m map[string]*aggAcc, label func(string) (string, string)) []KeyedAgg
 		if out[i].Requests != out[j].Requests {
 			return out[i].Requests > out[j].Requests
 		}
-		return out[i].Key < out[j].Key
+		if out[i].Key != out[j].Key {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].Realm < out[j].Realm
 	})
-	return out
 }
 
 // Describe 返回一行人类可读的占用摘要（启动日志用）。

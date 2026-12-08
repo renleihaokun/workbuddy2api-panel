@@ -164,11 +164,11 @@
   .acc .acts { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(52px, 1fr)); gap: 5px; }
   .acc .acts button { width: 100%; min-width: 0; height: 40px; padding: 0 4px; font-size: 12px; white-space: nowrap; border-radius: 8px; }
 
-  /* 账号卡：① 名称/ID + 状态 ② 积分（整行）③ 成功/失败 + 在途 ④ 用量 ⑤ 最近成功 ⑥ 操作
-     之前 who 占 1/9、状态占 7/13，列区间重叠 → grid 自动放置把状态整块挤到第二行，
-     首行右侧留一大块空白。现在显式指定 grid-row，两块永远同一行。 */
+  /* 账号卡（双栏分屏里的紧凑表 → 卡片）：① 名称/ID + 状态 ② 积分
+     ③ 用量 ④ 操作。成功/失败与最近成功已在账号副行里，在途已在状态格里，
+     不再有独立的第 5/6/8 列。 */
   #accBody tr > .who { grid-column: 1 / 7; grid-row: 1; align-self: start; width: auto; max-width: none; }
-  /* 状态列给宽一点：冷却态要同时放「限流冷却 · 30分40秒」和模型限流 chip，
+  /* 状态列给宽一点：冷却态要同时放「限流冷却 · 10分40秒」和模型限流 chip，
      只给 4 格会把标签顶到卡片外面去 */
   #accBody tr > td:nth-child(3) { grid-column: 7 / 13; grid-row: 1; flex-direction: column; align-items: flex-end; gap: 2px; align-self: start; width: auto; max-width: none; }
   #accBody tr > td:nth-child(3)::before { content: none; }
@@ -177,40 +177,23 @@
   #accBody tr > .cred { grid-column: 1 / 13; grid-row: 2; gap: 7px; text-align: left; }
   #accBody tr > .cred .n { text-align: left; }
   #accBody tr > .cred .bar { margin-left: 0; }
-  #accBody tr > td:nth-child(5) { grid-column: 1 / 7; grid-row: 3; }
-  #accBody tr > td:nth-child(6) { grid-column: 7 / 13; grid-row: 3; }
-  #accBody tr > .usage-cell { grid-column: 1 / 13; grid-row: 4; width: auto; }
-  #accBody tr > td:nth-child(8) { grid-column: 1 / 13; grid-row: 5; }
-  #accBody tr > .acts { grid-column: 1 / 13; grid-row: 6; order: 0; }
+  #accBody tr > .usage-cell { grid-column: 1 / 13; grid-row: 3; width: auto; }
+  #accBody tr > .acts { grid-column: 1 / 13; grid-row: 4; order: 0; }
+  #accBody tr > .acts::before { content: none; }
 
-  /* ── 账号池分域工具栏 / 组头（≤1000）──────────────────────────────
+  /* ── 账号池分域工具栏 / 双栏容器（≤1000）────────────────────────────
      工具栏从卡片头移出后，手机端整行铺开：筛选三等分、动作按钮换行。
-     组头退成「分组小标题」块，不再是账号卡片；组空态也退成无边框块。 */
+     两栏容器在手机端已经由基础样式堆叠，这里把栏壳压平，让账号卡片直接
+     浮在面板底上；域头退成一张独立小卡。 */
   .acct-bar { flex-wrap: wrap; gap: 8px; padding: 0 2px 10px; border-bottom: 0; }
   .acct-actions { width: 100%; margin-left: 0; gap: 6px; }
   .acct-bar button.xs { height: 40px; }
   #accRealmTabs { width: 100%; }
   #accRealmTabs button { flex: 1 1 0; min-width: 0; height: 40px; padding: 0 8px; }
-  /* 带 tbody 与桌面组头选择器同特异性，mobile.css 后加载才能把渐变覆盖成卡片底色。 */
-  .acc.pool tbody tr.grp { display: block; margin: 14px 0 8px; padding: 9px 11px;
-    background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 11px; }
-  .acc.pool tbody tr.grp:first-child { margin-top: 0; }
-  .acc tr.grp > td { display: none; }  /* 组头 9 个单元格：桌面用于撑行，手机只留 th */
-  /* 桌面组头规则选择器带 .pool，手机端必须同样带 .pool 才压得住（否则背景/高度
-     仍按桌面单元格规则走）。 */
-  .acc.pool tbody tr.grp > th.grp-head { display: block; width: auto; height: auto;
-    padding: 0; border: 0; position: static; background: none; box-shadow: none; }
-  .acc.pool tbody tr.grp .grp-main { position: static; left: auto; right: auto; top: auto;
-    min-height: 0; gap: 5px 9px; }
-  .acc tr.grp .grp-name { font-size: var(--fs-title); }
-  .acc tr.grp .grp-note { white-space: normal; }
-  .acc tr.grp .grp-credits { width: 100%; margin-left: 0; padding-top: 3px;
-    border-top: 1px dashed var(--line-soft); }
-  .acc tr.grp-empty { display: block; margin: 0 0 8px; padding: 0;
-    background: none; border: 0; }
-  .acc tr.grp-empty td { display: block; width: auto; padding: 0; border: 0; }
-  .acc tr.grp-empty td::before { content: none; }
-  .acc tr.grp-empty .empty { padding: 16px 10px; }
+  .acct-split { gap: 14px; padding: 0 2px 8px; }
+  .acct-pane { border: 0; background: none; overflow: visible; }
+  .acct-pane-hd { border: 1px solid var(--line-soft); border-radius: 11px; }
+  .acct-pane .tbl-wrap.acct-tall { max-height: none; overflow: visible; }
 
   /* 模型锁池（v1.12.0 新增，8 列）：模型 / 域 / 状态 / 可选·总数 / 锁定账号 / 最早解锁 / 全池解锁 / 原因 */
   #mlBody tr > td:nth-child(1) { grid-column: 1 / 9; }
@@ -398,13 +381,21 @@
   .qrow .st { flex: none; font-size: 11.5px; }
   .qrow .msg { flex: 1 1 100%; font-size: 11px; white-space: normal; overflow-wrap: anywhere; }
   #logBox { padding: 10px; max-height: 50vh; font-size: var(--fs-meta); }
-  .pk-grid { grid-template-columns: 1fr; }
+  /* 积分构成：主从在 ≤1180 已经堆叠；手机端账号卡片单列，平板上两列省高度。
+     明细表继续走 #pkDetail 的 7 列卡片映射。 */
+  .pk-split { gap: 12px; }
+  .pk-detail { border-left: 0; padding-left: 0; }
+  .pk-list { max-height: none; padding-right: 0; }
   .pk-card { padding: 9px 11px; border-radius: 12px; }
   .pk-card .big { font-size: 19px; }
   .pk-card .sub { font-size: 11px; }
+  .pk-banner { padding: 9px 11px; }
+  .pk-banner .xs { width: 100%; }
+  .pk-detail-hd { flex-wrap: wrap; }
+  .pk-detail-hd .note { width: 100%; order: 3; margin-left: 0; }
   /* 平板两列；手机上摘要卡只留“账号 / 剩余 / 构成条”，来源明细点开逐包表再看。 */
   @media (min-width: 561px) and (max-width: 1000px) {
-    .pk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .pk-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   .pk-card .pk-legend { display: none; }
   .qprog { padding: 8px 11px 0; }
@@ -505,6 +496,12 @@
 @media (max-width: 1000px) {
   .mdv-head > header { align-items: flex-start; }
   .mdv-head .trange { flex: 1 1 100%; }
+  .mdv-basebar { flex-wrap: wrap; gap: 7px; }
+  .mdv-base { width: 100%; flex-direction: column; align-items: stretch; gap: 3px; }
+  .mdv-base select { width: 100%; max-width: none; }
+  .mdv-basebar .grow { display: none; }
+  .mdv-basebar .note { flex: 1 1 100%; }
+  .mdv-item-spend { max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
   .mdv-list { padding: 8px; }
   .mdv-price-grid { grid-template-columns: 1fr; }
   .mdv-price-r { border-left: none; border-top: 1px solid var(--line-soft); padding-top: 10px; }

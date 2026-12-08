@@ -2215,6 +2215,7 @@ const ctx = {
   dur: () => '-', ago: () => '-',
   creditNum: n => String(n),
   fmtTok: () => '-', fmtMs: () => '-', fmtRate: () => '-',
+  acctRealmFilterValue: () => '',
   $: () => box,
 };
 vm.createContext(ctx);
@@ -2820,8 +2821,12 @@ func TestCSSLongTableSticky(t *testing.T) {
 	if !regexp.MustCompile(`(?s)\.tbl-wrap\.tall thead th\s*\{[^}]*position:\s*sticky`).MatchString(html) {
 		t.Fatal(".tbl-wrap.tall thead th 必须是 position:sticky（表头吸顶）")
 	}
-	// 至少三张长表要挂上 tall：账号池、用量明细、积分扣除历史。
-	if n := strings.Count(html, `class="tbl-wrap tall`); n < 3 {
+	// 至少三张长表要挂上 tall：账号池（紧凑表由 app.js 动态生成）、用量明细、积分扣除历史。
+	js, err := os.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(html, `class="tbl-wrap tall`) + strings.Count(string(js), `class="tbl-wrap tall`); n < 3 {
 		t.Fatalf("只有 %d 张表挂了 .tbl-wrap.tall，至少应为 3 张（账号池 / 用量明细 / 积分扣除历史）", n)
 	}
 	if !regexp.MustCompile(`(?s)\.tbl-wrap\.acct-tall\s*\{[^}]*--tbl-max-h`).MatchString(html) {
@@ -2854,7 +2859,7 @@ func TestAppJSAccountMenuOwnsTasks(t *testing.T) {
 	if strings.Contains(js, `data-a="tasks"`) {
 		t.Fatal("行内仍然渲染 data-a=\"tasks\" 按钮：操作列会被重新撑宽（应并入 ⋯ 菜单）")
 	}
-	if !regexp.MustCompile(`(?s)function openAccountMenu[\s\S]*?if \(!s\.enterprise && acctRealm\(s\) === 'cn'\) items\.push\(\{ label: '成长任务'`).MatchString(js) {
+	if !regexp.MustCompile(`(?s)function openAccountMenu[\s\S]*?realm === 'cn' && !s\.enterprise[\s\S]*?add\('成长任务', 'tasks'\)`).MatchString(js) {
 		t.Fatal("openAccountMenu 缺少「成长任务」菜单项（且必须同时带企业版 / 国际版守卫）")
 	}
 }

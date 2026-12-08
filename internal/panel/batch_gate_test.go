@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -114,6 +115,8 @@ func TestTaskSweepSingleFlightSkips(t *testing.T) {
 
 // TestPackagesBoundedConcurrency 积分构成刷新按 pool.batch_concurrency 限流且跳过禁用账号；
 // GET /panel/api/packages 默认只读缓存，零上游请求。
+// 冷缓存 GET 返回的是合成基线行：顶层与每行都带 baseline=true、packages 为 null；
+// 刷新并落缓存后再次 GET 应变成 baseline=false、packages 为 []。
 func TestPackagesBoundedConcurrency(t *testing.T) {
 	var meter batchMeter
 	var calls atomic.Int32
@@ -139,6 +142,29 @@ func TestPackagesBoundedConcurrency(t *testing.T) {
 		t.Fatalf("GET /panel/api/packages 不得直接打上游，实际=%d", calls.Load())
 	}
 
+	// 冷缓存：顶层 baseline=true，每行 baseline=true 且 packages 为 null（未带明细）。
+	var cold struct {
+		Baseline bool               `json:"baseline"`
+		Accounts []packagesRowProbe `json:"accounts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cold); err != nil {
+		t.Fatalf("冷缓存响应不是合法 JSON: %v body=%s", err, rec.Body.String())
+	}
+	if !cold.Baseline {
+		t.Fatalf("冷缓存顶层 baseline 应为 true: %s", rec.Body.String())
+	}
+	if len(cold.Accounts) != 4 {
+		t.Fatalf("冷缓存基线行数 %d，want 4（禁用账号不参与）: %s", len(cold.Accounts), rec.Body.String())
+	}
+	for _, row := range cold.Accounts {
+		if !row.Baseline {
+			t.Fatalf("冷缓存行 %s 应标记 baseline=true: %s", row.UID, rec.Body.String())
+		}
+		if got := string(row.Packages); got != "null" {
+			t.Fatalf("冷缓存行 %s 的 packages 应为 null，实际=%s", row.UID, got)
+		}
+	}
+
 	out := pn.refreshPackagesSync()
 	if got := meter.peak.Load(); got > 2 {
 		t.Fatalf("积分构成峰值并发 %d，超过 batch_concurrency=2", got)
@@ -147,17 +173,48 @@ func TestPackagesBoundedConcurrency(t *testing.T) {
 		t.Fatalf("禁用账号应被跳过: len=%d calls=%d want 4", len(out), calls.Load())
 	}
 
-	// 刷新完成后再次 GET 应命中缓存且不新增上游请求。
+	// 刷新完成后再次 GET 应命中缓存且不新增上游请求；行不再是基线，packages 为空数组。
 	rec2 := httptest.NewRecorder()
 	pn.packages(rec2, httptest.NewRequest(http.MethodGet, "/panel/api/packages", nil))
 	if calls.Load() != 4 {
 		t.Fatalf("缓存命中后不应新增上游请求，calls=%d want 4", calls.Load())
 	}
+	var warm struct {
+		Baseline bool               `json:"baseline"`
+		Accounts []packagesRowProbe `json:"accounts"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &warm); err != nil {
+		t.Fatalf("缓存响应不是合法 JSON: %v body=%s", err, rec2.Body.String())
+	}
+	if warm.Baseline {
+		t.Fatalf("已扫描缓存顶层 baseline 应为 false: %s", rec2.Body.String())
+	}
+	if len(warm.Accounts) != 4 {
+		t.Fatalf("缓存行数 %d，want 4: %s", len(warm.Accounts), rec2.Body.String())
+	}
+	seen := make(map[string]bool, len(warm.Accounts))
+	for _, row := range warm.Accounts {
+		if row.Baseline {
+			t.Fatalf("已扫描行 %s 不应标记 baseline: %s", row.UID, rec2.Body.String())
+		}
+		if got := string(row.Packages); got != "[]" {
+			t.Fatalf("已扫描行 %s 的 packages 应为 []，实际=%s", row.UID, got)
+		}
+		seen[row.UID] = true
+	}
 	for i := 0; i < 4; i++ {
-		if uid := fmt.Sprintf(`"uid":"u%02d"`, i); !strings.Contains(rec2.Body.String(), uid) {
+		if uid := fmt.Sprintf("u%02d", i); !seen[uid] {
 			t.Fatalf("响应缺账号 %s: %s", uid, rec2.Body.String())
 		}
 	}
+}
+
+// packagesRowProbe 只取积分构成响应里断言需要的字段；Packages 保留原始 JSON，
+// 用来区分「null（基线行/扫描失败行）」与「[]（已扫描且确实没有包）」。
+type packagesRowProbe struct {
+	UID      string          `json:"uid"`
+	Baseline bool            `json:"baseline"`
+	Packages json.RawMessage `json:"packages"`
 }
 
 // TestTasksScanAllBoundedConcurrency 任务中心扫描按同一闸门限流，GET 只读缓存零上游，

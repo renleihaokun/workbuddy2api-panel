@@ -25,10 +25,13 @@ let logPin = true, loginState = null, loginTimer = null, loginPollGen = 0, pollE
 let reloginUID = null;
 let refTimer = null;
 /* 视图级筛选状态（模块级声明放在文件顶部，避免顶层 go() 早于声明执行时踩 TDZ）。 */
-let mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'default' };
+let mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'usage' };
 let mdCatalog = [], mdAll = [], mdProbes = {}, mdProbeByKey = {}, mdProbeOf = () => undefined;
 let mdLocks = [], mdRecent = [];
 let mdCatalogError = '', mdCatalogMeta = null;
+/* 用量快照（by_model_realm.requests 用于使用频率排序）与基准定价模型选择。 */
+let mdUsage = null, mdUsageErr = '';
+let mdBaseKey = '';
 /* 模型价格页状态：价格账本快照 + 左列选中项 + 当前走势指标 + 单模型曲线缓存。 */
 let mdPrice = {
   models: [], byKey: new Map(), totals: null, storage: null, tz: '', tzOffset: 0,
@@ -46,8 +49,11 @@ let mdListScroll = 0;
 let mdPageScroll = 0;             // 窄屏列表⇄详情切换前整页的滚动位置
 let mdLoadedAt = 0;
 const LS_MD_SEL = 'wb2api.mdsel.v1';
+const LS_MD_BASE = 'wb2api.mdbase.v1';
+const MD_DEFAULT_BASE = 'deepseek-v4.1-flash';
 const MD_WIDE_MQ = matchMedia('(min-width: 1181px)');
 try { mdSelKey = localStorage.getItem(LS_MD_SEL) || ''; } catch (e) { mdSelKey = ''; }
+try { mdBaseKey = localStorage.getItem(LS_MD_BASE) || ''; } catch (e) { mdBaseKey = ''; }
 let reqFilter = { q: '', outcome: '', key: '', mismatchOnly: false };
 let reqEntries = [];
 let reqVisible = 20; // 手机/平板首屏只渲染 20 条，避免 100 张卡一次进 DOM
@@ -227,6 +233,12 @@ function esc(s) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+/* realmLabel 统一展示域：空值按 CN（与后端空桶归一一致），其余原样。 */
+function realmLabel(r) {
+  if (r === 'global') return 'Global';
+  if (r === 'cn' || r == null || r === '') return 'CN';
+  return String(r);
 }
 /* shortErr 把外部来的错误文本压成一行可读短句。
    上游出错时响应体常常是整页 HTML（"<html><head><title>401 Authorization Required…"），
@@ -871,9 +883,7 @@ function go(v) {
   // 完整逐包明细由卡片上的「检查」按钮显式触发（loadPackages/loadExpiry）。
   if (v === 'taskscenter') reattachQueueView();
   // 视图从 hidden 变可见后才有真实宽度：此时再判定一次表格是否溢出。
-  // 账号池的组头行高 / 绝对定位也依赖真实布局；切回账号池时一并重算，
-  // 避免「在别的视图加载、切回来时组头内容停在表头下方」。
-  setTimeout(() => { markScrollables(); layoutAcctGroupRows(); }, 30);
+  setTimeout(() => { markScrollables(); }, 30);
 }
 document.querySelectorAll('.nav a').forEach(a => a.onclick = e => {
   e.preventDefault();
@@ -969,9 +979,8 @@ function setAcctRealmFilter(v, opts) {
   try { localStorage.setItem(LS_ACCT_REALM, v); } catch (e) { /* 忽略写入失败 */ }
   if (!opts || opts.render !== false) renderAccounts(acctLastList);
   syncAcctRealmTabs(acctLastList);
-  if (typeof document !== 'undefined' && document.querySelector) {
-    const wrap = document.querySelector('.tbl-wrap.acct-tall');
-    if (wrap) wrap.scrollTop = 0;
+  if (typeof document !== 'undefined' && document.querySelectorAll) {
+    document.querySelectorAll('.tbl-wrap.acct-tall').forEach(wrap => { wrap.scrollTop = 0; });
   }
 }
 (function bindAcctRealmTabs() {
@@ -1027,9 +1036,9 @@ function renderAccounts(list) {
   const all = (Array.isArray(list) ? list : []).filter(s => s && typeof s === 'object');
   acctLastList = all;
   if (!tb) return;
-  const filter = (typeof acctRealmFilter !== 'undefined' && (acctRealmFilter === 'cn' || acctRealmFilter === 'global'))
-    ? acctRealmFilter : '';
+  const filter = acctRealmFilterValue();
   if (!all.length) {
+    tb.className = 'acct-split empty';
     tb.innerHTML = emptyPoolHtml(filter);
     return;
   }
@@ -1041,13 +1050,77 @@ function renderAccounts(list) {
   const maxCred = Math.max(1, ...all
     .filter(s => Number(s.credits_total) !== -1)
     .map(s => Number(s.credits) || 0));
-  tb.innerHTML = acctGroups(all, filter).map(g =>
-    acctGroupHeadHtml(g, now) +
-    (g.rows.length
-      ? g.rows.map(s => acctRowHtml(s, nameCounts, now, maxCred)).join('')
-      : acctDomainEmptyHtml(g.realm))
-  ).join('');
-  layoutAcctGroupRows();
+  const groups = acctGroups(all, filter);
+  // 只有一栏（单域筛选，或池里本来只有一域）时占满宽度；两域都有账号时左右分屏。
+  tb.className = 'acct-split' + (groups.length === 1 ? ' one' : '');
+  tb.innerHTML = groups.map(g => acctPaneHtml(g, nameCounts, now, maxCred)).join('');
+}
+
+/* acctPaneHtml 一个域一栏：域头 + 独立滚动表格 / 域空态。
+   表格只保留 5 个数据列（账号 / 状态 / 积分 / 用量 / 操作）+ 色条列；
+   成功/失败、最近成功收进账号副行，在途收进状态格，操作只留主操作 + ⋯。 */
+function acctPaneHtml(g, nameCounts, now, maxCred) {
+  const gl = g.realm === 'global';
+  const rows = g.rows || [];
+  const body = rows.length
+    ? '<div class="tbl-wrap tall acct-tall">' +
+      '<table class="acc pool compact">' +
+      '<caption class="sr-only">' + (gl ? 'Global 国际版' : 'CN 国内版') + '账号池</caption>' +
+      '<thead><tr>' +
+        '<th class="mark" scope="col" aria-hidden="true"></th>' +
+        '<th scope="col">账号</th><th scope="col">状态</th><th scope="col" class="num">积分</th>' +
+        '<th scope="col">用量</th><th scope="col" class="c-acts"><span class="sr-only">操作</span></th>' +
+      '</tr></thead><tbody>' +
+      rows.map(s => acctRowHtml(s, nameCounts, now, maxCred)).join('') +
+      '</tbody></table></div>'
+    : '<div class="acct-pane-empty">' + acctDomainEmptyHtml(g.realm) + '</div>';
+  return '<section class="acct-pane ' + (gl ? 'grp-global' : 'grp-cn') + '" data-realm="' +
+    (gl ? 'global' : 'cn') + '" aria-label="' + (gl ? 'Global 国际版账号池' : 'CN 国内版账号池') + '">' +
+    acctPaneHeadHtml(g, now) + body + '</section>';
+}
+
+/* acctPaneHeadHtml 域头：域徽标 / 域名 / 账号数 / 状态 chips / 域内积分。
+   与行标签共用 acctGroupStats + acctStateOf，避免「域头说可用 13、表里却有 14 个可用」。 */
+function acctPaneHeadHtml(g, now) {
+  const st = acctGroupStats(g.rows, now);
+  const gl = g.realm === 'global';
+  const chips = [];
+  if (st.total) {
+    chips.push('<span class="gstat ' + (st.available ? 'ok' : 'bad') + '"><i></i>可用 ' + st.available + '</span>');
+    if (st.cooling) chips.push('<span class="gstat warn"><i></i>冷却 ' + st.cooling + '</span>');
+    if (st.disabled) {
+      const label = '禁用 ' + st.disabled + (st.relogin ? '（待重登 ' + st.relogin + '）' : '');
+      const title = st.relogin
+        ? ' title="已禁用；其中 ' + st.relogin + ' 个只能重新登录恢复"'
+        : '';
+      chips.push('<span class="gstat bad"' + title + '><i></i>' + label + '</span>');
+    }
+    if (st.paused) chips.push('<span class="gstat warn"><i></i>暂停 ' + st.paused + '</span>');
+  }
+  let credText;
+  if (st.total && st.unlimited === st.total) {
+    credText = '积分 不限量';
+  } else if (!st.hasCred) {
+    // 只有不限量号（或剩余积分全缺失）时也保留「N 不限量」计数，不能只剩一个「—」。
+    credText = '积分 —' +
+      (st.unlimited ? ' <span class="grp-unlim">· ' + st.unlimited + ' 不限量</span>' : '');
+  } else {
+    credText = '积分 <b>' + creditNum(st.rem) + '</b>' +
+      (st.tot > 0 ? '<span class="of"> / ' + creditNum(st.tot) + '</span>' : '') +
+      (st.unlimited ? ' <span class="grp-unlim">· ' + st.unlimited + ' 不限量</span>' : '');
+  }
+  const note = gl
+    ? '<span class="grp-note" title="国际版无 CN 签到 / 旅行巡检 / 官方补偿体系，成长任务同样不适用；活跃上报与 token 保活照常。">签到 / 旅行 / 补偿不适用</span>'
+    : '';
+  return '<div class="acct-pane-hd">' +
+    '<span class="sr-only">账号分组：</span>' +
+    '<span class="grp-badge">' + (gl ? 'Global' : 'CN') + '</span>' +
+    '<span class="grp-name">' + (gl ? '国际版' : '国内版') + '</span>' +
+    '<span class="grp-count">' + st.total + ' 个账号</span>' +
+    (st.total ? '<span class="grp-stats">' + chips.join('') + '</span>' : '') +
+    note +
+    '<span class="grp-credits" title="该域账号剩余积分 / 已知总额；企业版不限量账号不计入积分合计（剩余 / 总额）">' + credText + '</span>' +
+    '</div>';
 }
 
 /* ── 账号池分域：分组、组头汇总与行渲染 ─────────────────────────────
@@ -1190,7 +1263,7 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
     cls = 'cool';
     const kind = ci.bl > Math.max(ci.base, ci.dg > 0 ? ci.dg : 0) ? '熔断'
       : (ci.dg > ci.base ? '连败降权' : (s.cool_kind === 'hard_credit' ? '积分冷却' : '限流冷却'));
-    tag = '<span class="tag warn">' + kind + ' · ' + dur(cool) + '</span>';
+    tag = '<span class="tag warn" title="' + esc(kind + '，剩余 ' + dur(cool)) + '">' + kind + ' · ' + dur(cool) + '</span>';
   } else tag = '<span class="tag ok">可用</span>';
   // RT 判死但 AT 还活着：号此刻仍可用（chat 不受影响），黄标提醒趁 AT 没过期赶紧重登——
   // AT 一过期这个号就真的不能用了。与「已禁用」是两个维度，所以单独一枚标签。
@@ -1212,7 +1285,8 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
   // enterpriseUnlimitedTotal）。此时剩余额度不参与展示，直接标「不限」。
   const unlimited = s.credits_total === -1;
   const cred = unlimited ? '不限'
-    : (s.credits == null ? '—' : (s.credits_total > 0 ? creditNum(s.credits) + '<span class="of">/' + creditNum(s.credits_total) + '</span>' : creditNum(s.credits)));
+    : (s.credits == null ? '—'
+      : (fmtTok(s.credits) + (s.credits_total > 0 ? '<span class="of">/' + fmtTok(s.credits_total) + '</span>' : '')));
   // 有总额度（credits_total）→ 进度条按自身 剩余/总额 百分比；旧数据无总额 → 退回池内最高=100%
   const pct = unlimited ? 100
     : (s.credits_total > 0
@@ -1231,159 +1305,94 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
     credTip += '\n实测单价（credits/1K）：\n' + costs.map(c =>
       '  ' + c.model + '：' + (c.cost_per_1k <= 0 ? '免费' : c.cost_per_1k)).join('\n');
   }
-  const frozen = s.disabled || cool > 0;
-  // 操作按钮取舍：needs_relogin / RT 判死时主按钮是「重登」——解冻点了也没用
-  // （凭证已经作废），摆在那是误导；其余号维持解冻/暂停的既有语义。
-  const reloginBtn = (s.needs_relogin || s.refresh_token_dead)
-    ? '<button class="xs primary" data-a="relogin" data-u="' + esc(uid) + '" title="重新扫码登录该账号：凭证就地更新，保留 device_token">重登</button>'
-    : '';
-  const freezeBtn = s.needs_relogin
-    ? ''
-    : (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(uid) + '" title="解冻，恢复参与选号">解冻</button>'
-              : (s.paused ? '<button class="xs primary" data-a="resume" data-u="' + esc(uid) + '" title="恢复选号">恢复</button>'
-                          : '<button class="xs ghost" data-a="pause" data-u="' + esc(uid) + '" title="' + (s.enterprise ? '退出选号，但照常保活 / 刷新额度' : '暂停选号：退出选号，但照常签到 / 活跃上报 / 保活 / 刷新余额') + '">暂停</button>'));
   const tu = s.token_usage || {};
   const req = tu.request_count || 0;
   const totalTok = fmtTok(tu.total_tokens);
   const totalTokUnit = totalTok === '—' ? '' : '<em>tok</em>';
   const latency = fmtMs(tu.last_latency_ms);
   const rate = fmtRate(tu.last_tokens_per_second);
-  const usageTitle = '最近一次：' + req + ' 次 / ' + totalTok + ' / 延迟 ' + latency + ' / ' + rate;
-  // 国际版与 CN 是两套上游：签到 / 成长任务在 international 侧不存在（scheduler 的
-  // D4 门控同样跳过），行内不渲染这两个入口；余额 / 重登 / 暂停 / 禁用等照常。
-  const cnPersonal = !s.enterprise && acctRealm(s) === 'cn';
-  const moreTitle = (s.enterprise || acctRealm(s) === 'global') ? '禁用 / 移除' : '任务 / 禁用 / 移除';
+  // 双栏用量格只有一列 chip 宽度：速率在紧凑表里只显示数值，单位保留在 title；
+  // 否则「64.0 tok/s」会被 chip 的 ellipsis 截成「64.0 t…」。
+  const rateText = Number(tu.last_tokens_per_second) > 0
+    ? Number(tu.last_tokens_per_second).toFixed(1) : '—';
+  const usageTitle = '最近一次：' + req + ' 次 / ' + totalTok + ' tok / 延迟 ' + latency + ' / ' + rate;
+  const inFlight = Number(s.in_flight) > 0
+    ? '<span class="tag mute" title="当前在途请求">在途 ' + Number(s.in_flight) + '</span>' : '';
+  const lastOk = s.last_success ? ago(s.last_success) : '—';
+  const success = Number(s.success_count) || 0;
+  const failed = Number(s.err_total) || 0;
+  // 双栏账号列只有 ~170px：可见副行只放 uid8 + 成功/失败压缩值；完整
+  // 「成功 N / 失败 M / 最近成功 X」进 title，最近成功另在状态格底部给一行。
+  const subLine = 'uid ' + short + ' · ' + success + '/' + failed;
+  const subTitle = 'uid ' + short + ' · 成功 ' + success + ' / 失败 ' + failed +
+    ' · 最近成功 ' + lastOk + (hb.tip ? ' · ' + hb.tip : '');
+  const primary = acctPrimaryAction(s, now);
+  // 主操作统一由 acctPrimaryAction 决定；重登保留字面 data-a="relogin"，
+  // 既有前端契约/自动化直接按这个属性定位行内重登入口。
+  const primaryAttr = primary && primary.a === 'relogin' ? 'data-a="relogin"' : null;
+  const primaryBtn = primary
+    ? '<button class="xs ' + primary.cls + '" ' + (primaryAttr || ('data-a="' + primary.a + '"')) + ' data-u="' + esc(uid) + '" title="' + esc(primary.title) + '">' + esc(primary.label) + '</button>'
+    : '';
+  const moreTitle = (s.enterprise || acctRealm(s) === 'global')
+    ? '签到 / 余额 / 暂停 / 重登 / 禁用 / 移除'
+    : '签到 / 余额 / 暂停 / 任务 / 重登 / 禁用 / 移除';
   return '<tr class="' + cls + '" data-realm="' + acctRealm(s) + '" title="uid: ' + esc(uid) + '">' +
     '<td class="mark" aria-hidden="true"><i></i></td>' +
     // 名字单独包一层 .nm-text：省略号只作用于名字，realm 徽标固定不收缩——
     // 否则长邮箱名会把徽标一起裁掉（2026-11-06 面板截图反馈）。
-    '<td class="who"><div class="nm"><span class="nm-text" title="' + esc(s.nickname || '') + '">' + remarkName(uid, esc(dispName)) + '</span>' + realmTag(acctRealm(s)) + (s.enterprise ? '<span class="realm-tag">企业版</span>' : '') + '</div><div class="id">' + esc(short) + '</div></td>' +
-    '<td>' + tag + rtTag + note + rateLimits + '</td>' +
+    '<td class="who"><div class="nm"><span class="nm-text" title="' + esc(s.nickname || '') + '">' + remarkName(uid, esc(dispName)) + '</span>' + realmTag(acctRealm(s)) + (s.enterprise ? '<span class="realm-tag">企业版</span>' : '') + '</div><div class="id" title="' + esc(subTitle) + '">' + esc(subLine) + '</div></td>' +
+    '<td>' + tag + rtTag + inFlight + note + rateLimits +
+      '<div class="sub-note">最近成功 ' + esc(lastOk) + '</div></td>' +
     '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
-    '<td class="num">' + (s.success_count || 0) + ' <span class="sep-dim">/</span> ' + (Number(s.err_total) > 0 ? '<span class="txt-bad">' + s.err_total + '</span>' : '<span class="muted">0</span>') + '</td>' +
-    '<td class="num">' + (s.in_flight || 0) + '</td>' +
-    '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
+    '<td class="usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
       '<span class="usage-item usage-count"><b>' + req + '</b><em>次</em></span>' +
       '<span class="usage-item usage-total"><b>' + totalTok + '</b>' + totalTokUnit + '</span>' +
       '<span class="usage-item usage-latency' + (Number(tu.last_latency_ms) > 2000 ? ' slow' : '') + '"><b>' + latency + '</b></span>' +
-      '<span class="usage-item usage-rate' + (Number(tu.last_tokens_per_second) > 0 && Number(tu.last_tokens_per_second) < 10 ? ' slow' : '') + '"><b>' + rate + '</b></span>' +
+      '<span class="usage-item usage-rate' + (Number(tu.last_tokens_per_second) > 0 && Number(tu.last_tokens_per_second) < 10 ? ' slow' : '') + '"><b>' + rateText + '</b></span>' +
     '</span></td>' +
-    '<td class="num muted"' + (hb.tip ? ' title="' + esc(hb.tip) + '"' : '') + '>' + ago(s.last_success) + (hb.col8 ? '<div class="sub-note">' + esc(hb.col8) + '</div>' : '') + '</td>' +
-    '<td class="acts">' +
-      // 企业版无个人成长体系（签到 400「企业账号不支持该操作」/ 成长任务 403）：
-      // 不渲染「签到」「任务」按钮，只留「额度」——点它走 /balance，企业额度由
-      // upstream 的 get-enterprise-user-usage 口径填充。
-      // 国际版同样没有 CN 签到 / 成长任务；只保留余额、重登、暂停/恢复、更多。
-      // v5：行内只留「签到 / 余额 / 暂停·恢复」三个高频动作，「任务」并入 ⋯ 菜单
-      // （操作列 219 → 176px，把宽度让给账号名；企业版菜单里同样不出现任务项）。
-      (cnPersonal ?
-        '<button class="xs ghost" data-a="checkin" data-u="' + esc(uid) + '"' + (s.checkin_done ? ' title="今日已签到；点击可重新签到并刷新余额"' : '') + '>' + (s.checkin_done ? '已签' : '签到') + '</button>' : '') +
-      '<button class="xs ghost" data-a="balance" data-u="' + esc(uid) + '"' + (s.enterprise ? ' title="刷新企业版已分配额度（上游 get-enterprise-user-usage）"' : '') + '>' + (s.enterprise ? '额度' : '余额') + '</button>' +
-      reloginBtn + freezeBtn +
-      '<button class="xs ghost more-btn" data-a="more" data-u="' + esc(uid) + '" aria-haspopup="menu" aria-expanded="false" title="更多操作：' + moreTitle + '">⋯</button>' +
+    '<td class="acts">' + primaryBtn +
+      '<button class="xs ghost more-btn" data-a="more" data-u="' + esc(uid) + '" aria-haspopup="menu" aria-expanded="false" title="更多操作：' + esc(moreTitle) + '">⋯</button>' +
     '</td></tr>';
 }
 
-/* acctGroupHeadHtml 生成 tbody 内的整行组头（th[scope=rowgroup] + 8 个空 td）。
-   组头不是数据行：状态色点 + 文本给出域级汇总，积分只汇总有限数字。 */
-function acctGroupHeadHtml(g, now) {
-  const st = acctGroupStats(g.rows, now);
-  const gl = g.realm === 'global';
-  const chips = [];
-  if (st.total) {
-    chips.push('<span class="gstat ' + (st.available ? 'ok' : 'bad') + '"><i></i>可用 ' + st.available + '</span>');
-    if (st.cooling) chips.push('<span class="gstat warn"><i></i>冷却 ' + st.cooling + '</span>');
-    if (st.disabled) {
-      const label = '禁用 ' + st.disabled + (st.relogin ? '（待重登 ' + st.relogin + '）' : '');
-      const title = st.relogin
-        ? ' title="已禁用；其中 ' + st.relogin + ' 个只能重新登录恢复"'
-        : '';
-      chips.push('<span class="gstat bad"' + title + '><i></i>' + label + '</span>');
-    }
-    if (st.paused) chips.push('<span class="gstat warn"><i></i>暂停 ' + st.paused + '</span>');
+/* acctPrimaryAction 每行只留一个最该点的动作：
+   待重登 / RT 判死 → 重登；禁用 / 冷却 → 解冻；暂停 → 恢复；
+   CN 个人号 → 签到/已签；其余 → 余额/额度。完整动作全集在 ⋯ 菜单里。 */
+function acctPrimaryAction(s, now) {
+  if (!s) return null;
+  if (s.needs_relogin || s.refresh_token_dead) {
+    return { a: 'relogin', label: '重登', cls: 'primary',
+      title: '重新扫码登录该账号：凭证就地更新，保留 device_token' };
   }
-  let credText;
-  if (st.total && st.unlimited === st.total) {
-    credText = '积分 不限量';
-  } else if (!st.hasCred) {
-    // 只有不限量号（或剩余积分全缺失）时也保留「N 不限量」计数，不能只剩一个「—」。
-    credText = '积分 —' +
-      (st.unlimited ? ' <span class="grp-unlim">· ' + st.unlimited + ' 不限量</span>' : '');
-  } else {
-    credText = '积分 <b>' + creditNum(st.rem) + '</b>' +
-      (st.tot > 0 ? '<span class="of"> / ' + creditNum(st.tot) + '</span>' : '') +
-      (st.unlimited ? ' <span class="grp-unlim">· ' + st.unlimited + ' 不限量</span>' : '');
+  if (s.disabled) {
+    return { a: 'revive', label: '解冻', cls: 'primary', title: '解冻，恢复参与选号' };
   }
-  const note = gl
-    ? '<span class="grp-note" title="国际版无 CN 签到 / 旅行巡检 / 官方补偿体系，成长任务同样不适用；活跃上报与 token 保活照常。">签到 / 旅行 / 补偿不适用</span>'
-    : '';
-  // 注意：tbody 里不能再用 colspan=9。Chrome 的 table-layout:fixed 会把这种
-  // 跨列单元格纳进列宽计算，账号列会被压成 ~49px（2026-12-04 实测）。这里用
-  // 9 个真实单元格：首列 th 宽 0，内容绝对定位横跨整行；其余 8 个空 td 只提供
-  // 背景 / 分隔线。组头高度由 layoutAcctGroupRows 按内容量一次，兼容折行。
-  return '<tr class="grp ' + (gl ? 'grp-global' : 'grp-cn') + '" data-realm="' + (gl ? 'global' : 'cn') + '">' +
-    '<th class="grp-head" scope="rowgroup">' +
-      '<div class="grp-main">' +
-        '<span class="sr-only">账号分组：</span>' +
-        '<span class="grp-badge">' + (gl ? 'Global' : 'CN') + '</span>' +
-        '<span class="grp-name">' + (gl ? '国际版' : '国内版') + '</span>' +
-        '<span class="grp-count">' + st.total + ' 个账号</span>' +
-        (st.total ? '<span class="grp-stats">' + chips.join('') + '</span>' : '') +
-        note +
-        '<span class="grp-credits" title="该域账号剩余积分 / 已知总额；企业版不限量账号不计入积分合计（剩余 / 总额）">' + credText + '</span>' +
-      '</div>' +
-    '</th>' + '<td></td>'.repeat(8) + '</tr>';
+  if (s.paused) {
+    return { a: 'resume', label: '恢复', cls: 'primary', title: '恢复选号' };
+  }
+  if (acctCoolInfo(s, now).sec > 0) {
+    return { a: 'revive', label: '解冻', cls: 'primary', title: '解冻，恢复参与选号' };
+  }
+  if (!s.enterprise && acctRealm(s) === 'cn') {
+    return { a: 'checkin', label: s.checkin_done ? '已签' : '签到', cls: 'ghost',
+      title: s.checkin_done ? '今日已签到；点击可重新签到并刷新余额' : '立即签到并刷新余额' };
+  }
+  return { a: 'balance', label: s.enterprise ? '额度' : '余额', cls: 'ghost',
+    title: s.enterprise ? '刷新企业版已分配额度（上游 get-enterprise-user-usage）' : '刷新该账号余额' };
 }
 
-/* layoutAcctGroupRows 给组头行补上真实高度：.grp-main 是绝对定位（为了绕开
-   fixed 表格的 colspan 列宽 bug），不参与行高；内容折行时把行高撑到实际高度。
-   手机端 .grp-main 改回静态布局，这里清掉内联高度交给卡片自适应。 */
-function layoutAcctGroupRows() {
-  if (typeof document === 'undefined' || !document.querySelectorAll) return;
-  document.querySelectorAll('#accBody tr.grp').forEach(tr => {
-    const main = tr.querySelector('.grp-main');
-    if (!main) return;
-    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(main) : null;
-    if (!cs || cs.position !== 'absolute') {
-      // 手机端组头改回静态布局：清掉桌面量出来的行高 / 偏移。
-      tr.style.height = '';
-      main.style.top = '';
-      return;
-    }
-    // .grp-main 的包含块是 position:relative 的表格；top:0 会把它钉在表头下方，
-    // 这里按「组头行相对表格顶部的偏移」逐个定位。不依赖 tr{position:relative}
-    //（部分内核不支持），窗口滚动 / 表格内部滚动都不影响 rect 差值。
-    const table = tr.closest ? tr.closest('table') : null;
-    if (table) {
-      const top = Math.round(tr.getBoundingClientRect().top - table.getBoundingClientRect().top);
-      main.style.top = Math.max(0, top) + 'px';
-    }
-    const h = Math.ceil(main.getBoundingClientRect().height);
-    tr.style.height = Math.max(38, h) + 'px';
-  });
-}
-/* 窗口跨 1000px 断点或组头文案折行时重算一次行高；120ms 防抖避免拖动窗口
-   时连续强制布局。手机端 .grp-main 是静态布局，函数会清掉内联高度。
-   前端 harness 会单独切片求值这段代码，没有 addEventListener 全局，故加守卫。 */
-if (typeof addEventListener === 'function') {
-  addEventListener('resize', () => {
-    clearTimeout(layoutAcctGroupRows._t);
-    layoutAcctGroupRows._t = setTimeout(layoutAcctGroupRows, 120);
-  });
-}
-
-/* acctDomainEmptyHtml 筛选到某域但没有账号：保留组头（解释当前筛选），下面给
-   带域预选的 CTA；全池为空时走 emptyPoolHtml，不出现「组头 + 空态」双层空。 */
+/* acctDomainEmptyHtml 筛选到某域但没有账号：栏头已经解释了当前域，下面给
+   带域预选的 CTA；全池为空时走 emptyPoolHtml，不出现「栏头 + 空态」双层空。 */
 function acctDomainEmptyHtml(realm) {
   const gl = realm === 'global';
   const name = gl ? '国际版' : '国内版';
-  return '<tr class="grp-empty" data-realm="' + realm + '"><td colspan="9"><div class="empty inline">' +
+  return '<div class="empty inline" data-realm="' + realm + '">' +
     '<div class="big">还没有' + name + '账号</div>' +
     '<div class="d">' + (gl
       ? '国际版账号独立分池，走 workbuddy.ai 上游；登录后会自动完成注册激活与试用额度领取。若配置关闭了 global.enabled，国际版账号会并入 CN 显示。'
       : '国内版账号走 CN 上游；添加后即可参与选号、签到与成长任务。') + '</div>' +
     '<div class="cta"><button class="primary" data-a="add" data-realm="' + realm + '">添加' + name + '账号</button></div>' +
-    '</div></td></tr>';
+    '</div>';
 }
 
 /* emptyPoolHtml 全池为空：CTA 跟随当前筛选预选域，避免用户点「添加账号」后
@@ -1392,13 +1401,13 @@ function emptyPoolHtml(filter) {
   const gl = filter === 'global', cn = filter === 'cn';
   const label = gl ? '添加国际版账号' : cn ? '添加国内版账号' : '添加账号';
   const realmAttr = gl ? ' data-realm="global"' : cn ? ' data-realm="cn"' : '';
-  return '<tr class="empty-pool"><td colspan="9"><div class="empty">' +
+  return '<div class="acct-pool-empty"><div class="empty">' +
     '<div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="5.5" r="2.6"/><path d="M2.8 13.5c.6-2.6 2.7-4 5.2-4s4.6 1.4 5.2 4"/></svg></div>' +
     '<div class="big">账号池是空的</div>' +
     (gl || cn ? '<div class="d">当前只显示' + (gl ? '国际版' : '国内版') + '账号。' + (gl ? '若配置关闭了 global.enabled，国际版账号会并入 CN 显示。' : '') + '</div>' : '') +
     '添加一个 WorkBuddy 账号后，这里会显示它的可用状态、积分与用量' +
     '<div class="cta"><button class="primary" data-a="add"' + realmAttr + '>' + label + '</button></div>' +
-    '</div></td></tr>';
+    '</div></div>';
 }
 
 // renderModelLocks 模型锁池：哪些模型不能用、锁了几个号、还要锁多久。
@@ -1605,23 +1614,31 @@ async function runAccountAction(a, u, triggerBtn) {
   finally { done(); loadOverview(true); }
 }
 
-/* openAccountMenu 行内「更多」：把禁用/移除从 6 个按钮压成 1 个，账号表在最窄的
-   桌面档也能不横滚。controls.js 不可用时退回原生 confirm，功能不丢。 */
+/* openAccountMenu 行内「⋯」：双栏操作列只留一个主操作，其余动作全部收进这里。
+   按域 / 企业版 / 当前状态动态给项；所有条目仍走 runAccountAction / openRelogin，
+   不新开执行路径。controls.js 不可用时退回原生 confirm，至少保留移除入口。 */
 function openAccountMenu(btn, uid) {
   const s = ((overviewData && overviewData.accounts) || []).find(x => x.uid === uid) || {};
   if (window.WBControls && typeof WBControls.menu === 'function') {
     const items = [];
-    // v5：「任务」从行内按钮收进这里。企业版没有个人成长体系（成长任务 403），
-    // 国际版同样没有 CN 成长任务（taskcenter 的 D4 门控），菜单里都不能出现该项，
-    // 否则点开永远是错误提示。
-    if (!s.enterprise && acctRealm(s) === 'cn') items.push({ label: '成长任务', onPick: () => runAccountAction('tasks', uid, btn) });
-    // 刷新令牌：手动问一次上游，立刻知道「还能不能自愈」（回包带 needs_relogin）。
-    items.push({ label: '刷新令牌', onPick: () => runAccountAction('refresh', uid, btn) });
+    const realm = acctRealm(s);
+    const add = (label, action, opts) => {
+      items.push(Object.assign({ label, onPick: () => runAccountAction(action, uid, btn) }, opts || {}));
+    };
+    // 企业版无个人成长体系（签到 400 / 成长任务 403）；国际版同样没有 CN 签到与成长任务。
+    if (realm === 'cn' && !s.enterprise) add('签到', 'checkin');
+    add(s.enterprise ? '刷新额度' : '刷新余额', 'balance');
+    if (!s.disabled && !s.paused) add('暂停选号', 'pause');
+    else if (s.paused) add('恢复选号', 'resume');
+    else if (s.disabled) add('解冻', 'revive');
     if (s.needs_relogin || s.refresh_token_dead) {
       items.push({ label: '重新登录', onPick: () => openRelogin(uid) });
     }
-    if (!s.disabled) items.push({ label: '禁用账号', danger: true, onPick: () => runAccountAction('disable', uid, btn) });
-    items.push({ label: '移除账号', danger: true, onPick: () => runAccountAction('remove', uid, btn) });
+    // 刷新令牌：手动问一次上游，立刻知道「还能不能自愈」（回包带 needs_relogin）。
+    add('刷新令牌', 'refresh');
+    if (realm === 'cn' && !s.enterprise) add('成长任务', 'tasks');
+    if (!s.disabled) add('禁用账号', 'disable', { danger: true });
+    add('移除账号', 'remove', { danger: true });
     WBControls.menu(btn, items);
     return;
   }
@@ -1846,6 +1863,10 @@ async function loadModels(force) {
     const probesP = api('model_probes').catch(() => ({ probes: {} }));
     const overviewP = api('overview').catch(() => ({}));
     const metricsP = api('request_metrics').catch(() => ({ recent: [] }));
+    // 使用频率：同时间范围的用量快照；失败不阻塞目录/价格，只让频率列显示不可用。
+    const usageP = api('usage?' + q.toString())
+      .then(d => ({ data: d }))
+      .catch(e => ({ error: e.message }));
 
     let catalog = null, catalogErr = '';
     try {
@@ -1855,10 +1876,10 @@ async function loadModels(force) {
       // 「重新获取」打上游失败时仍退回共享缓存，别把整页清空。
       try { catalog = await api('models'); } catch (e2) { /* 缓存也不可用 */ }
     }
-    const [price, probes, overview, metrics] = await Promise.all([priceP, probesP, overviewP, metricsP]);
+    const [price, probes, overview, metrics, usage] = await Promise.all([priceP, probesP, overviewP, metricsP, usageP]);
     // 已经有新窗口在排队：这次结果是旧窗口的，直接丢弃，别先画一遍旧数据再被覆盖。
     if (modelsQueueReload) return;
-    mdApply(catalog, catalogErr, price, probes, overview, metrics);
+    mdApply(catalog, catalogErr, price, probes, overview, metrics, usage);
   })();
   try {
     await modelsInFlight;
@@ -1869,7 +1890,7 @@ async function loadModels(force) {
   }
 }
 
-function mdApply(catalog, catalogErr, price, probes, overview, metrics) {
+function mdApply(catalog, catalogErr, price, probes, overview, metrics, usage) {
   if (catalog && Array.isArray(catalog.models)) {
     mdCatalog = catalog.models;
     mdCatalogMeta = {
@@ -1879,6 +1900,13 @@ function mdApply(catalog, catalogErr, price, probes, overview, metrics) {
     };
   }
   mdCatalogError = catalogErr || '';
+  mdUsage = (usage && usage.data) ? usage.data : null;
+  mdUsageErr = (usage && usage.error) ? String(usage.error) : '';
+  if (mdUsage && !Array.isArray(mdUsage.by_model_realm) && !Array.isArray(mdUsage.by_model)) {
+    // 老接口/被中间层裁剪时别把「没有频率字段」伪装成「0 次请求」。
+    mdUsage = null;
+    mdUsageErr = mdUsageErr || '用量接口未返回模型维度';
+  }
   mdProbes = (probes && probes.probes) || {};
   mdLocks = (overview && Array.isArray(overview.model_locks)) ? overview.model_locks : [];
   mdRecent = (metrics && Array.isArray(metrics.recent)) ? metrics.recent : [];
@@ -2003,6 +2031,36 @@ function mdMatch(m, f) {
   return true;
 }
 
+/* mdFreqOf 本区间请求数（使用频率）。优先 by_model_realm 的 realm+model，
+   旧服务端回退 by_model 的裸模型；typeof 守卫让前端切片测试在没有 mdUsage
+   的上下文里安全返回 0。 */
+function mdFreqOf(m) {
+  if (typeof mdUsage === 'undefined' || !mdUsage) return 0;
+  const realm = mdModelRealm(m);
+  const bare = mdModelBare(m);
+  const num = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+  const rows = mdUsage.by_model_realm;
+  if (Array.isArray(rows)) {
+    // 新接口给了 by_model_realm：本域没有这一行就是 0 次，不能拿合并行
+    // （realm 为空、包含两个域）来顶，否则会把另一域的请求数算到本域。
+    const hit = rows.find(x => x && String(x.key) === bare &&
+      String(x.realm || 'cn') === realm);
+    return hit ? num(hit.requests) : 0;
+  }
+  const merged = mdUsage.by_model;
+  if (Array.isArray(merged)) {
+    // 旧 by_model 的 key 可能是上游原始名（带 cn/global 前缀），先拆成裸名再比。
+    const bareOf = x => {
+      const s = mdSplitId(String(x && x.key || ''));
+      return (s && s.bare) ? s.bare : String(x && x.key || '');
+    };
+    const hit = merged.find(x => x && bareOf(x) === bare &&
+      (!x.realm || String(x.realm) === realm));
+    if (hit) return num(hit.requests);
+  }
+  return 0;
+}
+
 // mdSortList 按当前排序条件返回新数组（不改动入参，保持上游原始顺序可回溯）。
 function mdSortList(list, f) {
   f = f || mdFilter;
@@ -2030,7 +2088,8 @@ function mdSortList(list, f) {
     if (!bn) return -1;
     return bv - av || String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
   });
-  if (f.sort === 'rate') out.sort((a, b) => mdRateValue(a) - mdRateValue(b));
+  if (f.sort === 'usage') out.sort((a, b) => mdFreqOf(b) - mdFreqOf(a));
+  else if (f.sort === 'rate') out.sort((a, b) => mdRateValue(a) - mdRateValue(b));
   else if (f.sort === 'context') desc(m => num(m.context_length));
   else if (f.sort === 'output') desc(m => num(m.max_output_tokens));
   else if (f.sort === 'name') out.sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
@@ -2126,22 +2185,209 @@ function mdPriceSummaryHtml(px) {
 
 function mdItemHtml(m) {
   const key = mdKeyFromModel(m);
-  const realm = mdModelRealm(m) === 'global' ? 'Global' : 'CN';
+  const realm = realmLabel(mdModelRealm(m));
   const av = mdAvailabilityOf(m);
   const px = mdPxOf(m);
   const bare = mdModelBare(m) || '（目录外）';
-  const spend = (px && Number(px.tokens) > 0) ? (mdCreditShort(px.credits != null ? px.credits : 0) + ' 积分') : '—';
+  const spend = (px && Number(px.tokens) > 0) ? (mdCreditShort(px.credits != null ? px.credits : 0) + ' 积分') : '';
+  const freq = mdFreqOf(m);
+  const freqText = mdUsage ? fmtTok(freq) + ' 次' : '';
+  const meta = [freqText, spend].filter(Boolean).join(' · ');
+  const metaTitle = [
+    freqText ? '本区间请求数 ' + fmtTok(freq) : '',
+    spend ? '本区间扣费 ' + spend : '',
+    mdUsageErr ? '使用频率不可用：' + mdUsageErr : '',
+  ].filter(Boolean).join(' · ');
   const eff = (px && px.effective != null) ? fmtPrice(px.effective) : '—';
   const on = key === mdSelKey;
   return '<li><button type="button" class="mdv-item' + (on ? ' on' : '') + '" data-key="' + esc(mdDataKey(key)) + '"' +
     (on ? ' aria-current="true"' : '') + '>' +
     '<span class="mdv-item-top"><span class="mdv-item-id" title="' + esc(String(m.id || bare)) + '">' + esc(bare) + '</span>' +
-      '<span class="tag mute">' + realm + '</span>' +
+      '<span class="tag mute">' + esc(realm) + '</span>' +
       (av ? '<span class="tag ' + av.cls + '" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>' : '') +
-      '<span class="mdv-item-spend" title="本区间真实扣除的积分' + (px && px.credits != null ? '：' + esc(fmtCredit(px.credits)) : '') + '">' + esc(spend) + '</span></span>' +
-    '<span class="mdv-item-bot">' + rateCell(m) + mdPriceSummaryHtml(px) +
+      (meta ? '<span class="mdv-item-spend" title="' + esc(metaTitle) + '">' + esc(meta) + '</span>'
+            : '') + '</span>' +
+    '<span class="mdv-item-bot">' + rateCell(m) + mdPriceSummaryHtml(px) + mdBaseChipHtml(m) +
       '<span class="eff" title="有效价 = 区间实际扣除积分 ÷ token">有效 ' + esc(eff) + '</span></span>' +
     '</button></li>';
+}
+
+/* ── 基准定价模型与相对倍率 ─────────────────────────────────────────
+   列表里的「基准 ×N」按**当前生效的上游积分倍率**计算（promo_credits 优先，
+   其次 credits）。目标域没有同名基准时回退到所选基准行，并在 tooltip 里写明
+   实际用的是哪个域。实测有效价比值只在详情里展示，避免把两种口径混成一个数。 */
+function mdBaseRows() {
+  const out = [];
+  for (const m of mdAll) {
+    // 目录外补的行没有 credits，选成基准只会让所有 chip 变成「基准 —」。
+    if (m && m.pxOnly) continue;
+    const key = mdKeyFromModel(m);
+    if (!out.some(x => mdKeyFromModel(x) === key)) out.push(m);
+  }
+  return out;
+}
+
+function mdBaseLabel(m) {
+  return realmLabel(mdModelRealm(m)) + ' · ' + String(mdModelBare(m) || '—');
+}
+
+function mdRateValueText(m) {
+  // 优先保留上游原文（"0.50x" / "x0.10"），mdRatePart 会统一成 ×0.50 / ×0.10；
+  // 只有原文缺失时才退回数值格式化。
+  const raw = (m && m.promo_credits != null && m.promo_credits !== '') ? m.promo_credits : (m && m.credits);
+  const text = String(raw == null ? '' : raw).trim();
+  if (text && /[0-9]/.test(text)) return text;
+  const n = Number(mdRateValue(m));
+  return Number.isFinite(n) ? trimFixed(n.toFixed(4)) : '—';
+}
+
+function mdResolveBase() {
+  const rows = mdBaseRows();
+  if (!rows.length) return null;
+  if (mdBaseKey) {
+    const hit = rows.find(m => mdKeyFromModel(m) === mdBaseKey);
+    if (hit) return hit;
+  }
+  const byName = rows.filter(m => mdModelBare(m) === MD_DEFAULT_BASE);
+  const pick = byName.find(m => mdModelRealm(m) === 'cn') || byName[0] ||
+    rows.find(m => Number.isFinite(mdRateValue(m)));
+  return pick || rows[0];
+}
+
+function mdBaseRateOf(realm) {
+  const base = mdResolveBase();
+  if (!base) return null;
+  const sameRealm = mdBaseRows().find(m => mdModelRealm(m) === realm &&
+    mdModelBare(m) === mdModelBare(base));
+  const use = sameRealm || base;
+  const r = Number(mdRateValue(use));
+  return Number.isFinite(r) && r > 0 ? r : null;
+}
+
+function mdBaseInfo(m) {
+  const base = mdResolveBase();
+  const realm = mdModelRealm(m);
+  const use = base
+    ? (mdBaseRows().find(x => mdModelRealm(x) === realm &&
+        mdModelBare(x) === mdModelBare(base)) || base)
+    : null;
+  const baseRate = mdBaseRateOf(realm);
+  const rate = Number(mdRateValue(m));
+  const ratio = (baseRate != null && Number.isFinite(rate)) ? rate / baseRate : null;
+  const basePx = use ? mdPxOf(use) : null;
+  const px = mdPxOf(m);
+  const measuredRatio = (basePx && Number(basePx.effective) > 0 && px && Number(px.effective) > 0)
+    ? Number(px.effective) / Number(basePx.effective) : null;
+  return {
+    base, use, baseRealm: use ? mdModelRealm(use) : '',
+    rate, baseRate, ratio, measuredRatio,
+    isSelf: !!(base && use && mdKeyFromModel(m) === mdKeyFromModel(use)),
+  };
+}
+
+function mdMultText(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n === 0) return '免费';
+  if (n >= 100) return '×' + Math.round(n);
+  if (n >= 10) return '×' + trimFixed(n.toFixed(1));
+  if (n >= 1) return '×' + trimFixed(n.toFixed(2));
+  if (n >= 0.01) return '×' + trimFixed(n.toFixed(3));
+  return '×' + n.toExponential(1);
+}
+
+function mdBaseChipHtml(m) {
+  const bi = mdBaseInfo(m);
+  if (!bi.base) {
+    return '<span class="mdv-chip base miss" title="目录为空，无法解析基准模型">基准 —</span>';
+  }
+  if (bi.baseRate == null) {
+    const why = Number(mdRateValue(bi.use)) === 0
+      ? '基准模型当前免费，无法计算相对倍率'
+      : '基准模型缺少积分倍率';
+    return '<span class="mdv-chip base miss" title="' + esc(why) + '">基准 —</span>';
+  }
+  if (bi.ratio == null) {
+    return '<span class="mdv-chip base miss" title="本模型缺少积分倍率，无法计算相对基准">基准 —</span>';
+  }
+  if (bi.isSelf) {
+    return '<span class="mdv-chip base self" title="当前模型就是所选基准模型">基准 ×1</span>';
+  }
+  const tip = '按当前生效上游积分倍率：本模型 ' + mdRatePart(mdRateValueText(m)) +
+    ' ÷ 基准 ' + mdBaseLabel(bi.use) + ' ' + mdRatePart(mdRateValueText(bi.use)) +
+    ' = ' + mdMultText(bi.ratio) +
+    (bi.measuredRatio != null
+      ? '；实测有效价比值 ' + mdMultText(bi.measuredRatio)
+      : '；实测有效价比值 —（两侧要有有效价样本）');
+  return '<span class="mdv-chip base" title="' + esc(tip) + '">基准 ' + mdMultText(bi.ratio) + '</span>';
+}
+
+function mdBaseDetailHtml(m) {
+  const bi = mdBaseInfo(m);
+  if (!bi.base) return '<span class="mdv-base-detail">目录为空，无法解析基准模型。</span>';
+  const bits = [];
+  bits.push('基准 <b>' + esc(mdBaseLabel(bi.use)) + '</b>');
+  bits.push('倍率 ' + esc(mdRatePart(mdRateValueText(bi.use))));
+  if (bi.baseRate == null) bits.push('牌价比值 —');
+  else if (bi.ratio == null) bits.push('牌价比值 —（本模型缺少倍率）');
+  else bits.push('牌价比值 <b>' + esc(mdMultText(bi.ratio)) + '</b>');
+  if (bi.measuredRatio != null) bits.push('实测 ' + esc(mdMultText(bi.measuredRatio)));
+  else bits.push('实测 —（两侧要有有效价样本）');
+  return '<span class="mdv-base-detail">' + bits.join(' · ') + '</span>';
+}
+
+function mdSyncBase() {
+  const rows = mdBaseRows();
+  if (!rows.length) { mdBaseKey = ''; return; }
+  if (mdBaseKey && rows.some(m => mdKeyFromModel(m) === mdBaseKey)) return;
+  const base = mdResolveBase();
+  mdBaseKey = base ? mdKeyFromModel(base) : '';
+  try { localStorage.setItem(LS_MD_BASE, mdBaseKey); } catch (e) { /* 忽略 */ }
+}
+
+function mdRenderBaseSelect() {
+  const sel = $('mdBase');
+  if (!sel) return;
+  const rows = mdBaseRows().slice();
+  const freq = m => mdFreqOf(m);
+  rows.sort((a, b) => {
+    const ar = mdModelRealm(a) === 'global' ? 1 : 0;
+    const br = mdModelRealm(b) === 'global' ? 1 : 0;
+    if (ar !== br) return ar - br;
+    const af = freq(a), bf = freq(b);
+    if (af !== bf) return bf - af;
+    return String(mdModelBare(a)).localeCompare(String(mdModelBare(b)));
+  });
+  if (!rows.length) {
+    sel.innerHTML = '<option value="">目录为空</option>';
+    sel.value = '';
+    return;
+  }
+  sel.innerHTML = rows.map(m => {
+    const key = mdKeyFromModel(m);
+    const r = Number(mdRateValue(m));
+    const suffix = Number.isFinite(r) ? '（' + esc(mdRatePart(mdRateValueText(m))) + '）' : '（倍率缺失）';
+    return '<option value="' + esc(mdDataKey(key)) + '"' + (key === mdBaseKey ? ' selected' : '') + '>' +
+      esc(mdBaseLabel(m)) + suffix + '</option>';
+  }).join('');
+  if (mdBaseKey && !rows.some(m => mdKeyFromModel(m) === mdBaseKey)) {
+    sel.innerHTML = '<option value="">' + esc(MD_DEFAULT_BASE + '（目录中未找到）') + '</option>' + sel.innerHTML;
+  }
+  sel.value = mdBaseKey ? mdDataKey(mdBaseKey) : '';
+}
+
+function mdRenderBaseNote() {
+  const el = $('mdBaseNote');
+  if (!el) return;
+  const base = mdResolveBase();
+  if (!base) { el.textContent = '目录为空，暂时无法选择基准模型'; return; }
+  const rate = mdBaseRateOf(mdModelRealm(base));
+  const px = mdPxOf(base);
+  const bits = [mdBaseLabel(base)];
+  bits.push(rate != null ? '牌价 ' + mdRatePart(mdRateValueText(base)) : '牌价 —');
+  if (px && Number(px.effective) > 0) bits.push('实测 ' + fmtPrice(px.effective) + ' 积分/1M');
+  else bits.push('实测 —');
+  el.textContent = '基准：' + bits.join(' · ');
 }
 
 function mdRenderSummary() {
@@ -2152,6 +2398,10 @@ function mdRenderSummary() {
   const range = trangeLabel('mdRange');
   if (range) bits.push(range);
   bits.push(mdAll.length ? mdAll.length + ' 个模型' : '目录为空');
+  const base = mdResolveBase();
+  if (base) bits.push('基准 ' + String(mdModelBare(base) || '—'));
+  if (mdFilter.sort === 'usage') bits.push(mdUsageErr ? '使用频率不可用，按目录顺序' : '按使用频率排序');
+  else if (mdUsageErr) bits.push('使用频率不可用');
   if (mdPrice.loaded && !mdPrice.error) {
     const priced = Number(t.models) || 0;
     if (priced) {
@@ -2197,6 +2447,9 @@ function mdRenderList() {
     const priced = mdAll.filter(m => mdPxOf(m) && mdPxOf(m).effective != null).length;
     const split = mdAll.filter(m => mdPxOf(m) && mdPxOf(m).levels && mdPxOf(m).levels.detected).length;
     foot.textContent = mdAll.length + ' 个模型 · ' + priced + ' 个有实测价' + (split ? ' · ' + split + ' 个有峰谷' : '') +
+      (mdFilter.sort === 'usage'
+        ? (mdUsageErr ? ' · 使用频率不可用，按目录顺序' : ' · 按使用频率排序')
+        : (mdUsageErr ? ' · 使用频率不可用' : '')) +
       (mdCatalogMeta && mdCatalogMeta.fetchedAt ? ' · 目录 ' + ago(mdCatalogMeta.fetchedAt) : '') +
       (mdCatalogMeta && mdCatalogMeta.hidden ? ' · 已隐藏 ' + mdCatalogMeta.hidden : '') +
       (mdPrice.error ? ' · 价格读取失败' : '');
@@ -2246,6 +2499,8 @@ function mdModelCard(m) {
   const px = mdPxOf(m);
   const av = mdAvailabilityOf(m);
   const pr = mdProbeOf(m);
+  const bi = mdBaseInfo(m);
+  const baseNote = bi.ratio == null ? '—' : mdMultText(bi.ratio);
   const caps = [];
   if (m.is_default) caps.push('<span class="tag ok">默认模型</span>');
   if (m.supports_tool_call) caps.push('<span class="tag mute">工具调用</span>');
@@ -2267,6 +2522,7 @@ function mdModelCard(m) {
       (m.pxOnly ? '<span class="tag warn">目录外</span>' : '') +
     '</div><span class="grow"></span>' +
     '<span class="note">倍率 ' + rateCell(m) + '</span>' +
+    '<span class="note" title="按当前生效上游积分倍率相对基准模型折算">相对基准 ' + esc(baseNote) + '</span>' +
     '<span class="note" title="本区间真实扣除的积分">区间扣费 ' + esc(spend) + '</span></header>' +
     '<div class="pad">' +
       ((sub || desc) ? '<div class="mdv-model-sub">' + (sub ? '<span>' + esc(sub) + '</span>' : '') + desc + '</div>' : '') +
@@ -2277,8 +2533,10 @@ function mdModelCard(m) {
         mdKv('支持档位', mdEffortChips(m)) +
         mdKv('能力', caps.length ? caps.join(' ') : '<span class="muted">目录未标注</span>') +
         mdKv('模型 ID', '<span class="mono">' + esc(fullId) + '</span>') +
+        mdKv('相对基准', mdBaseDetailHtml(m)) +
       '</div>' +
-      '<div class="note mdv-effort-note">思考档位影响生成多少思考/输出 token；面板的实测单价按模型汇总，不按档位分档。</div>' +
+      '<div class="note mdv-effort-note">思考档位影响生成多少思考/输出 token；面板的实测单价按模型汇总，不按档位分档。' +
+      '相对倍率按当前生效积分倍率折算；实测比值是有效价之比，受峰谷、促销、缓存命中率与 token 结构影响，两者不一致是正常的。</div>' +
     '</div></div>';
 }
 
@@ -2901,7 +3159,14 @@ async function mdLoadSeries(m) {
   try {
     const d = await api('credit_prices?' + q.toString());
     if (seq !== mdSeriesSeq) return;
-    const row = (d && Array.isArray(d.models) && d.models[0]) ? d.models[0] : null;
+    // 明细接口正常只回请求的那一个模型；但缓存/网关合并或旧实现可能回多个，
+    // 必须按 realm+model 精确挑选，不能盲取 models[0] 把别的模型价格写进本模型。
+    // 只有响应确实只有一行时才允许兜底（旧接口可能不带 realm/model 字段）。
+    const matched = (d && Array.isArray(d.models))
+      ? d.models.find(r => r && String(r.realm || 'cn') === mdModelRealm(m) &&
+          String(r.model) === mdModelBare(m))
+      : null;
+    const row = matched || ((d && Array.isArray(d.models) && d.models.length === 1) ? d.models[0] : null);
     const st = { state: 'ready', loading: false, error: '', points: (d && d.series) || [], profile: row && row.profile ? row.profile : null };
     mdSeriesCache.set(ck, st);
     mdSeries = Object.assign({ key: key }, st);
@@ -2916,12 +3181,12 @@ async function mdLoadSeries(m) {
 
 /* ── 交互 ────────────────────────────────────────────────────────────── */
 function mdResetFilterState() {
-  mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'default' };
+  mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'usage' };
   if ($('mdQ')) $('mdQ').value = '';
   if ($('mdCap')) $('mdCap').value = '';
   if ($('mdEffort')) $('mdEffort').value = '';
   if ($('mdPromo')) $('mdPromo').value = '';
-  if ($('mdSort')) $('mdSort').value = 'default';
+  if ($('mdSort')) $('mdSort').value = 'usage';
   if ($('mdRealmTabs')) {
     for (const b of $('mdRealmTabs').querySelectorAll('button[data-realm]')) {
       const on = b.dataset.realm === '';
@@ -2994,6 +3259,12 @@ function mdOnEnter() {
 }
 
 function mdRenderAll() {
+  // 每次整页渲染前从目录 + 价格账本重建一次 (realm, model) 映射：目录/价格分两路
+  // 异步到达，先到的渲染可能拿着上一轮 px；重建是 O(模型数)，比排查错配便宜。
+  mdRebuildModels();
+  mdSyncBase();
+  mdRenderBaseSelect();
+  mdRenderBaseNote();
   mdRenderSummary();
   mdRenderList();
   const detailOpen = $('view-models') && $('view-models').classList.contains('mdv-open');
@@ -3013,6 +3284,17 @@ for (const [id, key] of [['mdCap', 'cap'], ['mdEffort', 'effort'], ['mdPromo', '
   if (!el) continue;
   el.onchange = () => { mdFilter[key] = el.value; mdOnFilterChange(); };
 }
+if ($('mdBase')) $('mdBase').onchange = () => {
+  mdBaseKey = mdFromDataKey($('mdBase').value || '');
+  try { localStorage.setItem(LS_MD_BASE, mdBaseKey); } catch (e) { /* 忽略 */ }
+  mdSyncBase();
+  mdRenderBaseSelect();
+  mdRenderBaseNote();
+  mdRenderSummary();
+  mdRenderList();
+  const m = mdSelectedModel();
+  if (m) mdRenderDetail(m);
+};
 if ($('mdRealmTabs')) $('mdRealmTabs').addEventListener('click', ev => {
   const b = ev.target.closest('button[data-realm]');
   if (!b) return;
@@ -5251,8 +5533,9 @@ function saveRowHtml(r, total) {
   const amount = Number(r.saved_yuan || 0);
   const pct = priced && total > 0 ? Math.max(0, Math.min(100, amount / total * 100)) : 0;
   const note = String(r.price_note || '').trim();
+  const realm = r.realm ? ' <span class="realm-tag">' + esc(realmLabel(r.realm)) + '</span>' : '';
   return '<tr>' +
-    '<td class="who"><div class="sv-name" title="' + esc(r.key || '') + '">' + esc(r.key || '—') +
+    '<td class="who"><div class="sv-name" title="' + esc(r.key || '') + '">' + esc(r.key || '—') + realm +
       (priced ? '' : ' <span class="tag mute">未定价</span>') + '</div>' +
       (note ? '<div class="sv-price">' + esc(note) + '</div>' : '') + '</td>' +
     '<td class="num">' + fmtTok(r.requests) + '</td>' +
@@ -5297,7 +5580,10 @@ function renderSaveStats(d) {
   const life = Number(p.lifetime_saved_yuan || 0);
   const cov = Number(p.coverage_pct || 0);
   const unpriced = Number(t.unpriced_tokens || 0);
-  const rows = d.by_model || [];
+  // 优先用按域拆分的模型行（同一模型 CN/Global 两行各自有牌价摘要），
+  // 旧服务端没有 by_model_realm 时回退合并口径。
+  const rows = (Array.isArray(d.by_model_realm) && d.by_model_realm.length)
+    ? d.by_model_realm : (d.by_model || []);
   const range = trangeLabel('usRange');
 
   const num = $('usSaveNum');
@@ -5346,7 +5632,7 @@ function renderSaveStats(d) {
     if (peak.length) bits.push('峰谷价：工作日 9–12、14–18 高峰原价，其余时段与周末半价');
     bits.push('未上报缓存命中按未命中价计（偏高）');
     const empties = rows.filter(isEmptyUsageRow).length;
-    if (empties > 0) bits.push('另有 ' + empties + ' 个模型无 token 记录（多为失败请求）');
+    if (empties > 0) bits.push('另有 ' + empties + ' 个模型·域组合无 token 记录（多为失败请求）');
   }
   $('usSaveFoot').textContent = bits.join(' · ');
   $('usSaveFoot').title = bits.join(' · ');
@@ -5381,8 +5667,8 @@ function usRow(name, sub, a, mid, withPerf, nameHtml) {
 const US_DIMS = {
   // span = 该维度表格的列数（含新增的「官方价」列），空行 colspan 用它。
   account: { key: 'by_account', title: '账号', withRealm: true, withPerf: true, span: 11 },
-  model: { key: 'by_model', title: '模型', withRealm: false, withPerf: false, span: 8 },
-  realm: { key: 'by_realm', title: 'realm', withRealm: false, withPerf: false, span: 8 },
+  model: { key: 'by_model_realm', title: '模型', withRealm: true, withPerf: false, span: 9 },
+  realm: { key: 'by_realm', title: '域', withRealm: false, withPerf: false, span: 8 },
   key: { key: 'by_key', title: 'API 密钥', withRealm: false, withPerf: true, span: 10 },
 };
 
@@ -5424,10 +5710,14 @@ const US_DIM_TABS = [['account', '按账号'], ['model', '按模型'], ['realm',
 function renderUsageDim() {
   const d = usageData || {};
   const m = US_DIMS[usDim] || US_DIMS.account;
-  const rows = usSortRows(d[m.key] || [], usSort);
+  // 模型维度优先按域拆分的 by_model_realm；旧服务端没有该字段时回退合并口径。
+  const modelRows = (Array.isArray(d.by_model_realm) && d.by_model_realm.length)
+    ? d.by_model_realm : (d.by_model || []);
+  const modelSplit = usDim === 'model' && Array.isArray(d.by_model_realm) && d.by_model_realm.length > 0;
+  const rows = usSortRows((usDim === 'model' ? modelRows : (d[m.key] || [])), usSort);
   $('usDimTabs').innerHTML = usTabsHtml(US_DIM_TABS, usDim, {
     account: (d.by_account || []).length,
-    model: (d.by_model || []).length,
+    model: modelRows.length,
     realm: (d.by_realm || []).length,
     key: (d.by_key || []).length,
   });
@@ -5435,22 +5725,33 @@ function renderUsageDim() {
   $('usDimBody').innerHTML = rows.map(x => {
     const isAcct = usDim === 'account';
     const isKey = usDim === 'key';
+    const isModel = usDim === 'model';
+    const isRealm = usDim === 'realm';
     // 账号行以「昵称」为主标识、uid8 为副标识——与账号池那张表保持一致。
     // 旧实现反过来（把 uid 截 8 位当主标识、昵称塞进副行），uid 前缀相同的账号
     // 在表里会全部显示成同一个 "u_demo_0"，根本分不出谁是谁。
     const uidFull = isAcct ? String(x.key || '') : '';
     const nick = isAcct ? String(x.extra || '').trim() : '';
     const keyName = isKey ? String(x.extra || '').trim() : '';
-    const primary = isAcct ? (nick || uidFull) : (isKey ? (keyName || x.key) : x.key);
-    const sub = isAcct && nick ? uidFull : (isKey && keyName && x.key && x.key !== keyName ? x.key : '');
+    const primary = isAcct ? (nick || uidFull)
+      : (isKey ? (keyName || x.key) : (isRealm ? realmLabel(x.key) : x.key));
+    const sub = isAcct && nick ? uidFull
+      : (isKey && keyName && x.key && x.key !== keyName ? x.key
+        : (isModel ? String(x.price_note || '') : ''));
+    const mid = (isAcct || isModel)
+      ? '<td>' + (x.realm
+        ? '<span class="realm-tag">' + esc(realmLabel(x.realm)) + '</span>'
+        : '<span class="muted">—</span>') + '</td>'
+      : '';
     return usRow(primary,
       sub,
       x,
-      isAcct ? '<td class="num">' + esc(x.realm || '') + '</td>' : '',
+      mid,
       m.withPerf,
       isAcct ? remarkName(x.key, esc(primary)) : '');
   }).join('') || '<tr><td colspan="' + m.span + '"><div class="empty inline">暂无数据</div></td></tr>';
-  $('usDimNote').textContent = rows.length + ' 行 · 请求数含失败尝试 · 官方价按牌价折算';
+  $('usDimNote').textContent = rows.length + ' 行 · 请求数含失败尝试 · 官方价按牌价折算' +
+    (modelSplit ? ' · 模型按 CN / Global 拆行' : (usDim === 'model' ? ' · 旧接口无域明细，模型行为合并口径' : ''));
 }
 
 /* 积分扣除：按账号 / 按模型两个维度共用一张表（同上，两个 box 合成一个）。 */
@@ -5484,7 +5785,8 @@ function renderCreditDim() {
     $('usCreditBody').innerHTML = models.map(row =>
       '<tr>' +
         '<td class="mark" aria-hidden="true"></td>' +
-        '<td>' + esc(row.key || '—') + '</td>' +
+        '<td>' + esc(row.key || '—') +
+          (row.realm ? ' <span class="realm-tag">' + esc(realmLabel(row.realm)) + '</span>' : '') + '</td>' +
         '<td>' + esc(fmtModelRate(row.rate)) + '</td>' +
         '<td class="num">' + fmtTok(row.requests) + '</td>' +
         '<td class="num">' + fmtCredit(row.credits) + '</td>' +
@@ -5500,7 +5802,7 @@ function renderCreditDim() {
       const account = row.nickname || uid.slice(0, 8) || '—';
       return '<tr>' +
         '<td class="mark" aria-hidden="true"></td>' +
-        '<td>' + remarkName(uid, esc(account)) + '<div class="note">' + esc(row.realm || '') + ' · ' + esc(uid.slice(0, 8)) + '</div></td>' +
+        '<td>' + remarkName(uid, esc(account)) + '<div class="note">' + esc(realmLabel(row.realm)) + ' · ' + esc(uid.slice(0, 8)) + '</div></td>' +
         '<td class="num">' + fmtTok(row.requests) + '</td>' +
         '<td class="num">' + fmtCredit(row.credits) + '</td>' +
         '<td class="num">' + fmtTok(row.credit_tokens) + '</td>' +
@@ -5571,7 +5873,7 @@ function renderUsage(d) {
       '上游前缀缓存命中 / (命中+未命中)；低命中意味着费用数倍放大');
   $('usCreditNote').textContent =
     (usageData.credit_by_account || []).length + ' 个账号 · ' +
-    (usageData.credit_by_model || []).length + ' 个模型倍率分组 · 仅统计与积分同时观测到的 Token';
+    (usageData.credit_by_model || []).length + ' 个模型·域·倍率分组 · 仅统计与积分同时观测到的 Token';
 
   renderSaveStats(usageData);
   renderUsageDim();
@@ -6141,8 +6443,135 @@ function renderExpiryDistribution(list, now) {
     '<div class="pk-expiry-foot">' + esc(foot) + '</div>';
 }
 
+/* ── 积分构成：主从布局 ─────────────────────────────────────────────
+   左列账号卡片（可滚动、点选高亮），右列当前账号逐包明细。明细不再排在
+   一整屏卡片下面，点选后始终在同一屏可见。 */
+function pkHasDetail(a) { return Array.isArray(a && a.packages); }
+
+function pkRefreshButton(label, disabled) {
+  return '<button type="button" class="xs primary" data-pk-refresh' +
+    (disabled ? ' disabled' : '') + '>' + esc(label || '刷新明细') + '</button>';
+}
+
+function pkEmptyDetailHtml(title, desc, label) {
+  return '<div class="pk-empty"><div class="big">' + esc(title) + '</div>' +
+    '<div class="d">' + esc(desc) + '</div>' +
+    '<div class="cta">' + pkRefreshButton(label || '刷新明细') + '</div></div>';
+}
+
+function pkDetailHeaderHtml(a, disp, noteHtml) {
+  return '<div class="pk-detail-hd"><h3>' + esc(disp(a)) + ' · ' +
+    esc(realmLabel(a && a.realm)) + '</h3>' +
+    '<span class="grow"></span><span class="note">' + (noteHtml || '') + '</span>' +
+    '<button type="button" class="xs ghost" data-pk-refresh title="向上游重新拉取全部启用账号的逐包明细（当前账号会一并更新）">刷新明细</button></div>';
+}
+
+function pkDetailTableHtml(a, detailLimit, disp, colorOf) {
+  const groups = pkDetailGroups(a.packages || [], detailLimit);
+  const rowOf = (p, rowGroup) => {
+    const k = (p.package_code || '') + '|' + (p.name || '(未命名)');
+    const sub = (p.sub_product_code || '').replace(/^sp_tcaca_codebuddyide_?/, '') ||
+                (p.package_code || '').replace(/^TCACA_/, '');
+    return '<tr' + (rowGroup ? ' class="pk-hidden-row pk-' + rowGroup +
+      '-row" data-pk-row="' + rowGroup + '" hidden' : '') +
+      '><td class="mark" aria-hidden="true"><i style="background:' +
+      colorOf(k) + '"></i></td>' +
+    '<td>' + esc(p.name || '(未命名)') +
+      (sub ? '<div class="note">' + esc(sub) + '</div>' : '') + '</td>' +
+    '<td class="num">' + fmtTok(p.size) + '</td>' +
+    '<td class="num">' + fmtTok(p.remain) + '</td>' +
+    '<td class="num">' + fmtTok(p.used) + '</td>' +
+    '<td class="num">' + esc((p.created_at || '').slice(0, 16).replace('T', ' ') || '—') + '</td>' +
+    '<td class="num">' + esc((p.end_time || '').slice(0, 10) || '—') + '</td>' +
+    '</tr>';
+  };
+  const groupSummary = (group, label, count, size, remain) =>
+    '<tr class="pk-group-summary"><td colspan="7"><button type="button" class="pk-group-toggle"' +
+    ' data-pk-group="' + group + '" data-count="' + count + '" data-size="' + size +
+    '" data-remain="' + remain + '" aria-expanded="false">' + label + '，展开</button></td></tr>';
+  const rows = groups.visible.map(p => rowOf(p, '')).join('');
+  const restSummary = groups.rest.length
+    ? groupSummary('rest', '其余未用完 ' + groups.rest.length + ' 个包（面额合计 ' +
+        fmtTok(groups.restSize) + ' · 剩余 ' + fmtTok(groups.restRemain) + '）',
+        groups.rest.length, groups.restSize, groups.restRemain) +
+      groups.rest.map(p => rowOf(p, 'rest')).join('')
+    : '';
+  const usedSummary = groups.used.length
+    ? groupSummary('used', '已用完 ' + groups.used.length + ' 个包（面额合计 ' +
+        fmtTok(groups.usedSize) + '）', groups.used.length, groups.usedSize, 0) +
+      groups.used.map(p => rowOf(p, 'used')).join('')
+    : '';
+  return pkDetailHeaderHtml(a, disp, '余额 ' + fmtTok(a.remain) +
+    ' / 总额 ' + fmtTok(a.size) + ' · 可用 ' + (groups.visible.length + groups.rest.length) + ' 个包' +
+    (groups.used.length ? ' / 已用完 ' + groups.used.length + ' 个' : '') +
+    ' · 最早到期前 ' + pkDetailLimitValue(detailLimit) + ' 条') +
+    '<div class="tbl-wrap"><table class="acc"><thead><tr>' +
+    '<th class="mark" aria-hidden="true"></th><th>包名 / 来源</th>' +
+    '<th class="num">面额</th><th class="num">剩余</th><th class="num">已用</th>' +
+    '<th class="num">发放</th><th class="num">到期</th>' +
+    '</tr></thead><tbody>' + rows + restSummary + usedSummary + '</tbody></table></div>';
+}
+
+function pkDetailHtml(a, detailLimit, disp, colorOf) {
+  if (!a) {
+    return pkEmptyDetailHtml('没有可查看的账号',
+      '账号池为空，或当前筛选下没有可显示的账号。先添加账号或刷新明细。', '刷新明细');
+  }
+  if (a.error) {
+    return pkDetailHeaderHtml(a, disp, '查询失败') +
+      pkEmptyDetailHtml('查询失败：' + shortErr(a.error),
+        '该账号这次向上游查询积分包失败；账号本身仍可能可用。点「重新拉取」会串行扫描全部启用账号并重试。', '重新拉取');
+  }
+  if (!pkHasDetail(a)) {
+    return pkDetailHeaderHtml(a, disp, '余额 ' + fmtTok(a.remain) +
+      ' / 总额 ' + fmtTok(a.size) + ' · 未拉取逐包明细') +
+      pkEmptyDetailHtml('还没有逐包明细',
+        '当前显示的是池内基线快照：只有余额，没有逐包构成。点「刷新明细」向上游串行拉取全部启用账号的积分包；完成后本账号的明细会自动更新。',
+        '刷新明细');
+  }
+  if (!a.packages.length) {
+    return pkDetailHeaderHtml(a, disp, '余额 ' + fmtTok(a.remain) +
+      ' / 总额 ' + fmtTok(a.size) + ' · 0 个积分包') +
+      pkEmptyDetailHtml('该账号没有积分包记录',
+        '上游返回 0 个积分包；可能是账号尚未获得赠送包，或包已全部过期。余额与到期信息仍以上方卡片为准。',
+        '重新拉取');
+  }
+  return pkDetailTableHtml(a, detailLimit, disp, colorOf);
+}
+
+function renderPkBanner(d) {
+  const el = $('pkBanner');
+  if (!el) return;
+  const baseline = !!(d && (d.baseline === true || !parseAPITime(d.fetched_at)));
+  const scanning = !!(d && d.scanning);
+  if (!baseline && !scanning) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return;
+  }
+  const done = Number(d && d.done) || 0;
+  const total = Number(d && d.total) || 0;
+  el.hidden = false;
+  el.innerHTML = '<span class="grow">' + esc(scanning
+    ? '正在串行扫描全部启用账号的积分明细 (' + done + '/' + total + ')…'
+    : '当前显示池内基线快照：只有余额，没有逐包构成。点「刷新明细」向上游串行拉取。') +
+    '</span>' + pkRefreshButton(scanning ? '扫描中…' : '刷新明细', scanning);
+}
+
+function pkCardStateText(a) {
+  if (a && a.error) return '查询失败：' + shortErr(a.error);
+  if (!pkHasDetail(a)) return '未拉取明细';
+  if (!a.packages.length) return '无积分包';
+  return '';
+}
+
 function renderPackages(d, detailLimit) {
+  d = d || {};
   const list = (d.accounts || []);
+  const summaryEl = $('pkSummary');
+  // 主从布局下左列是独立滚动容器：重绘（点卡片 / 刷新）不能把滚动位置打回顶部，
+  // 否则刚点到的第 4、5 个账号会从视野里消失，看起来像「点了没反应」。
+  const summaryScroll = summaryEl ? summaryEl.scrollTop : 0;
   const nameCounts = typeof acctNameCounts === 'function' ? acctNameCounts(list) : new Map();
   const disp = a => typeof acctDisplayName === 'function'
     ? acctDisplayName(a, nameCounts)
@@ -6150,51 +6579,61 @@ function renderPackages(d, detailLimit) {
   const now = Date.now();
   const expiryColors = pkAccountColorMap(list);
   renderExpiryDistribution(list, now);
+  renderPkBanner(d);
   if (!list.length) {
     $('pkSummary').innerHTML = '<div class="empty">没有账号</div>';
-    $('pkDetail').innerHTML = '';
+    $('pkDetail').innerHTML = pkEmptyDetailHtml('没有账号',
+      '账号池为空，先添加账号后再看积分构成。', '刷新明细');
     if ($('pkAcctSel')) $('pkAcctSel').innerHTML = '';
+    if ($('pkNote')) $('pkNote').textContent = '0 个账号';
     return;
   }
 
   // 包名 → 稳定色号（跨账号一致，方便肉眼对齐）
   const names = [];
-  for (const a of list) for (const s of pkBySource(a.packages || [])) {
+  for (const a of list) for (const s of pkBySource(pkHasDetail(a) ? a.packages : [])) {
     if (!names.includes(s.key)) names.push(s.key);
   }
   names.sort((x, y) => {
     const sz = n => Math.max(...list.map(a => {
-      const f = pkBySource(a.packages || []).find(s => s.key === n);
+      const f = pkBySource(pkHasDetail(a) ? a.packages : []).find(s => s.key === n);
       return f ? f.size : 0;
     }));
     return sz(y) - sz(x);
   });
   const colorOf = n => pkColor(names.indexOf(n));
-  // 键 → 展示名，供卡片与明细表共用（同一来源必然同色同名）。
-  const labelOf = {};
-  for (const a of list) for (const s of pkBySource(a.packages || [])) labelOf[s.key] = s;
 
   const maxRemain = Math.max(1, ...list.map(a => Number(a.remain || 0)));
-  const selectable = list.filter(a => !a.error && a.uid);
+  // 包含查询失败账号：点错误卡片也要能选中并看到失败原因，不能因为
+  // “没有 packages” 就把选择重置回第一个正常账号。
+  const selectable = list.filter(a => a && a.uid);
   if (!selectable.some(a => String(a.uid) === String(pkSelectedUid))) {
-    pkSelectedUid = selectable[0] ? String(selectable[0].uid) : '';
+    const firstOk = selectable.find(a => !a.error);
+    pkSelectedUid = firstOk ? String(firstOk.uid)
+      : (selectable[0] ? String(selectable[0].uid) : '');
   }
   const pkSel = $('pkAcctSel');
   if (pkSel) {
     pkSel.innerHTML = selectable.map(a => '<option value="' + esc(String(a.uid)) + '"' +
       (String(a.uid) === String(pkSelectedUid) ? ' selected' : '') + '>' +
-      esc(disp(a)) + '</option>').join('');
+      esc(disp(a)) + (a.error ? '（查询失败）' : '') + '</option>').join('');
     pkSel.hidden = !selectable.length;
   }
 
   $('pkSummary').innerHTML = list.map(a => {
+    const isSel = String(a.uid) === String(pkSelectedUid);
+    const selAttr = ' data-pk-uid="' + esc(String(a.uid)) + '" role="button" tabindex="0" aria-pressed="' +
+      (isSel ? 'true' : 'false') + '"';
+    const cls = 'pk-card' + (isSel ? ' on' : '');
     if (a.error) {
-      return '<div class="pk-card"><div class="who"><span class="nm">' +
-        esc(disp(a)) + '</span>' +
-        '<span class="realm">' + esc(a.realm || '') + '</span></div>' +
-        '<div class="err">查询失败：' + esc(shortErr(a.error)) + '</div></div>';
+      return '<div class="' + cls + '"' + selAttr + '>' +
+        '<div class="who"><span class="nm">' + esc(disp(a)) + '</span>' +
+        '<span class="realm">' + esc(realmLabel(a.realm)) + '</span></div>' +
+        '<div class="sub">共 ' + fmtTok(a.size) + ' · 查询失败</div>' +
+        '<div class="err">' + esc(shortErr(a.error)) + '</div></div>';
     }
-    const srcs = pkBySource(a.packages || []);
+    const hasDetail = pkHasDetail(a);
+    const srcs = pkBySource(hasDetail ? a.packages : []);
     const total = Math.max(1, Number(a.size || 0));
     const bar = srcs.map(s =>
       '<i style="width:' + (s.size / total * 100).toFixed(2) + '%;background:' +
@@ -6217,71 +6656,30 @@ function renderPackages(d, detailLimit) {
           ';flex:' + Math.max(0.008, s.amount / expiryTotal).toFixed(4) +
           ' 1 0" title="' + esc(title) + '"></i>';
       }).join('') + '</div>' : '';
-    const isSel = String(a.uid) === String(pkSelectedUid);
-    return '<div class="pk-card' + (isSel ? ' on' : '') + '" data-pk-uid="' + esc(String(a.uid)) +
-      '" role="button" tabindex="0" aria-pressed="' + (isSel ? 'true' : 'false') + '">' +
+    const pkgCount = hasDetail ? a.packages.length : 0;
+    const stateText = pkCardStateText(a);
+    const sub = '共 ' + fmtTok(a.size) + ' · ' + (stateText || (pkgCount + ' 个包')) +
+      (hasDetail && pkgCount ? ' · 占最高 ' + (Number(a.remain || 0) / maxRemain * 100).toFixed(0) + '%' : '');
+    return '<div class="' + cls + '"' + selAttr + '>' +
       '<div class="who"><span class="nm">' + esc(disp(a)) + '</span>' +
-      '<span class="realm">' + esc(a.realm || '') + '</span></div>' +
+      '<span class="realm">' + esc(realmLabel(a.realm)) + '</span></div>' +
       '<div class="big">' + fmtTok(a.remain) + '</div>' +
-      '<div class="sub">共 ' + fmtTok(a.size) + ' · ' + (a.packages || []).length +
-      ' 个包 · 占最高 ' + (Number(a.remain || 0) / maxRemain * 100).toFixed(0) + '%</div>' +
-      '<div class="mixbar">' + bar + '</div>' +
+      '<div class="sub">' + esc(sub) + '</div>' +
+      (bar ? '<div class="mixbar">' + bar + '</div>' : '') +
       expiryBar +
-      '<div class="pk-legend">' + legend + '</div>' +
+      (legend ? '<div class="pk-legend">' + legend + '</div>' : '') +
       '</div>';
   }).join('');
+  if (summaryEl) summaryEl.scrollTop = summaryScroll;
 
-  $('pkNote').textContent = list.length + ' 个账号 · 点击账号看逐包明细';
+  const baseline = d.baseline === true || !parseAPITime(d.fetched_at);
+  if ($('pkNote')) {
+    $('pkNote').textContent = list.length + ' 个账号 · ' +
+      (baseline ? '池内基线快照，点「刷新明细」拉取' : '点击账号看逐包明细');
+  }
 
-  // 逐包明细：只渲染当前选中账号。19 个账号全量铺开会让页面到 11k–19k px，
-  // 而用户同一时刻只会看一个账号的包；筛选/排序由视图顶部选择器控制。
-  $('pkDetail').innerHTML = selectable.filter(a => String(a.uid) === String(pkSelectedUid)).map(a => {
-    const groups = pkDetailGroups(a.packages || [], detailLimit);
-    const rowOf = (p, rowGroup) => {
-      const k = (p.package_code || '') + '|' + (p.name || '(未命名)');
-      const sub = (p.sub_product_code || '').replace(/^sp_tcaca_codebuddyide_?/, '') ||
-                  (p.package_code || '').replace(/^TCACA_/, '');
-      return '<tr' + (rowGroup ? ' class="pk-hidden-row pk-' + rowGroup +
-        '-row" data-pk-row="' + rowGroup + '" hidden' : '') +
-        '><td class="mark" aria-hidden="true"><i style="background:' +
-        colorOf(k) + '"></i></td>' +
-      '<td>' + esc(p.name || '(未命名)') +
-        (sub ? '<div class="note">' + esc(sub) + '</div>' : '') + '</td>' +
-      '<td class="num">' + fmtTok(p.size) + '</td>' +
-      '<td class="num">' + fmtTok(p.remain) + '</td>' +
-      '<td class="num">' + fmtTok(p.used) + '</td>' +
-      '<td class="num">' + esc((p.created_at || '').slice(0, 16).replace('T', ' ') || '—') + '</td>' +
-      '<td class="num">' + esc((p.end_time || '').slice(0, 10) || '—') + '</td>' +
-      '</tr>';
-    };
-    const groupSummary = (group, label, count, size, remain) =>
-      '<tr class="pk-group-summary"><td colspan="7"><button type="button" class="pk-group-toggle"' +
-      ' data-pk-group="' + group + '" data-count="' + count + '" data-size="' + size +
-      '" data-remain="' + remain + '" aria-expanded="false">' + label + '，展开</button></td></tr>';
-    const rows = groups.visible.map(p => rowOf(p, '')).join('');
-    const restSummary = groups.rest.length
-      ? groupSummary('rest', '其余未用完 ' + groups.rest.length + ' 个包（面额合计 ' +
-          fmtTok(groups.restSize) + ' · 剩余 ' + fmtTok(groups.restRemain) + '）',
-          groups.rest.length, groups.restSize, groups.restRemain) +
-        groups.rest.map(p => rowOf(p, 'rest')).join('')
-      : '';
-    const usedSummary = groups.used.length
-      ? groupSummary('used', '已用完 ' + groups.used.length + ' 个包（面额合计 ' +
-          fmtTok(groups.usedSize) + '）', groups.used.length, groups.usedSize, 0) +
-        groups.used.map(p => rowOf(p, 'used')).join('')
-      : '';
-    return '<div class="box"><header><h3>' +
-      esc(disp(a)) + ' · ' + esc(a.realm || '') +
-      '</h3><span class="grow"></span><span class="note">余额 ' + fmtTok(a.remain) +
-      ' / 总额 ' + fmtTok(a.size) + ' · 可用 ' + (groups.visible.length + groups.rest.length) + ' 个包' +
-      (groups.used.length ? ' / 已用完 ' + groups.used.length + ' 个' : '') +
-      ' · 最早到期前 ' + pkDetailLimitValue(detailLimit) + ' 条</span>' +
-      '</header><div class="tbl-wrap"><table class="acc"><thead><tr>' +
-      '<th class="mark" aria-hidden="true"></th><th>包名 / 来源</th>' +
-      '<th class="num">面额</th><th class="num">剩余</th><th class="num">已用</th>' +
-      '<th class="num">发放</th><th class="num">到期</th>' +
-      '</tr></thead><tbody>' + rows + restSummary + usedSummary + '</tbody></table></div></div>';
-  }).join('') || '<div class="box"><div class="empty">选择账号后查看逐包明细</div></div>';
+  const sel = selectable.find(a => String(a.uid) === String(pkSelectedUid));
+  $('pkDetail').innerHTML = pkDetailHtml(sel, detailLimit, disp, colorOf);
 }
 
 if ($('pkDetail')) $('pkDetail').addEventListener('click', ev => {
@@ -6309,10 +6707,32 @@ if ($('pkDetail')) $('pkDetail').addEventListener('click', ev => {
 });
 
 /* 账号摘要卡 = 明细选择器：点击/回车切换 #pkDetail 里唯一的一张表。 */
+function pkScrollSelectedIntoView() {
+  const listEl = $('pkSummary');
+  if (!listEl) return;
+  const cards = listEl.querySelectorAll('[data-pk-uid]');
+  let card = null;
+  for (const c of cards) {
+    if (String(c.dataset.pkUid) === String(pkSelectedUid)) { card = c; break; }
+  }
+  if (!card) return;
+  const lr = listEl.getBoundingClientRect();
+  const cr = card.getBoundingClientRect();
+  // 只滚左列自己的滚动容器，不带动整页（整页滚动由窄屏的 #pkDetail scrollIntoView 负责）。
+  if (cr.top < lr.top) listEl.scrollTop -= (lr.top - cr.top);
+  else if (cr.bottom > lr.bottom) listEl.scrollTop += (cr.bottom - lr.bottom);
+}
+
 function pickPkAccount(uid) {
   if (uid == null) return;
   pkSelectedUid = String(uid);
   if (lastPackages) renderPackages(lastPackages, lastDetailLimit);
+  pkScrollSelectedIntoView();
+  // 窄屏主从堆叠：点完卡片把明细滚进视野，避免看起来「点了没反应」。
+  if (typeof matchMedia === 'function' && matchMedia('(max-width: 1180px)').matches) {
+    const el = $('pkDetail');
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
 }
 if ($('pkSummary')) {
   $('pkSummary').addEventListener('click', ev => {
@@ -6330,6 +6750,14 @@ if ($('pkSummary')) {
   });
 }
 if ($('pkAcctSel')) $('pkAcctSel').onchange = () => pickPkAccount($('pkAcctSel').value);
+
+/* 积分构成里的「刷新明细」入口：顶部基线 banner、明细头和空态共用同一个
+   data-pk-refresh 属性；统一走 loadPackages(true)，不新增扫描路径。 */
+if ($('pkBox')) $('pkBox').addEventListener('click', ev => {
+  const btn = ev.target.closest('button[data-pk-refresh]');
+  if (!btn || btn.disabled) return;
+  loadPackages(true);
+});
 
 /* ── 逐包明细排序模式 ─────────────────────────────────────────────── */
 /* 逐包明细的排序规则（选择持久化在 localStorage，跨会话记住）：
@@ -6383,6 +6811,7 @@ async function refreshPackagesAsync(triggerBtn, idleLabel) {
             if (triggerBtn && res && res.total) triggerBtn.textContent = '扫描中 (' + (res.done || 0) + '/' + res.total + ')…';
             if ($('pkNote') && res) $('pkNote').textContent = '扫描中 (' + (res.done || 0) + '/' + (res.total || 0) + ')…';
             if ($('expNote') && res) $('expNote').textContent = '扫描中 (' + (res.done || 0) + '/' + (res.total || 0) + ')…';
+            renderPkBanner(res || { baseline: true, scanning: true });
           },
           { interval: 1200, maxAttempts: 240 }
         );
@@ -6404,19 +6833,39 @@ async function loadPackages(force) {
   if (!force && lastPackages && lastPackagesAt > 0) {
     renderPackages(lastPackages, lastDetailLimit);
     const ageMin = Math.floor((Date.now() - lastPackagesAt) / 60000);
-    if (ageMin > 0) $('pkNote').textContent = lastPackages.accounts.length + ' 个账号 · ' + ageMin + ' 分钟前的数据，点「刷新」更新';
+    if (ageMin > 0) {
+      $('pkNote').textContent = lastPackages.accounts.length + ' 个账号 · ' + ageMin + ' 分钟前的数据，点「刷新」更新';
+    } else if ($('pkNote')) {
+      $('pkNote').textContent = lastPackages.accounts.length + ' 个账号 · 点击账号看逐包明细';
+    }
     return;
   }
   if (force) {
+    const listEl = $('pkSummary');
+    const listScroll = listEl ? listEl.scrollTop : 0;
     $('pkSummary').innerHTML = '<div class="empty">正在串行扫描全部启用账号的积分明细…</div>';
-    $('pkDetail').innerHTML = '';
+    $('pkDetail').innerHTML = '<div class="pk-empty"><div class="big">正在扫描…</div>' +
+      '<div class="d">串行向上游拉取逐包明细，完成后自动刷新。</div></div>';
     $('pkExpiry').innerHTML = '<div class="pk-expiry-empty">扫描中…</div>';
+    renderPkBanner({ baseline: true, scanning: true });
     try {
       const d = await refreshPackagesAsync($('btnPk'), '刷新');
       renderPackages(d, lastDetailLimit);
+      if (listEl) listEl.scrollTop = listScroll;
     } catch (e) {
-      $('pkSummary').innerHTML = '<div class="empty">刷新失败：' + esc(shortErr(e.message)) + '</div>';
-      $('pkExpiry').innerHTML = '<div class="pk-expiry-empty">刷新失败：' + esc(shortErr(e.message)) + '</div>';
+      // 串行扫描失败时别把上一份能看的逐包明细清空：保留旧数据 + 在 note 标失败，
+      // 只有从没成功加载过数据时才退化为整页错误态。
+      if (lastPackages) {
+        renderPackages(lastPackages, lastDetailLimit);
+        if (listEl) listEl.scrollTop = listScroll;
+        if ($('pkNote')) $('pkNote').textContent = '刷新失败：' + shortErr(e.message) + ' · 显示上次数据';
+        renderPkBanner(lastPackages);
+      } else {
+        $('pkSummary').innerHTML = '<div class="empty">刷新失败：' + esc(shortErr(e.message)) + '</div>';
+        $('pkDetail').innerHTML = pkEmptyDetailHtml('刷新失败', shortErr(e.message), '重试');
+        $('pkExpiry').innerHTML = '<div class="pk-expiry-empty">刷新失败：' + esc(shortErr(e.message)) + '</div>';
+        renderPkBanner({ baseline: false, scanning: false });
+      }
     }
     return;
   }
@@ -6430,11 +6879,13 @@ async function loadPackages(force) {
     lastDetailLimit = pkDetailLimit(c && c.config);
     renderPackages(d, lastDetailLimit);
     if (!lastPackagesAt && $('pkNote')) {
-      $('pkNote').textContent = (d.accounts || []).length + ' 个启用账号 · 池内基线快照，点击「刷新」向上游拉取逐包明细';
+      $('pkNote').textContent = (d.accounts || []).length + ' 个启用账号 · 池内基线快照，点「刷新明细」向上游拉取逐包明细';
     }
   } catch (e) {
     $('pkSummary').innerHTML = '<div class="empty">读取失败：' + esc(shortErr(e.message)) + '</div>';
+    $('pkDetail').innerHTML = pkEmptyDetailHtml('读取失败', shortErr(e.message), '重试');
     $('pkExpiry').innerHTML = '<div class="pk-expiry-empty">读取失败：' + esc(shortErr(e.message)) + '</div>';
+    renderPkBanner({ baseline: false, scanning: false });
   }
 }
 

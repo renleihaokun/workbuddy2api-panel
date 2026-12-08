@@ -187,6 +187,9 @@ type packageRow struct {
 	Size     int64                    `json:"size"`
 	Packages []upstream.CreditPackage `json:"packages"`
 	Error    string                   `json:"error,omitempty"`
+	// Baseline 标记这行是「缓存尚冷时用池内余额字段合成的基线行」，
+	// 不是真实扫描结果（Packages 为 null）；前端据此提示「刷新后才出构成明细」。
+	Baseline bool `json:"baseline,omitempty"`
 }
 
 type voucherRow struct {
@@ -1676,6 +1679,7 @@ func (p *Panel) packagesMeta() cacheMeta {
 
 // packages 只读返回积分包构成缓存快照（零上游请求），供切换「积分构成」页或刷新页面时秒开；
 // 缓存尚冷时仅用池内已有余额字段合成基线列表（不跳过/不触达禁用账号），显式刷新走 packagesRefresh。
+// 冷缓存合成行与响应顶层都用 baseline 标记，前端可据此区分「基线估算」与「真实扫描结果」。
 func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
 	p.pkgMu.Lock()
 	rows := make([]packageRow, len(p.pkgCache))
@@ -1697,6 +1701,7 @@ func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
 				Realm:    s.Realm,
 				Remain:   s.Credits,
 				Size:     s.CreditsTotal,
+				Baseline: true,
 			})
 		}
 		sort.SliceStable(rows, func(i, j int) bool { return rows[i].Remain > rows[j].Remain })
@@ -1706,6 +1711,7 @@ func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
 		"ok":         true,
 		"accounts":   rows,
 		"cached":     true,
+		"baseline":   at.IsZero(),
 		"fetched_at": at,
 		"scanning":   scanning,
 		"done":       done,

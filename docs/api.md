@@ -41,6 +41,8 @@
 
 - `GET /panel/api/request_logs` 支持 `key`、`upstream_model` 与 `model_mismatch=1` 过滤；条目除 `upstream_model` / `upstream_provider` 外，还按鉴权命中情况记录 `key_id` / `key_name`（1.40+）。
 - `GET /panel/api/usage` 支持按密钥汇总的 `by_key` 维度（底层写入 `usage.json` 的独立顶层 `key_buckets`，不改动既有 `Buckets` 桶格式以保障回滚兼容）。
+- `GET /panel/api/usage` 新增 `by_model_realm`：按「归一域 + 裸模型名」拆行，行上带 `realm` 与该域牌价摘要 `price_note`；`by_model` 仍保持跨域合并口径，只在该模型只出现在一个域时补 `realm` / `price_note`。`credit_by_model` 行上补 `realm`，聚合 key 改为「域 + 模型 + 倍率」；空域在查询期归一为 `cn`，不修改 `usage.json` 桶格式。
+- `GET /panel/api/packages` 冷缓存（未扫描）时顶层 `baseline=true`，合成基线行也带 `baseline=true` 且 `packages=null`；扫描完成后 `baseline=false`，`packages=[]` 表示上游确实返回 0 个包，`packages=[...]` 才是逐包明细。前端据此区分「未拉取 / 已扫描无包 / 正常明细」。
 - `GET /panel/api/overview` 与 `accounts` 数组透出每账号后台保号心跳（`last_checkin_at` / `last_checkin_status`、`last_balance_at`、`last_keepalive_at` / `last_keepalive_status`、`last_task_at` / `last_task_summary`）以及全池 `batch_dead_gate` 状态。
 - `GET /panel/api/channel_health` 新增 `upstreams` / `upstream_totals`（上游实际模型分布）与 `model_mismatches` / `model_mismatch_totals`（请求模型 → 实际模型不一致组合）；这两组只统计 chat + responses 归档，字段语义见根 README 的「上游实际模型与请求不一致」。
 

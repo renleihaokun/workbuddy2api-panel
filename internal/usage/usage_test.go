@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,6 +167,37 @@ func TestCreditDimensionsRateGrouping(t *testing.T) {
 	}
 }
 
+// 积分维度也按域拆行：同模型同倍率在 cn / global 是两笔不同的账，行上带域。
+// 之前只按「模型 + 倍率」聚合，跨域会被合成一行、比例一起失真。
+func TestCreditByModelSplitsAcrossRealms(t *testing.T) {
+	r := New("")
+	now := time.Now()
+	r.Add(now, "cn", "u1", "glm-5.2", Delta{TotalTokens: 100, HasTotal: true, Credit: 1, HasCredit: true, ModelRate: "0.5"}, true)
+	r.Add(now.Add(time.Hour), "global", "u2", "glm-5.2", Delta{TotalTokens: 200, HasTotal: true, Credit: 2, HasCredit: true, ModelRate: "0.5"}, true)
+
+	s := r.Snapshot(24, nil)
+	if len(s.CreditByModel) != 2 {
+		t.Fatalf("credit_by_model = %+v, want 2 行（cn / global 各一行）", s.CreditByModel)
+	}
+	// 行序按积分降序：global 2 > cn 1，顺序也应稳定（不含 map 迭代随机性）。
+	if s.CreditByModel[0].Realm != "global" || s.CreditByModel[1].Realm != "cn" {
+		t.Fatalf("credit_by_model 行序 = %+v, want global 行在前", s.CreditByModel)
+	}
+	byRealm := map[string]CreditAgg{}
+	for _, row := range s.CreditByModel {
+		if row.Key != "glm-5.2" || row.Rate != "0.5" {
+			t.Fatalf("credit_by_model 行 = %+v, want key=glm-5.2 rate=0.5", row)
+		}
+		byRealm[row.Realm] = row
+	}
+	if row := byRealm["cn"]; row.Credits != 1 || row.CreditTokens != 100 || row.Requests != 1 {
+		t.Fatalf("cn 行 = %+v, want credits=1 tokens=100 requests=1", row)
+	}
+	if row := byRealm["global"]; row.Credits != 2 || row.CreditTokens != 200 || row.Requests != 1 {
+		t.Fatalf("global 行 = %+v, want credits=2 tokens=200 requests=1", row)
+	}
+}
+
 // TestCanonicalUsageModelSeparators 归并口径：冒号/斜杠/裸名统一成裸名；
 // 非保留前缀与空模型名保持历史行为。
 func TestCanonicalUsageModelSeparators(t *testing.T) {
@@ -280,6 +312,123 @@ func TestSnapshotExplicitWindow(t *testing.T) {
 	}
 	if all.WindowFrom != "" || all.WindowTo != "" {
 		t.Fatalf("全部历史不应回显区间: %+v", all)
+	}
+}
+
+// 同一模型跨 CN / Global 时 by_model_realm 拆成两行（各自带域与单价），
+// by_model 仍是跨域合并口径：多域行不标域、不标单价，避免把单域价误导到合并行。
+func TestSnapshotByModelRealmSplitsAcrossRealms(t *testing.T) {
+	cheap := func(v float64) *float64 { return &v }
+	tbl := pricing.NewTable(map[string]pricing.Price{
+		"glm-5.3":        {Input: 8, Output: 28, CacheHit: cheap(2)},
+		"global:glm-5.3": {Input: 10, Output: 30, CacheHit: cheap(3)},
+	}, pricing.Meta{})
+
+	r := New("")
+	now := time.Now()
+	r.Add(now, "cn", "u1", "glm-5.3", Delta{PromptTokens: 100, HasPromptTokens: true, TotalTokens: 100, HasTotal: true}, true)
+	r.Add(now, "global", "u2", "glm-5.3", Delta{PromptTokens: 50, HasPromptTokens: true, TotalTokens: 50, HasTotal: true}, true)
+
+	s := r.SnapshotWindowPricing(Window{Hours: 24}, nil, nil, tbl)
+	if len(s.ByModelRealm) != 2 {
+		t.Fatalf("by_model_realm = %+v, want 2 行（cn / global 各一行）", s.ByModelRealm)
+	}
+	byRealm := map[string]KeyedAgg{}
+	for _, row := range s.ByModelRealm {
+		if row.Key != "glm-5.3" {
+			t.Fatalf("by_model_realm 行 key=%q, want 裸模型名 glm-5.3", row.Key)
+		}
+		byRealm[row.Realm] = row
+	}
+	cn, ok := byRealm["cn"]
+	if !ok || cn.PromptTokens != 100 || !strings.Contains(cn.PriceNote, "入 8") {
+		t.Fatalf("cn 行 = %+v, want 100 prompt + 「入 8」单价摘要", cn)
+	}
+	global, ok := byRealm["global"]
+	if !ok || global.PromptTokens != 50 || !strings.Contains(global.PriceNote, "入 10") {
+		t.Fatalf("global 行 = %+v, want 50 prompt + 「入 10」单价摘要", global)
+	}
+
+	// by_model 合并成一行；跨域时域与单价留空（分域明细看 by_model_realm）。
+	if len(s.ByModel) != 1 {
+		t.Fatalf("by_model = %+v, want 合并成 1 行", s.ByModel)
+	}
+	if row := s.ByModel[0]; row.Key != "glm-5.3" || row.TotalTokens != 150 || row.Realm != "" || row.PriceNote != "" {
+		t.Fatalf("by_model 合并行 = %+v, want key=glm-5.3 total=150 且 realm/price_note 留空", row)
+	}
+
+	// JSON 契约：by_model_realm 是顶层独立数组（前端按行读 realm/price_note）。
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"by_model_realm":`) || strings.Contains(string(raw), `"by_model_realm":null`) {
+		t.Fatalf("快照 JSON 缺 by_model_realm 数组: %s", raw)
+	}
+}
+
+// 模型只出现在一个域时：by_model_realm 一行，by_model 也补上域与单价；
+// 没有牌价表时单价留空但域照标（域来自桶，不依赖牌价）。
+func TestSnapshotByModelRealmSingleRealm(t *testing.T) {
+	cheap := func(v float64) *float64 { return &v }
+	tbl := pricing.NewTable(map[string]pricing.Price{
+		"glm-5.3": {Input: 8, Output: 28, CacheHit: cheap(2)},
+	}, pricing.Meta{})
+
+	r := New("")
+	r.Add(time.Now(), "cn", "u1", "cn:glm-5.3", Delta{PromptTokens: 40, HasPromptTokens: true}, true)
+
+	s := r.SnapshotWindowPricing(Window{Hours: 24}, nil, nil, tbl)
+	if len(s.ByModelRealm) != 1 || s.ByModelRealm[0].Key != "glm-5.3" ||
+		s.ByModelRealm[0].Realm != "cn" || s.ByModelRealm[0].PromptTokens != 40 {
+		t.Fatalf("by_model_realm = %+v, want 单域 1 行 cn/glm-5.3/40", s.ByModelRealm)
+	}
+	if !strings.Contains(s.ByModelRealm[0].PriceNote, "入 8") {
+		t.Fatalf("单域行应带单价摘要: %+v", s.ByModelRealm[0])
+	}
+	if len(s.ByModel) != 1 || s.ByModel[0].Realm != "cn" || !strings.Contains(s.ByModel[0].PriceNote, "入 8") {
+		t.Fatalf("单域 by_model 行应补域与单价: %+v", s.ByModel)
+	}
+
+	noPrice := r.Snapshot(24, nil)
+	if len(noPrice.ByModelRealm) != 1 || noPrice.ByModelRealm[0].Realm != "cn" || noPrice.ByModelRealm[0].PriceNote != "" {
+		t.Fatalf("无牌价表时 by_model_realm = %+v, want 域在、单价留空", noPrice.ByModelRealm)
+	}
+}
+
+// 旧文件里 "r":"" 的桶按 cn 归一：与 cn 桶合并到同一行，不额外裂出空域行；
+// 桶格式与落盘内容都不动，只在查询期聚合归一。
+func TestSnapshotByModelRealmNormalizesEmptyRealm(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.json")
+	hour := "h:" + time.Now().Format(hourLayout)
+	raw, err := json.Marshal(file{
+		Version: fileVersion,
+		Saved:   time.Now().Format(time.RFC3339),
+		Buckets: []bucket{
+			{Scope: hour, Realm: "", UID: "u1", Model: "glm-5.2", Req: 1, PT: 7, TT: 7, CR: 1.5, CRN: 1, CRT: 7},
+			{Scope: hour, Realm: "cn", UID: "u1", Model: "glm-5.2", Req: 1, PT: 3, TT: 3},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New(path).Snapshot(24, nil)
+	if len(s.ByModelRealm) != 1 ||
+		s.ByModelRealm[0].Realm != "cn" || s.ByModelRealm[0].PromptTokens != 10 {
+		t.Fatalf("by_model_realm = %+v, want 空域并入 cn 一行（10 prompt）", s.ByModelRealm)
+	}
+	if len(s.ByRealm) != 1 || s.ByRealm[0].Key != "cn" {
+		t.Fatalf("by_realm = %+v, want 只留 cn 一行", s.ByRealm)
+	}
+	if len(s.ByModel) != 1 || s.ByModel[0].Realm != "cn" {
+		t.Fatalf("by_model = %+v, want 一行且标 cn", s.ByModel)
+	}
+	if len(s.CreditByModel) != 1 || s.CreditByModel[0].Realm != "cn" || s.CreditByModel[0].Credits != 1.5 {
+		t.Fatalf("credit_by_model = %+v, want 空域按 cn 归一行", s.CreditByModel)
 	}
 }
 

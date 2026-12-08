@@ -804,6 +804,13 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 @media (min-width: 1001px) and (max-width: 1150px) {
   .acc.pool th:nth-child(7), .acc.pool td:nth-child(7) { display: none; }
 }
+/* 紧凑账号表只有 6 列（mark + 账号/状态/积分/用量/操作）：上面那几条 8 列收缩规则
+   不能套过来——第 6 列是操作列，1240 档隐藏后 1024 平板就只剩只读表格了。
+   td 恢复 flex（而不是 table-cell），操作按钮才能继续靠右对齐。 */
+@media (min-width: 1001px) and (max-width: 1240px) {
+  .acc.pool.compact th:nth-child(6) { display: table-cell; }
+  .acc.pool.compact td:nth-child(6) { display: flex; }
+}
 /* 请求记录 10 列在 1001–1400 收起来源 IP / UA / 请求 ID：这三列是取证字段，
    不该把表格撑出横向滚动；1440 起恢复全列。 */
 @media (min-width: 1001px) and (max-width: 1400px) {
@@ -894,6 +901,81 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 .grp-credits b { font-weight: 600; font-size: var(--fs-table); color: var(--ink); }
 .grp-credits .of { color: var(--ink-3); }
 .grp-unlim { color: var(--ink-3); font-weight: 400; font-family: var(--sans); }
+
+/* ── 账号池 CN / Global 双栏分屏 ─────────────────────────────────────
+   一栏一个域：域头给域内统计，下面是独立滚动的紧凑表。5 个数据列
+   （账号 / 状态 / 积分 / 用量 / 操作）+ 色条列；成功/失败与最近成功收进
+   账号副行，在途收进状态格，避免两栏各被 9 列挤到横向滚动。 */
+.acct-split {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px; align-items: start;
+  padding: 12px var(--pad-x) 14px;
+}
+.acct-split.one { grid-template-columns: minmax(0, 1fr); }
+.acct-pane {
+  min-width: 0; overflow: hidden;
+  border: 1px solid var(--line-soft); border-radius: var(--r-lg);
+  background: var(--surface);
+}
+.acct-pane.grp-cn { --realm-c: var(--accent); }
+.acct-pane.grp-global { --realm-c: var(--chart-4); }
+.acct-pane-hd {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: linear-gradient(90deg,
+    color-mix(in srgb, var(--realm-c) 10%, var(--surface-2)) 0,
+    var(--surface-2) 46%);
+}
+.acct-pane-hd .grp-count { white-space: nowrap; }
+.acct-pane-hd .grp-stats { min-width: 0; }
+.acct-pane-hd .grp-credits { white-space: nowrap; }
+.acct-pane .tbl-wrap.acct-tall { --tbl-max-h: max(300px, calc(100vh - 500px)); border: 0; border-radius: 0; }
+.acct-pane .acc.pool.compact { table-layout: fixed; min-width: 0; }
+.acct-pane .acc.pool.compact th:nth-child(2) { width: 28%; }
+.acct-pane .acc.pool.compact th:nth-child(3) { width: 17%; }
+.acct-pane .acc.pool.compact th:nth-child(4) { width: 12%; }
+.acct-pane .acc.pool.compact th:nth-child(5) { width: 23%; }
+.acct-pane .acc.pool.compact th:nth-child(6) { width: 20%; }
+/* table-layout:fixed 下 width 默认算内容盒，padding 会额外撑宽 -> 两栏纵向溢出。
+   border-box 把百分比宽度和 padding 一起算，列宽才真正落在栏内。 */
+.acct-pane .acc.pool.compact th,
+.acct-pane .acc.pool.compact td { box-sizing: border-box; padding-left: 8px; padding-right: 8px; }
+.acct-pane .acc.pool.compact .who { width: auto; max-width: none; min-width: 0; }
+.acct-pane .acc.pool.compact .who .nm { min-width: 0; }
+.acct-pane .acc.pool.compact .who .id {
+  white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.35;
+}
+.acct-pane .acc.pool.compact th.mark + th,
+.acct-pane .acc.pool.compact td.mark + td { padding-left: 10px; }
+.acct-pane .acc.pool.compact th:last-child,
+.acct-pane .acc.pool.compact td:last-child { padding-right: 10px; }
+.acct-pane .acc.pool.compact td:nth-child(3) {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+}
+.acct-pane .acc.pool.compact td:nth-child(3) .tag { white-space: normal; }
+.acct-pane .acc.pool.compact td:nth-child(3) .sub-note { margin-top: 0; }
+.acct-pane .acc.pool.compact .c-acts { width: auto; }
+.acct-pane .acc.pool.compact .acts { flex-wrap: wrap; gap: 4px; }
+.acct-pane .acc.pool.compact .acts button { height: 26px; padding: 0 7px; font-size: var(--fs-label); }
+/* 双栏里用量列只有 ~100px：4 枚 chip 改成 2×2 紧凑网格，单位收进 title，
+   避免 chip 内文字被挤成「4…次」「82…」这种不可读的省略号。 */
+.acct-pane .acc.pool.compact .usage-cell { min-width: 0; width: auto; white-space: normal; }
+.acct-pane .acc.pool.compact .usage-line {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 4px; font-size: var(--fs-kicker);
+}
+.acct-pane .acc.pool.compact .usage-item { min-width: 0; padding: 1px 3px; }
+.acct-pane .acc.pool.compact .usage-item em { display: none; }
+.acct-pane .acc.pool.compact .usage-item b { font-size: var(--fs-label); }
+.acct-pane-empty { padding: 26px 14px; }
+.acct-pane-empty .empty { padding: 0; }
+.acct-split.empty { display: block; padding: 0; }
+.acct-pool-empty { padding: 8px 0 2px; }
+/* 1280 以下两栏会窄到账号名/操作按钮互相挤压：退回上下堆叠，单栏仍占满宽度。 */
+@media (max-width: 1280px) {
+  .acct-split { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* 域空态 / 全池空态：跨列 td 同样会被账号表最后一列 sticky 规则命中，复位。 */
 .acc.pool tbody tr.grp-empty td,
@@ -1374,6 +1456,21 @@ body[data-view="config"] #toasts { bottom: 84px; }
   .mdv-chip.free { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, var(--surface));
     border-color: color-mix(in srgb, var(--ok) 22%, transparent); }
   .mdv-chip.ratio { font-family: var(--mono); }
+  /* 基准模型：列表 chip 用 accent 淡底，提示「相对哪个基准但非实测价」 */
+  .mdv-chip.base { font-family: var(--mono); color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    border-color: color-mix(in srgb, var(--accent) 24%, transparent); }
+  .mdv-chip.base.self { color: var(--ink-3); background: var(--surface-2);
+    border-color: var(--line-soft); }
+  .mdv-chip.base.miss { color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+    border-color: color-mix(in srgb, var(--warn) 24%, transparent); }
+  .mdv-basebar { background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+    border-top: 1px solid var(--line-soft); }
+  .mdv-base { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+  .mdv-base .lb { font-size: var(--fs-label); color: var(--ink-3); white-space: nowrap; }
+  .mdv-base select { width: auto; max-width: 320px; height: var(--h-ctl); }
+  .mdv-base-detail { overflow-wrap: anywhere; }
   .mdv-list-foot { padding: 8px var(--pad-x) 10px; border-top: 1px solid var(--line-soft); }
   .mdv-detail { min-width: 0; }
   .mdv-back { display: none; margin-bottom: 10px; }
@@ -1537,8 +1634,34 @@ body[data-view="config"] #toasts { bottom: 84px; }
 /* ── 积分构成 ───────────────────────────────────────────────────────
    到期分布 + 账号对比 + 逐包明细。视觉上刻意比账号池更"轻"：
    只有色块，没有重边框。 */
-  /* auto-fill + 等宽轨道：5 张卡时最后一张不再被 flex 拉满整行（错误卡尤其明显） */
-  .pk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+  /* 主从：左侧账号卡片列表（独立滚动），右侧当前账号逐包明细。
+     这样点选账号后明细始终在同一屏，不会再排在一整屏卡片下面。 */
+  .pk-split { display: grid; grid-template-columns: minmax(250px, 360px) minmax(0, 1fr);
+    gap: 16px; align-items: start; }
+  .pk-list { display: flex; flex-direction: column; gap: 8px; max-height: 560px;
+    overflow: auto; padding-right: 4px; }
+  .pk-detail { min-width: 0; border-left: 1px solid var(--line-soft); padding-left: 16px; }
+  .pk-detail-hd { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px;
+    margin-bottom: 8px; }
+  .pk-detail-hd h3 { font-size: var(--fs-title); }
+  .pk-detail-hd .note { margin-left: auto; }
+  .pk-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 9px var(--pad-x); border-bottom: 1px solid var(--line-soft);
+    background: color-mix(in srgb, var(--warn) 7%, var(--surface-2));
+    font-size: var(--fs-meta); color: var(--ink-2); }
+  .pk-banner[hidden] { display: none; }
+  .pk-empty { padding: 24px 12px; text-align: center; color: var(--ink-3); }
+  .pk-empty .big { font-size: var(--fs-title); font-weight: 650; color: var(--ink);
+    margin-bottom: 6px; }
+  .pk-empty .d { max-width: 560px; margin: 0 auto 12px; line-height: 1.6; }
+  .pk-empty .cta { display: flex; justify-content: center; gap: 8px; }
+  .pk-detail .tbl-wrap { max-height: 560px; overflow: auto; }
+  .pk-detail .tbl-wrap thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-2); }
+  @media (max-width: 1180px) {
+    .pk-split { grid-template-columns: minmax(0, 1fr); }
+    .pk-detail { border-left: 0; padding-left: 0; }
+    .pk-list { max-height: none; }
+  }
   .pk-card.on { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); box-shadow: var(--sh-2); }
   .pk-card[role="button"] { cursor: pointer; }
   .pk-card[role="button"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -1553,6 +1676,7 @@ body[data-view="config"] #toasts { bottom: 84px; }
     margin-top: 9px; background: var(--surface-2); }
   .pk-card .mixbar i { display: block; height: 100%; }
   .pk-card .err { color: var(--warn); font-size: var(--fs-meta); }
+  .pk-card .pk-state-note { margin-top: 7px; color: var(--ink-3); font-size: var(--fs-label); }
   .pk-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px;
     font-size: var(--fs-label); color: var(--ink-3); }
   .pk-legend span { display: flex; align-items: center; gap: 5px; }
@@ -1910,15 +2034,15 @@ button.ghost.danger:hover:not(:disabled) {
 
       <div class="box">
         <header>
-          <h3>账号池<span class="hint">CN / Global 分域 · 可按域筛选</span></h3>
+          <h3>账号池<span class="hint">CN / Global 双栏分屏 · 可切换只看单域</span></h3>
           <span class="grow"></span>
           <span class="note" id="accNote"></span>
         </header>
         <!-- 账号池工具栏：先分域筛选，再放全池动作。按钮从 header 移到这里，
-             1024 下 header 不再被 7 个按钮挤成两行；域筛选只影响表格，不影响顶部 KPI。 -->
+             1024 下 header 不再被 7 个按钮挤成两行；域筛选只影响账号列表，不影响顶部 KPI。 -->
         <div class="acct-bar">
-          <span class="vtabs" id="accRealmTabs" role="group" aria-label="按域筛选账号">
-            <button type="button" data-realm="" class="on" aria-pressed="true" aria-controls="accBody" title="显示全部账号（CN + Global）">全部<span class="cnt" id="accCntAll"></span></button>
+          <span class="vtabs" id="accRealmTabs" role="group" aria-label="按域查看账号">
+            <button type="button" data-realm="" class="on" aria-pressed="true" aria-controls="accBody" title="CN / Global 双栏同时显示">全部<span class="cnt" id="accCntAll"></span></button>
             <button type="button" data-realm="cn" aria-pressed="false" aria-controls="accBody" title="只看国内版账号；签到 / 旅行 / 补偿仅 CN 适用">CN<span class="cnt" id="accCntCn"></span></button>
             <button type="button" data-realm="global" aria-pressed="false" aria-controls="accBody" title="只看国际版账号；国际版无 CN 签到 / 旅行 / 补偿">Global<span class="cnt" id="accCntGl"></span></button>
           </span>
@@ -1932,19 +2056,10 @@ button.ghost.danger:hover:not(:disabled) {
             <button class="xs" id="btnKeepaliveAll" title="全池 token 保活，含国际版（仅刷临期，串行）">全部保活</button>
           </div>
         </div>
-        <!-- 账号池：19 行 ≈ 1140px，整页滚两屏就丢表头。挂 .tall 让它自带滚动条
-             （sticky 表头只在自带滚动容器里生效，见 .tbl-wrap.tall 注释），
-             高度在 .acct-tall 里按「统计卡 + 到期提醒 + 卡片头 + 工具栏」预留约 360px。 -->
-        <div class="tbl-wrap tall acct-tall">
-        <table class="acc pool">
-          <thead><tr>
-            <th class="mark" scope="col" aria-hidden="true"></th>
-            <th scope="col">账号</th><th scope="col">状态</th><th scope="col" class="num">积分</th>
-            <th scope="col" class="num">成功 / 失败</th><th scope="col" class="num">在途</th><th scope="col">用量</th><th scope="col" class="num">最近成功</th><th scope="col" class="c-acts"><span class="sr-only">操作</span></th>
-          </tr></thead>
-          <tbody id="accBody"></tbody>
-        </table>
-        </div>
+        <!-- 账号池：CN / Global 各一栏，各自独立滚动。每栏 5 个数据列，
+             「成功/失败、最近成功」收进账号副行，「在途」收进状态格，操作列只留
+             一个主操作 + ⋯ 菜单，保证 1440 宽下两栏都不横向滚动。 -->
+        <div id="accBody" class="acct-split" role="region" aria-label="账号池"></div>
       </div>
 
       <div class="box">
@@ -2034,6 +2149,7 @@ button.ghost.danger:hover:not(:disabled) {
             <option value="none">无积分样本</option>
           </select>
           <select id="mdSort" aria-label="排序方式">
+            <option value="usage" selected>使用频率 高 → 低（默认）</option>
             <option value="default">推荐（目录顺序）</option>
             <option value="spend">区间扣费 高 → 低</option>
             <option value="priceout">输出价 低 → 高</option>
@@ -2044,6 +2160,14 @@ button.ghost.danger:hover:not(:disabled) {
             <option value="name">模型 ID A → Z</option>
           </select>
           <span class="fbar-end"><span class="note" id="mdCount"></span><button class="xs ghost" id="mdReset" title="清空全部筛选条件">重置</button></span>
+        </div>
+        <div class="fbar mdv-basebar" id="mdBaseBar">
+          <label class="mdv-base"><span class="lb">基准定价模型</span>
+            <select id="mdBase" aria-label="基准定价模型"></select>
+          </label>
+          <span class="note" id="mdBaseNote">—</span>
+          <span class="grow"></span>
+          <span class="note">相对倍率按当前生效上游积分倍率折算 · 实测有效价比值见详情</span>
         </div>
       </div>
 
@@ -2090,7 +2214,7 @@ button.ghost.danger:hover:not(:disabled) {
         </div>
       </div>
 
-      <div class="box">
+      <div class="box" id="pkBox">
         <header>
           <h3>账号对比</h3>
           <span class="grow"></span>
@@ -2102,9 +2226,14 @@ button.ghost.danger:hover:not(:disabled) {
           </select>
           <button class="xs" id="btnPk">刷新</button>
         </header>
-        <div class="pad"><div class="pk-grid" id="pkSummary"></div></div>
+        <div class="pk-banner" id="pkBanner" hidden></div>
+        <div class="pad">
+          <div class="pk-split">
+            <div class="pk-list" id="pkSummary" aria-label="账号对比列表"></div>
+            <div class="pk-detail" id="pkDetail" aria-label="当前账号逐包明细"></div>
+          </div>
+        </div>
       </div>
-      <div id="pkDetail"></div>
 
       <div class="box">
         <header>
