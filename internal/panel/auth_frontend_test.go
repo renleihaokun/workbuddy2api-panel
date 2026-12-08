@@ -75,3 +75,53 @@ func TestIndexAPIKeyFieldIsWriteOnly(t *testing.T) {
 		}
 	}
 }
+
+// 控制台安全密码字段必须独立在 secForm 中，不能放进 cfgForm；配置文本字段须禁用自动填充，
+// 防止浏览器把面板凭据/网址自动填进 upstream.user_agent 并在保存配置时发出。
+func TestSecurityFormDecoupledFromConfigForm(t *testing.T) {
+	body := string(indexHTML)
+	secStart := strings.Index(body, `<form id="secForm">`)
+	cfgStart := strings.Index(body, `<form id="cfgForm" autocomplete="off">`)
+	if secStart < 0 || cfgStart < 0 {
+		t.Fatalf("missing secForm (%d) or cfgForm autocomplete=off (%d)", secStart, cfgStart)
+	}
+	secEnd := strings.Index(body[secStart:], "</form>")
+	cfgEnd := strings.Index(body[cfgStart:], "</form>")
+	if secEnd < 0 || cfgEnd < 0 {
+		t.Fatal("unclosed secForm or cfgForm")
+	}
+	secForm := body[secStart : secStart+secEnd]
+	cfgForm := body[cfgStart : cfgStart+cfgEnd]
+
+	for _, id := range []string{`id="secCurrent"`, `id="secNew"`, `id="secNew2"`, `id="btnSecSave"`} {
+		if !strings.Contains(secForm, id) {
+			t.Errorf("secForm missing %s", id)
+		}
+		if strings.Contains(cfgForm, id) {
+			t.Errorf("cfgForm must not contain password security control %s", id)
+		}
+	}
+	for _, want := range []string{
+		`name="listen" placeholder=`,
+		`name="user_agent" placeholder=`,
+		`name="client_version" placeholder=`,
+		`name="cli_version" placeholder=`,
+		`name="prompt_file" placeholder=`,
+		`name="checkin_hours" placeholder=`,
+		`name="domestic_account_order" placeholder=`,
+		`name="soft_rate" placeholder=`,
+	} {
+		idx := strings.Index(cfgForm, want)
+		if idx < 0 {
+			t.Errorf("cfgForm missing %q", want)
+			continue
+		}
+		end := strings.Index(cfgForm[idx:], ">")
+		if end < 0 || !strings.Contains(cfgForm[idx:idx+end], `autocomplete="off"`) {
+			t.Errorf("cfgForm control %q must set autocomplete=\"off\"", want)
+		}
+	}
+	if !strings.Contains(cfgForm, `id="cfgKey" type="password" placeholder="留空保持不变" autocomplete="new-password"`) {
+		t.Error("cfgKey must use autocomplete=\"new-password\" to avoid credential autofill into cfgForm")
+	}
+}

@@ -786,7 +786,14 @@ func TestConfigFormMatchesCFGMap(t *testing.T) {
 	}
 
 	// 1) 表单里的每个 name 都要有 CFG_MAP 条目（否则收集/回填都拿不到它）。
-	form := html[strings.Index(html, `<form id="cfgForm">`):]
+	cfgIdx := strings.Index(html, `<form id="cfgForm"`)
+	if cfgIdx < 0 {
+		t.Fatal("missing <form id=\"cfgForm\">")
+	}
+	form := html[cfgIdx:]
+	if gt := strings.Index(form, ">"); gt >= 0 {
+		form = form[gt+1:]
+	}
 	form = form[:strings.Index(form, "</form>")]
 	names := map[string]bool{}
 	for _, m := range regexp.MustCompile(`name="([a-z_0-9]+)"`).FindAllStringSubmatch(form, -1) {

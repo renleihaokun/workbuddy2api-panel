@@ -42,7 +42,7 @@ import (
 )
 
 // appVersion 网关版本（fork 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.38.0-panel"
+const appVersion = "1.38.1-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -551,13 +551,11 @@ func main() {
 	sch.StartBalanceRefresh(ctx, cfg.BalanceRefreshInterval)
 	sch.StartTaskSweep(ctx, cfg.TaskSweepInterval)
 
-	// 启动即预热模型积分倍率表：倍率只在 FetchModels/FetchGlobalModelInfos 成功时
-	// 填充（两者均懒触发），重启后到首次 /v1/models 或面板模型页被访问之前，
-	// ModelRate 恒返回空串——积分保底的目录兜底在这段空窗期内形同虚设，触底号
-	// 会被当成「收费未知」放行并打穿（实测：重启后 2 分钟，97 分的账号打收费
-	// 模型归零；倍率表当时尚未建立）。
-	// 异步执行：不阻塞监听启动；失败仅记日志（下一轮懒触发或本轮重试仍可补上）。
-	go warmModelRates(ctx, up, p)
+	// 启动即预热并周期刷新模型目录与积分倍率表：倍率/目录只在 FetchModels / RefreshGlobalModelInfos
+	// 成功时写入，若长时间无人访问 /v1/models 或面板模型页，catalogTTL 过期会让
+	// CatalogModelState 回落 CatalogUnknown，进而阻断跨域模型回退（cross_domain_model_fallback）。
+	// 异步执行：不阻塞监听启动；失败仅记日志，45m 周期循环会持续保活。
+	go startModelCatalogRefresh(ctx, up, p, modelCatalogRefreshInterval, modelCatalogRefreshCooldown)
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,
@@ -598,41 +596,94 @@ func main() {
 	log.Printf("bye")
 }
 
-// warmModelRates 启动预热各域模型积分倍率表（供积分保底的目录兜底判定）。
-//
-// 为什么需要：倍率表只在 FetchModels（CN）/ FetchGlobalModelInfos（global）成功时
-// 填充，两者都是懒触发（被 /v1/models 或面板模型页访问才跑）。重启后到首次触发
-// 之间的空窗期里 ModelRate 恒返回空串，保底的目录兜底判不出收费，触底号会被
-// 当成「收费未知」放行并打穿（实测：重启后 2 分钟，97 分的账号打收费模型归零）。
-//
-// 失败处理：单域失败只记 WARN（不阻塞、不致命——后续懒触发仍会补上）；global 域
-// 仅在其路由开关开启时预热（逃生门关锁时按 CN 处理，无需探测）。
-func warmModelRates(ctx context.Context, up *upstream.Client, p *pool.Pool) {
-	// 预热不得拖住进程退出：ctx 取消（SIGINT/SIGTERM）时立刻放弃剩余域。
-	if ctx.Err() != nil {
+const (
+	// modelCatalogRefreshInterval / modelCatalogRefreshCooldown 后台周期保活模型目录
+	// 与积分倍率表的频率与防抖窗口：小于 catalogTTL（2h）与 globalModelsTTL（1h），
+	// 确保整夜无 /v1/models 流量时跨域模型回退依然持有有效目录快照。
+	modelCatalogRefreshInterval = 45 * time.Minute
+	modelCatalogRefreshCooldown = 30 * time.Minute
+	// maxWarmAccountsPerRealm 单域预热/保活最多顺延尝试的账号数：首号失败时容错到下一号，
+	// 同时避免上游全区 5xx 时一次打遍全池。
+	maxWarmAccountsPerRealm = 2
+)
+
+// startModelCatalogRefresh 启动立即预热各域模型目录与倍率表，并按 interval 周期刷新。
+func startModelCatalogRefresh(ctx context.Context, up *upstream.Client, p *pool.Pool, interval, cooldown time.Duration) {
+	warmModelRatesWithCooldown(ctx, up, p, cooldown)
+	if interval <= 0 {
 		return
 	}
-	// CN：有可用 CN 账号才拉（与面板 models 同口径，避免无谓上游调用）。
-	if uids := p.AvailableUIDsForRealm("cn"); len(uids) > 0 {
-		if a := p.AuthByUID(uids[0]); a != nil {
-			if _, err := up.FetchModels(a); err != nil {
-				log.Printf("WARN: [upstream] warm model rates (cn): %v", err)
-			} else {
-				log.Printf("[upstream] warm model rates: cn ok")
-			}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			warmModelRatesWithCooldown(ctx, up, p, cooldown)
 		}
 	}
-	// global：独立目录端点（workbuddy.ai），倍率按 "global" 域键存储。
+}
+
+// warmModelRates 启动预热各域模型积分倍率表与名字快照（供积分保底与跨域模型回退判定）。
+func warmModelRates(ctx context.Context, up *upstream.Client, p *pool.Pool) {
+	warmModelRatesWithCooldown(ctx, up, p, modelCatalogRefreshCooldown)
+}
+
+func warmModelRatesWithCooldown(ctx context.Context, up *upstream.Client, p *pool.Pool, cooldown time.Duration) {
+	// 预热不得拖住进程退出：ctx 取消（SIGINT/SIGTERM）时立刻放弃剩余域。
+	if ctx.Err() != nil || up == nil || p == nil {
+		return
+	}
+	// CN：优先选首个可用账号，失败时顺延至第 2 个可用账号（RefreshCNModels 带单飞与防抖）。
+	if uids := p.AvailableUIDsForRealm("cn"); len(uids) > 0 {
+		var lastErr error
+		okCN := false
+		tried := 0
+		for _, uid := range uids {
+			if ctx.Err() != nil || tried >= maxWarmAccountsPerRealm {
+				break
+			}
+			a := p.AuthByUID(uid)
+			if a == nil {
+				continue
+			}
+			tried++
+			if _, err := up.RefreshCNModels(a, cooldown); err != nil {
+				lastErr = err
+				continue
+			}
+			log.Printf("[upstream] warm model rates: cn ok")
+			okCN = true
+			break
+		}
+		if !okCN && lastErr != nil {
+			log.Printf("WARN: [upstream] warm model rates (cn): %v", lastErr)
+		}
+	}
+	// global：必须走 RefreshGlobalModelInfos（cooldown < 45m 周期），绕开 FetchGlobalModelInfos
+	// 的 1h 内存缓存命中早退（早退不会刷新 storeCatalogNames 时间戳）；首号失败顺延第 2 号。
 	if up.GlobalEnabled && ctx.Err() == nil {
 		if uids := p.AvailableUIDsForRealm("global"); len(uids) > 0 {
-			if a := p.AuthByUID(uids[0]); a != nil {
-				// FetchGlobalModelInfos 无错误返回（内部负缓存自行节流），
-				// 仅按结果条数判断是否拿到目录。
-				if infos := up.FetchGlobalModelInfos(a); len(infos) == 0 {
-					log.Printf("WARN: [upstream] warm model rates (global): empty model list")
-				} else {
-					log.Printf("[upstream] warm model rates: global ok (%d models)", len(infos))
+			okGL := false
+			tried := 0
+			for _, uid := range uids {
+				if ctx.Err() != nil || tried >= maxWarmAccountsPerRealm {
+					break
 				}
+				a := p.AuthByUID(uid)
+				if a == nil {
+					continue
+				}
+				tried++
+				if infos := up.RefreshGlobalModelInfos(a, cooldown); len(infos) > 0 {
+					log.Printf("[upstream] warm model rates: global ok (%d models)", len(infos))
+					okGL = true
+					break
+				}
+			}
+			if !okGL && tried > 0 {
+				log.Printf("WARN: [upstream] warm model rates (global): empty model list")
 			}
 		}
 	}

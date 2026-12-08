@@ -245,3 +245,49 @@ func TestModelsSequentialProbesAndSharedCache(t *testing.T) {
 		t.Fatalf("CNModelsCached 异常: len=%d at=%v", len(cached), at)
 	}
 }
+
+// TestRefreshCNModelsFailureDoesNotUpdateLastRefresh 回归：FetchModels 失败时不得写入
+// cnModels.lastRefresh，否则冷却窗口内的后续重试会静默命中缓存、返回 err==nil 并掩盖真实故障。
+func TestRefreshCNModelsFailureDoesNotUpdateLastRefresh(t *testing.T) {
+	var failMode atomic.Bool
+	var calls atomic.Int32
+	c := testClient(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if failMode.Load() {
+			return jsonResp(500, `{"code":500,"msg":"upstream down"}`), nil
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v3/config"):
+			return jsonResp(200, `{"code":0,"data":{"models":[{"id":"glm-5.3","name":"GLM-5.3"}]}}`), nil
+		case strings.HasSuffix(r.URL.Path, "/console/enterprises/personal/models"):
+			return jsonResp(200, `{"code":0,"data":{"models":[{"id":"glm-5.3","name":"GLM-5.3"}],"agents":[{"name":"cli","models":["glm-5.3"]}]}}`), nil
+		default:
+			return jsonResp(404, `{}`), nil
+		}
+	})
+	c.SetLegacyCatalogProbe(false)
+	acct := &auth.Auth{AccessToken: "at", UID: "cn-1"}
+
+	if infos, err := c.RefreshCNModels(acct, time.Minute); err != nil || len(infos) == 0 {
+		t.Fatalf("initial RefreshCNModels: infos=%d err=%v", len(infos), err)
+	}
+	// 使 lastRefresh 超过 minCooldown，同时开启失败注入。
+	c.cnModels.Lock()
+	c.cnModels.lastRefresh = time.Now().Add(-5 * time.Minute)
+	c.cnModels.Unlock()
+	failMode.Store(true)
+
+	if _, err := c.RefreshCNModels(acct, time.Minute); err == nil {
+		t.Fatal("expected RefreshCNModels error when upstream returns 500")
+	}
+
+	// 失败后紧接着恢复上游并立即再试：由于上次失败未写入 lastRefresh，本轮不得被冷却跳过。
+	failMode.Store(false)
+	before := calls.Load()
+	if infos, err := c.RefreshCNModels(acct, time.Minute); err != nil || len(infos) == 0 {
+		t.Fatalf("retry RefreshCNModels after failure: infos=%d err=%v", len(infos), err)
+	}
+	if calls.Load() <= before {
+		t.Fatalf("expected immediate retry after failed refresh to probe upstream (calls stayed %d)", before)
+	}
+}

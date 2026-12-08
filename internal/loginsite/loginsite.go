@@ -35,7 +35,7 @@ const (
 
 // 站点标识（对外 API / CLI `--site` 取值）。
 const (
-	SiteCN        = "cn"        // 国内站：API copilot.tencent.com，官网/X-Domain www.workbuddy.cn
+	SiteCN        = "cn"        // 国内站：登录 API 与官网/X-Domain 均为 www.workbuddy.cn
 	SiteIntl      = "intl"      // 官方国际站：www.codebuddy.ai
 	SiteWorkBuddy = "workbuddy" // 桌面端国际站：www.workbuddy.ai
 )
@@ -83,9 +83,10 @@ func BuildRPCUserAgent(brand, clientVer, cliVer string) string {
 
 var (
 	siteCN = Site{
-		ID:         SiteCN,
-		Realm:      RealmCN,
-		API:        "https://copilot.tencent.com",
+		ID:    SiteCN,
+		Realm: RealmCN,
+		// copilot.tencent.com/login 会 302 重定向到 www.codebuddy.cn，改走 www.workbuddy.cn 原生 OAuth 端点
+		API:        "https://www.workbuddy.cn",
 		Origin:     "https://www.workbuddy.cn",
 		Platform:   DefaultPlatformCN,
 		Brand:      DefaultProductCN,

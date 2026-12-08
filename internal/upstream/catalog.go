@@ -47,9 +47,9 @@ func (s CatalogState) String() string {
 	}
 }
 
-// catalogTTL 名字快照有效期。取 1h（与 global 目录探测缓存同量级）：
-// 目录增删模型是小时级事件，比这更旧的名字集合不该再决定请求路由。
-const catalogTTL = time.Hour
+// catalogTTL 名字快照有效期。取 2h（配合服务端 45m 周期后台刷新）：
+// 目录增删模型是小时级事件，在无 /v1/models 流量时靠后台周期刷新续期；超过 2h 未刷新才回落 Unknown。
+const catalogTTL = 2 * time.Hour
 
 // catalogEntry 单域名字快照。
 type catalogEntry struct {

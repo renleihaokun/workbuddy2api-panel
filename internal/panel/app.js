@@ -722,7 +722,13 @@ $('btnSecSave').onclick = async () => {
   }
 };
 
-// 安全卡片在 cfgForm 内部：回车会触发配置表单提交而不是改密码，这里显式拦截。
+// 安全卡片独立表单 secForm：拦截原生提交，回车等价点击 btnSecSave，且不干扰 cfgForm。
+if ($('secForm')) {
+  $('secForm').onsubmit = ev => {
+    ev.preventDefault();
+    $('btnSecSave').click();
+  };
+}
 [$('secCurrent'), $('secNew'), $('secNew2')].forEach(el => {
   if (!el) return;
   el.addEventListener('keydown', ev => {

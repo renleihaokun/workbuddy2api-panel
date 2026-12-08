@@ -56,10 +56,12 @@ var GlobalModelNames = []string{
 // Mutex 内嵌，与 modelList 无并发读路径竞争（唯一读写点本文件内）。
 type fetchGlobalModelsCache struct {
 	sync.Mutex
-	names    []string    // 成功缓存：并集模型名（已去重）；nil = 未探测/失败
-	infos    []ModelInfo // 成功缓存：对象形态的全字段条目（窄表/失败形态为 nil）
-	fetched  time.Time
-	lastFail time.Time
+	names         []string    // 成功缓存：并集模型名（已去重）；nil = 未探测/失败
+	infos         []ModelInfo // 成功缓存：对象形态的全字段条目（窄表/失败形态为 nil）
+	fetched       time.Time
+	lastFail      time.Time
+	lastRefresh   time.Time
+	lastRefreshOK bool
 }
 
 // globalModelsTTL / globalModelsFailCooldown 探测缓存时长：成功 1h，失败 5min 负缓存。
@@ -117,23 +119,50 @@ func (c *Client) GlobalModelInfosCached(ttl time.Duration) ([]ModelInfo, time.Ti
 	return out, c.globalModels.fetched
 }
 
-// RefreshGlobalModelInfos 面板手动刷新 global 模型目录（带 minCooldown 防抖；若近期已刷新直接复用缓存）。
+// RefreshGlobalModelInfos 面板/后台周期刷新 global 模型目录（带 Coalescer 单飞合并与
+// minCooldown 防抖；若近期已刷新直接复用缓存）。
 func (c *Client) RefreshGlobalModelInfos(a *auth.Auth, minCooldown time.Duration) []ModelInfo {
 	if c == nil || !c.globalOn(a) {
 		return nil
 	}
-	c.globalModels.Lock()
-	if minCooldown > 0 && len(c.globalModels.infos) > 0 && !c.globalModels.fetched.IsZero() && time.Since(c.globalModels.fetched) < minCooldown {
-		out := make([]ModelInfo, len(c.globalModels.infos))
-		copy(out, c.globalModels.infos)
+	var out []ModelInfo
+	var ran bool
+	c.globalModelsRefreshRun.Do(func() {
+		ran = true
+		c.globalModels.Lock()
+		recentAt := c.globalModels.lastRefresh
+		if c.globalModels.fetched.After(recentAt) {
+			recentAt = c.globalModels.fetched
+		}
+		recent := minCooldown > 0 && (len(c.globalModels.infos) > 0 || len(c.globalModels.names) > 0) &&
+			!recentAt.IsZero() && time.Since(recentAt) < minCooldown
+		cached := c.globalModels.infos
 		c.globalModels.Unlock()
-		return out
+		if recent {
+			c.globalModels.Lock()
+			c.globalModels.lastRefreshOK = len(cached) > 0
+			c.globalModels.Unlock()
+			if len(cached) > 0 {
+				out = make([]ModelInfo, len(cached))
+				copy(out, cached)
+			}
+			return
+		}
+		var names []string
+		names, out = c.probeAndStoreGlobalModels(a, true)
+		c.globalModels.Lock()
+		c.globalModels.lastRefreshOK = len(names) > 0
+		c.globalModels.Unlock()
+	})
+	if !ran {
+		c.globalModels.Lock()
+		if c.globalModels.lastRefreshOK && len(c.globalModels.infos) > 0 {
+			out = make([]ModelInfo, len(c.globalModels.infos))
+			copy(out, c.globalModels.infos)
+		}
+		c.globalModels.Unlock()
 	}
-	// 清空过期时间戳以触发一轮顺序重探。
-	c.globalModels.fetched = time.Time{}
-	c.globalModels.lastFail = time.Time{}
-	c.globalModels.Unlock()
-	return c.FetchGlobalModelInfos(a)
+	return out
 }
 
 // fetchGlobalModelsOnce 单次探测决策（缓存命中/负缓存/触发探测），返回 (names, infos)。
@@ -158,13 +187,17 @@ func (c *Client) fetchGlobalModelsOnce(a *auth.Auth) (names []string, infos []Mo
 	}
 	c.globalModels.Unlock()
 
+	return c.probeAndStoreGlobalModels(a, false)
+}
+
+// probeAndStoreGlobalModels 执行一次 global 目录探测并写回缓存（失败只更新负缓存，
+// 保留既有在效期内/旧缓存，避免后台刷新瞬时失败清空在线目录）。
+func (c *Client) probeAndStoreGlobalModels(a *auth.Auth, markRefresh bool) ([]string, []ModelInfo) {
 	names, infos, efforts, defaults, err := c.probeGlobalModels(a)
 	if err != nil || len(names) == 0 {
-		// 探测失败：负缓存 + 返回 nil（effort 桶不写，prepareBody 走 globalEffortMap 静态兜底）。
+		// 探测失败：记负缓存 + 返回 nil（不覆盖既有 names/infos/fetched，也不更新 lastRefresh）。
 		c.globalModels.Lock()
 		c.globalModels.lastFail = time.Now()
-		c.globalModels.names = nil
-		c.globalModels.infos = nil
 		c.globalModels.Unlock()
 		// 通道事件（反代通道看板）：global 目录探测失败 = 通道可用性下降的信号，
 		// 与请求成败无关（不影响正在跑的对话，但会让跨域回退失去目录依据）。
@@ -191,10 +224,14 @@ func (c *Client) fetchGlobalModelsOnce(a *auth.Auth) (names []string, infos []Mo
 		merged = append(merged, id)
 	}
 
+	now := time.Now()
 	c.globalModels.Lock()
 	c.globalModels.names = merged
 	c.globalModels.infos = infos
-	c.globalModels.fetched = time.Now()
+	c.globalModels.fetched = now
+	if markRefresh {
+		c.globalModels.lastRefresh = now
+	}
 	c.globalModels.lastFail = time.Time{}
 	c.globalModels.Unlock()
 	// 名字快照（catalog.go）：同名模型跨域回退的目录判据（与 CN 侧同口径）。

@@ -880,9 +880,10 @@ type Client struct {
 
 	// cnModels 缓存最近一次成功的 CN 模型目录探测结果（供 /v1/models 与面板共享，
 	// 避免切页或重复点击直接穿透打上游；FetchModels 仍按需更新本缓存）。
-	cnModels         cnModelsCache
-	modelsRefreshRun batch.Coalescer
-	probeGapEnabled  atomic.Bool
+	cnModels               cnModelsCache
+	modelsRefreshRun       batch.Coalescer
+	globalModelsRefreshRun batch.Coalescer
+	probeGapEnabled        atomic.Bool
 
 	// catalog 每域最近一次成功探测的模型名快照（见 catalog.go）：同名模型跨域
 	// 回退用它回答「另一域到底有没有这个模型」，只读、不触发上游探测。
@@ -1874,9 +1875,11 @@ func (c *Client) RefreshCNModels(a *auth.Auth, minCooldown time.Duration) ([]Mod
 			return
 		}
 		out, err = c.FetchModels(a)
-		c.cnModels.Lock()
-		c.cnModels.lastRefresh = time.Now()
-		c.cnModels.Unlock()
+		if err == nil && len(out) > 0 {
+			c.cnModels.Lock()
+			c.cnModels.lastRefresh = time.Now()
+			c.cnModels.Unlock()
+		}
 	})
 	if len(out) == 0 && err == nil {
 		if cached, _ := c.CNModelsCached(0); len(cached) > 0 {

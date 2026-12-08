@@ -54,7 +54,7 @@
 
 **RPC/REST**：`Accept: application/json, text/plain, */*`、`X-Product: SaaS`、RPC 族 UA、`X-Client-*`（CN `WorkBuddy` / global `workbuddy-ai`）。**不带** Origin/Referer/Accept-Language/X-Requested-With/X-CodeBuddy-Request。
 
-**OAuth 登录三端点**（`plugin/auth/state`、`auth/token`、`login/account`，见 `internal/loginsite`）：与桌面端 RPC 族对齐（`platform=workbuddy` / `workbuddy-ai`、RPC 族 UA、`X-Product: SaaS`、`X-Request-ID`、`X-No-*` 哨兵、`auth/state` 附 `X-Custom-Channel-Id: unknown` 与可选 `X-Device-Token`），不再发送遗留的 `CLI/2.63.2 CodeBuddy/2.63.2` 或 `Origin: https://www.codebuddy.cn`；授权 URL 自动补全 `version` 与 `loginSessionId`（CN）。
+**OAuth 登录三端点**（`plugin/auth/state`、`auth/token`、`login/account`，见 `internal/loginsite`）：CN 默认直连 `www.workbuddy.cn`（避免 `copilot.tencent.com/login` 302 重定向到 `www.codebuddy.cn`），与桌面端 RPC 族对齐（`platform=workbuddy` / `workbuddy-ai`、RPC 族 UA、`X-Product: SaaS`、`X-Request-ID`、`X-No-*` 哨兵、`auth/state` 附 `X-Custom-Channel-Id: unknown` 与可选 `X-Device-Token`），不再发送遗留的 `CLI/2.63.2 CodeBuddy/2.63.2` 或 `Origin: https://www.codebuddy.cn`；授权 URL 自动补全 `version` 与 `loginSessionId`（CN）。
 
 **billing**：axios UA、`X-Request-ID`（随机 32 hex）、`X-Domain`、`X-Tenant-Id`（企业号）、`X-Client-*`。
 

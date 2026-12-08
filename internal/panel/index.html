@@ -2327,30 +2327,8 @@ button.ghost.danger:hover:not(:disabled) {
 
     <!-- 配置 -->
     <section class="view" id="view-config" hidden>
-      <form id="cfgForm">
-        <div class="box">
-          <header><h3>服务</h3><span class="grow"></span><span class="note" id="cfgPath"></span></header>
-          <div class="pad">
-            <div class="grid2">
-              <label class="fld"><span class="lb">监听地址</span>
-                <input name="listen" placeholder=":7863">
-                <span class="hint">改动需重启进程</span></label>
-              <label class="fld"><span class="lb">API 密钥 <span class="note" id="cfgKeyState">—</span></span>
-                <div class="inline"><input name="api_key" id="cfgKey" type="password" placeholder="留空保持不变" autocomplete="off" spellcheck="false">
-                <button type="button" class="xs" id="btnEye">显示</button>
-                <button type="button" class="xs" id="btnGenKey">生成</button></div>
-                <span class="hint">只用于 <code>/v1</code> 与 <code>/status</code>；不再用于控制台登录。留空 = 不修改</span></label>
-            </div>
-            <!-- v5：这一项原来是整行 label.fld，1–2 位数的输入框被拉到 1112px。
-                 放进 .grid2 并用 .fld-num 收口，现在只有 180px。 -->
-            <div class="grid2">
-              <label class="fld fld-num"><span class="lb">单账号明细默认展示条数</span>
-                <input name="package_detail_limit" type="number" min="1" placeholder="5">
-                <span class="hint">积分构成页按最早到期展示，其余未用完包聚合</span></label>
-            </div>
-          </div>
-        </div>
-
+      <!-- 独立密码表单：避免浏览器把“修改控制台密码”的自动保存/回填误绑定到 cfgForm 里的 user_agent 等文本字段 -->
+      <form id="secForm">
         <div class="box">
           <header><h3>控制台安全</h3><span class="grow"></span><span class="note" id="secMode">—</span></header>
           <div class="pad">
@@ -2372,6 +2350,31 @@ button.ghost.danger:hover:not(:disabled) {
             </div>
           </div>
         </div>
+      </form>
+
+      <form id="cfgForm" autocomplete="off">
+        <div class="box">
+          <header><h3>服务</h3><span class="grow"></span><span class="note" id="cfgPath"></span></header>
+          <div class="pad">
+            <div class="grid2">
+              <label class="fld"><span class="lb">监听地址</span>
+                <input name="listen" placeholder=":7863" autocomplete="off" spellcheck="false">
+                <span class="hint">改动需重启进程</span></label>
+              <label class="fld"><span class="lb">API 密钥 <span class="note" id="cfgKeyState">—</span></span>
+                <div class="inline"><input name="api_key" id="cfgKey" type="password" placeholder="留空保持不变" autocomplete="new-password" spellcheck="false">
+                <button type="button" class="xs" id="btnEye">显示</button>
+                <button type="button" class="xs" id="btnGenKey">生成</button></div>
+                <span class="hint">只用于 <code>/v1</code> 与 <code>/status</code>；不再用于控制台登录。留空 = 不修改</span></label>
+            </div>
+            <!-- v5：这一项原来是整行 label.fld，1–2 位数的输入框被拉到 1112px。
+                 放进 .grid2 并用 .fld-num 收口，现在只有 180px。 -->
+            <div class="grid2">
+              <label class="fld fld-num"><span class="lb">单账号明细默认展示条数</span>
+                <input name="package_detail_limit" type="number" min="1" placeholder="5">
+                <span class="hint">积分构成页按最早到期展示，其余未用完包聚合</span></label>
+            </div>
+          </div>
+        </div>
 
         <div class="box">
           <header><h3>定时任务</h3></header>
@@ -2381,13 +2384,13 @@ button.ghost.danger:hover:not(:disabled) {
                 <label class="switch"><span class="lb">自动签到</span>
                   <input type="checkbox" name="checkin_enabled"></label>
                 <label class="fld fld-hours"><span class="lb">签到时点（小时，逗号分隔）</span>
-                  <input name="checkin_hours" placeholder="9, 21"></label>
+                  <input name="checkin_hours" placeholder="9, 21" autocomplete="off" spellcheck="false"></label>
               </div>
               <div>
                 <label class="switch"><span class="lb">Token 保活</span>
                   <input type="checkbox" name="keepalive_enabled"></label>
                 <label class="fld fld-hours"><span class="lb">保活时点（小时，逗号分隔）</span>
-                  <input name="keepalive_hours" placeholder="22"></label>
+                  <input name="keepalive_hours" placeholder="22" autocomplete="off" spellcheck="false"></label>
               </div>
             </div>
             <div class="hr"></div>
@@ -2396,14 +2399,14 @@ button.ghost.danger:hover:not(:disabled) {
                 <label class="switch"><span class="lb">猫猫旅行</span>
                   <input type="checkbox" name="travel_enabled"></label>
                 <label class="fld fld-hours"><span class="lb">旅行时点（小时，逗号分隔）</span>
-                  <input name="travel_hours" placeholder="9, 21">
+                  <input name="travel_hours" placeholder="9, 21" autocomplete="off" spellcheck="false">
                   <span class="hint">一趟派出 + 一趟领奖闭环</span></label>
               </div>
               <div>
                 <label class="switch"><span class="lb">活跃上报</span>
                   <input type="checkbox" name="activity_enabled"></label>
                 <label class="fld fld-hours"><span class="lb">上报时点（小时，逗号分隔）</span>
-                  <input name="activity_hours" placeholder="10">
+                  <input name="activity_hours" placeholder="10" autocomplete="off" spellcheck="false">
                   <span class="hint">点亮连登 + 解锁领养前置</span></label>
               </div>
             </div>
@@ -2419,7 +2422,7 @@ button.ghost.danger:hover:not(:disabled) {
               <label class="switch"><span class="lb">成长任务自动执行</span>
                 <input type="checkbox" name="growth_enabled" checked></label>
               <label class="fld fld-hours"><span class="lb">执行时点（小时，逗号分隔）</span>
-                <input name="growth_hours" placeholder="1">
+                <input name="growth_hours" placeholder="1" autocomplete="off" spellcheck="false">
                 <span class="hint">每日到点自动「扫描 + 执行全部待办」（Sequential 任务链零点解锁后自动推进，建议零点后）</span></label>
             </div>
             <div class="hr"></div>
@@ -2440,7 +2443,7 @@ button.ghost.danger:hover:not(:disabled) {
                 <input name="jitter_minutes" type="number" min="0" placeholder="45">
                 <span class="hint">默认 45；填 0 = 关闭</span></label>
               <label class="fld"><span class="lb">保活临期刷新阈值</span>
-                <input name="keepalive_renew_before" placeholder="168h">
+                <input name="keepalive_renew_before" placeholder="168h" autocomplete="off" spellcheck="false">
                 <span class="hint">默认 168h（7 天）；0 = 每次都刷</span></label>
             </div>
             <div class="hint">排程只精确到小时，而网关出口只有一个 IP——不抖动时全部账号会在同一整点做完全相同的动作（签到 / 上报 / 保活 / 夜猫子），上游不需要任何指纹就能把它们归到一起。开启后每个账号按 uid 稳定散列到该小时内的不同分钟（跨重启不漂、按自然日轮换）。<br>只影响<b>定时排程</b>：面板上手动点「立即签到 / 上报 / 保活」仍会立刻对全部账号执行。改动即时生效。</div>
@@ -2466,9 +2469,9 @@ button.ghost.danger:hover:not(:disabled) {
             </div>
             <div class="grid3">
               <label class="fld"><span class="lb">国内版账号顺序（UID）</span>
-                <input name="domestic_account_order" placeholder="uid1, uid2, uid3"></label>
+                <input name="domestic_account_order" placeholder="uid1, uid2, uid3" autocomplete="off" spellcheck="false"></label>
               <label class="fld"><span class="lb">国际版账号顺序（UID）</span>
-                <input name="international_account_order" placeholder="uid1, uid2, uid3"></label>
+                <input name="international_account_order" placeholder="uid1, uid2, uid3" autocomplete="off" spellcheck="false"></label>
             </div>
             <div class="hint">按地区独立热生效；未列出的账号按 UID 排序追加。指针按地区和模型分别保存。会话粘性、模型成本分层优先；有序策略等待冷却恢复，不提前试探。临时重试或在途占满不推进顺序耗尽的主账号。闲置与快过期积分权重仅用于加权随机。</div>
             <div class="grid3">
@@ -2492,24 +2495,24 @@ button.ghost.danger:hover:not(:disabled) {
             </div>
             <div class="grid3">
               <label class="fld"><span class="lb">软限流冷却基数</span>
-                <input name="soft_rate" placeholder="600s"></label>
+                <input name="soft_rate" placeholder="600s" autocomplete="off" spellcheck="false"></label>
               <label class="fld"><span class="lb">软冷却退避上限</span>
-                <input name="soft_rate_max" placeholder="2h"></label>
+                <input name="soft_rate_max" placeholder="2h" autocomplete="off" spellcheck="false"></label>
               <label class="fld"><span class="lb">熔断基础时长</span>
-                <input name="breaker_cooldown" placeholder="30m"></label>
+                <input name="breaker_cooldown" placeholder="30m" autocomplete="off" spellcheck="false"></label>
             </div>
             <div class="grid3">
               <label class="fld"><span class="lb">熔断退避上限</span>
-                <input name="breaker_cooldown_max" placeholder="6h"></label>
+                <input name="breaker_cooldown_max" placeholder="6h" autocomplete="off" spellcheck="false"></label>
               <label class="fld"><span class="lb">连败降权阈值</span>
                 <input name="degrade_threshold" type="number" min="1" placeholder="5">
                 <span class="hint">未知错误连败 N 次临时出池</span></label>
               <label class="fld"><span class="lb">连败降权时长</span>
-                <input name="degrade_cooldown" placeholder="10m"></label>
+                <input name="degrade_cooldown" placeholder="10m" autocomplete="off" spellcheck="false"></label>
             </div>
             <div class="grid3">
               <label class="fld"><span class="lb">连败降权上限</span>
-                <input name="degrade_cooldown_max" placeholder="2h"></label>
+                <input name="degrade_cooldown_max" placeholder="2h" autocomplete="off" spellcheck="false"></label>
               <label class="fld"><span class="lb">闲置补偿 / 小时</span>
                 <input name="idle_weight_per_hour" type="number" step="0.1" placeholder="0.5"></label>
               <label class="fld"><span class="lb">闲置补偿上限</span>
@@ -2517,22 +2520,22 @@ button.ghost.danger:hover:not(:disabled) {
             </div>
             <div class="grid3">
               <label class="fld"><span class="lb">成本探索窗口</span>
-                <input name="cost_explore_interval" placeholder="30m">
+                <input name="cost_explore_interval" placeholder="30m" autocomplete="off" spellcheck="false">
                 <span class="hint">垄断破除：免费层垄断时定期搭车探索未知号；0 关停</span></label>
               <label class="fld"><span class="lb">积分保底</span>
                 <input name="credit_floor" type="number" min="0" placeholder="100">
                 <span class="hint">余额低于此值不再接实测收费模型（保住免费模型可用）；0 关闭</span></label>
               <label class="fld"><span class="lb">快过期路由窗口</span>
-                <input name="expiring_soon" placeholder="168h">
+                <input name="expiring_soon" placeholder="168h" autocomplete="off" spellcheck="false">
                 <span class="hint">窗口内有快过期批次的账号选号权重 ×3（不排序、与金额无关）；0 关闭</span></label>
               <label class="fld"><span class="lb">会话粘性 TTL</span>
-                <input name="ttl" placeholder="30m">
+                <input name="ttl" placeholder="30m" autocomplete="off" spellcheck="false">
                 <span class="hint">改动需重启进程</span></label>
               <label class="fld"><span class="lb">批量掉号闸门阈值</span>
                 <input name="batch_dead_threshold" type="number" min="0" placeholder="3">
                 <span class="hint">窗口内判死 N 个号暂停定时任务，0 关闭</span></label>
               <label class="fld"><span class="lb">批量掉号统计窗口</span>
-                <input name="batch_dead_window" placeholder="10m">
+                <input name="batch_dead_window" placeholder="10m" autocomplete="off" spellcheck="false">
                 <span class="hint">默认 10m</span></label>
             </div>
             <label class="switch"><span class="lb">快过期积分优先</span>
@@ -2562,7 +2565,7 @@ button.ghost.danger:hover:not(:disabled) {
             <div class="hr"></div>
             <div class="grid2">
               <label class="fld"><span class="lb">出站 User-Agent</span>
-                <input name="user_agent" placeholder="留空 = 按 realm 自动（CN WorkBuddy/5.11.3…，global workbuddy-ai/5.11.7…）">
+                <input name="user_agent" placeholder="留空 = 按 realm 自动（CN WorkBuddy/5.11.3…，global workbuddy-ai/5.11.7…）" autocomplete="off" spellcheck="false">
                 <span class="hint">完全覆盖三族 UA；留空则 chat/RPC/billing 各自按真机形态。改动即时生效</span></label>
               <label class="fld"><span class="lb">出站身份模式</span>
                 <select name="identity_mode">
@@ -2573,10 +2576,10 @@ button.ghost.danger:hover:not(:disabled) {
             </div>
             <div class="grid2">
               <label class="fld"><span class="lb">客户端版本段</span>
-                <input name="client_version" placeholder="留空 = CN 5.11.3 / global 5.11.7">
+                <input name="client_version" placeholder="留空 = CN 5.11.3 / global 5.11.7" autocomplete="off" spellcheck="false">
                 <span class="hint">同时决定 UA 的品牌段、X-IDE-Version 与登录端版本。改动即时生效</span></label>
               <label class="fld"><span class="lb">内置 CLI 版本段</span>
-                <input name="cli_version" placeholder="留空 = CN 2.176.0 / global 2.176.0">
+                <input name="cli_version" placeholder="留空 = CN 2.176.0 / global 2.176.0" autocomplete="off" spellcheck="false">
                 <span class="hint">UA 的 CLI/&lt;ver&gt; 段；跟随官方分发包内置版本，与登录端同步。改动即时生效</span></label>
             </div>
             <div class="hr"></div>
@@ -2589,7 +2592,7 @@ button.ghost.danger:hover:not(:disabled) {
                 </select>
                 <span class="hint">需重启</span></label>
               <label class="fld"><span class="lb">提示词文件路径</span>
-                <input name="prompt_file" placeholder="留空 = 内置默认提示词">
+                <input name="prompt_file" placeholder="留空 = 内置默认提示词" autocomplete="off" spellcheck="false">
                 <span class="hint">需重启</span></label>
             </div>
             <div class="hr"></div>

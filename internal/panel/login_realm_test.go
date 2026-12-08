@@ -5,7 +5,7 @@ import (
 )
 
 // TestLoginEndpoints realm→站点端点映射：global 指向 workbuddy.ai (platform=workbuddy-ai)，
-// cn/空/非法值 → copilot.tencent.com (platform=workbuddy，X-Domain/Origin=www.workbuddy.cn)。
+// cn/空/非法值 → www.workbuddy.cn (platform=workbuddy，X-Domain/Origin=www.workbuddy.cn)。
 func TestLoginEndpoints(t *testing.T) {
 	cases := []struct {
 		realm      string
@@ -14,9 +14,9 @@ func TestLoginEndpoints(t *testing.T) {
 		wantBase   string
 	}{
 		{"global", "https://www.workbuddy.ai/v2/plugin/auth/state?platform=workbuddy-ai", "https://www.workbuddy.ai", "https://www.workbuddy.ai"},
-		{"cn", "https://copilot.tencent.com/v2/plugin/auth/state?platform=workbuddy", "https://www.workbuddy.cn", "https://copilot.tencent.com"},
-		{"", "https://copilot.tencent.com/v2/plugin/auth/state?platform=workbuddy", "https://www.workbuddy.cn", "https://copilot.tencent.com"},
-		{"weird", "https://copilot.tencent.com/v2/plugin/auth/state?platform=workbuddy", "https://www.workbuddy.cn", "https://copilot.tencent.com"},
+		{"cn", "https://www.workbuddy.cn/v2/plugin/auth/state?platform=workbuddy", "https://www.workbuddy.cn", "https://www.workbuddy.cn"},
+		{"", "https://www.workbuddy.cn/v2/plugin/auth/state?platform=workbuddy", "https://www.workbuddy.cn", "https://www.workbuddy.cn"},
+		{"weird", "https://www.workbuddy.cn/v2/plugin/auth/state?platform=workbuddy", "https://www.workbuddy.cn", "https://www.workbuddy.cn"},
 	}
 	for _, c := range cases {
 		t.Run(c.realm, func(t *testing.T) {

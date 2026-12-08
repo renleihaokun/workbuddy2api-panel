@@ -1138,7 +1138,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			//   (b) 号都在，但每个号都对这个模型处于模型级冷却（11102/11158/6004）。
 			// 两者此前都报 no_healthy_account，导致「模型不可用」被读成「号全挂了」。
 			// 在这里取一次快照，供下方错误构造区分（issue #102 附带发现 1）。
-			modelBlock = h.cfg.Pool.ModelBlockedForRealm(bareModel, realm)
+			// 以实际参与本轮选号的 pickRealm 判定模型级阻塞：若已发生跨域切换，不能
+			// 再用源域的 6004 冷却掩盖目标域的选号失败或误报 model_unavailable。
+			modelBlock = h.cfg.Pool.ModelBlockedForRealm(bareModel, pickRealm)
 			break
 		}
 		st.uid = acct.UID

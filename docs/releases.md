@@ -97,6 +97,12 @@ Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.s
 
 ## 版本记录
 
+### 1.38.1（2026-12-08）
+
+- **CN 登录站点切回 `www.workbuddy.cn`**（`internal/loginsite`）：`copilot.tencent.com/login` 已会 `302` 重定向至 `www.codebuddy.cn`；将 `siteCN.API` 切换为 `https://www.workbuddy.cn`，使 CN 授权链路（`auth/state`、`auth/token`、`login/account` 与授权页）原生留在 `www.workbuddy.cn`。
+- **模型目录周期保活与跨域回退修复**（`internal/upstream/catalog.go`、`cmd/server/main.go`、`internal/server/handler.go`）：`catalogTTL` 调整为 `2h` 并新增 45m 周期刷新循环 `startModelCatalogRefresh`（CN 走 `RefreshCNModels`，global 走 `RefreshGlobalModelInfos` 以绕过 1h 内存缓存早退并刷新 `storeCatalogNames` 时间戳），避免整夜无 `/v1/models` 流量后跨域模型回退因快照过期误报 `400 model_unavailable`；跨切失败改按 `pickRealm` 归因 `ModelBlockedForRealm`。
+- **面板密码表单与配置表单解耦**（`internal/panel/index.html`、`internal/panel/app.js`）：将「控制台安全」移出 `#cfgForm` 放入独立 `#secForm`，`#cfgKey` 改用 `autocomplete="new-password"`，并为 `user_agent` / `client_version` / `cli_version` / `listen` / `prompt_file` 补齐 `autocomplete="off"`，防止改密或登录保存时浏览器误将网址回填到 `upstream.user_agent`。
+
 ### 1.36.0（2026-12-05）
 
 - 官方 API 牌价（面板「已省」折算）补 5 条并全表复核：新增 GLM-5.4（8 / 28 / 2）、

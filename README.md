@@ -807,12 +807,12 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 
 | 触发条件 | 说明 |
 |---|---|
-| T1 本域目录明确没有该模型 | 目录快照（1h TTL）里本域 absent、另一域 present → **第一次上游调用之前**就换域，不浪费 `MaxRotate` 次 11102 轮转 |
+| T1 本域目录明确没有该模型 | 目录快照（2h TTL，45m 周期刷新）里本域 absent、另一域 present → **第一次上游调用之前**就换域，不浪费 `MaxRotate` 次 11102 轮转 |
 | T2 本域对该模型整池不可服务 | `ServableForModelRealm(本域) == 0` 且另一域 > 0：账号级冷却 / 熔断 / 在途占满 / 模型级负缓存（11102、6004）/ 积分保底都计入 |
 
 约束与边界：
 
-- **目录未探测到/已过期 = 不猜、不回退**（宁可本次失败，也不拿旧目录决定路由）。目录由启动预热（`warmModelRates`）与 `/v1/models`、面板模型页刷新；CN 走 `/v3/config` + 企业端点，global 走三路 UA + 企业端点家族。
+- **目录未探测到/已过期 = 不猜、不回退**（宁可本次失败，也不拿旧目录决定路由）。目录由启动预热与 45m 周期刷新（`startModelCatalogRefresh` / `warmModelRates`）以及 `/v1/models`、面板模型页保活；CN 走 `/v3/config` + 企业端点，global 走三路 UA + 企业端点家族。
 - cn↔global **双向**，每个请求最多切一次（防两域来回打乒乓）。
 - 目录未知但上游先撞 11102 时，本次可能以 `model_unavailable` 结束（受 `MaxRotate` 封顶）；该域账号的模型级负缓存会让**下一次**请求走 T2 改道。
 - 显式 `cn:` / `global:` 前缀**参与**（这是与 `pool.cross_domain_fallback` 的核心区别）；两开关同开时，裸名沿用旧开关的宽松语义（不校验目录）。
@@ -1422,9 +1422,9 @@ wire_api = "responses"
 
 上游接口均为 CodeBuddy 官方 CLI / 插件使用的**非公开 / 逆向接口**，未见公开 API 文档；路径及 Host 以代码内常量为准（见 `internal/upstream/*.go`）。主要 base：
 
-- **`copilot.tencent.com`**（CN）：聊天补全（SSE）、token 刷新、OAuth、模型列表、growth 域（旅行 / streak）；可被 `cn.chat_base` 覆盖
+- **`copilot.tencent.com`**（CN）：聊天补全（SSE）、token 刷新、模型列表、growth 域（旅行 / streak）；可被 `cn.chat_base` 覆盖
 - **`www.codebuddy.cn`**（CN）：每日签到、余额查询、活跃上报
-- **`www.workbuddy.cn`**（CN Web）：任务领奖（Web 域 `ClaimReward`）、开学季券码、Web 域行为上报
+- **`www.workbuddy.cn`**（CN Web / OAuth）：CN 设备授权登录（`plugin/auth/state` / `auth/token` / `login/account`，见 `internal/loginsite`）、任务领奖（Web 域 `ClaimReward`）、开学季券码、Web 域行为上报
 - **`www.workbuddy.ai`**（Global）：国际版 chat / billing / growth；可被 `global.chat_base` / `global.billing_base` 覆盖
 
 > 小程序口径任务（`X-Client-Platform: miniprogram`）走 chat base（默认 `copilot.tencent.com`），不是 `www.workbuddy.cn`。
@@ -1891,7 +1891,7 @@ credit ≈ 未命中输入 × 输入价 + 命中输入 × 缓存价 + 输出 × 
 | 软冷却退避封顶 2h | `internal/pool/entry.go` `defaultSoftRateMax` |
 | `pool.cross_domain_fallback` 默认 `false`（裸名回退） | `cmd/server/config.go` `Default()` / `Pool.CrossDomainFallback`；接线 `internal/server/handler.go` `chatCompletions` |
 | `pool.cross_domain_model_fallback` 默认 `false`（同名模型回退，含显式前缀） | `cmd/server/config.go` `Pool.CrossDomainModelFallback`；决策 `internal/server/handler.go`（`canSwitch` / `otherHasModel`） |
-| 每域模型名快照（1h TTL，Present/Absent/Unknown 三态） | `internal/upstream/catalog.go`（`CatalogModelState` / `storeCatalogNames`）；写入点 `FetchModels` / `fetchGlobalModelsOnce` |
+| 每域模型名快照（2h TTL + 45m 周期刷新，Present/Absent/Unknown 三态） | `internal/upstream/catalog.go`（`CatalogModelState` / `storeCatalogNames`）；写入点 `FetchModels` / `fetchGlobalModelsOnce`；保活 `cmd/server/main.go` `startModelCatalogRefresh` |
 | 请求归档的 `realm` / `err_kind` / `fallback` / `degraded` / `sys_as_user` | `internal/reqlog/reqlog.go` `Event`；写入 `internal/server/logging.go` `requestTrace.event` |
 | 归档窗口聚合（小时/日桶、错误分类、分域） | `internal/reqlog/reqlog.go` `Recorder.Aggregate` |
 | 剩余积分走势采样（1 分钟去抖、30 分钟落盘节流、上限 1.2 万点、落盘 `credit-trend.json`） | `internal/creditline/creditline.go`（`Snapshot` / `Ledger.Add` / `Ledger.Flush`）；触发 `internal/scheduler/scheduler.go`（`SetCreditTrendHook`） |

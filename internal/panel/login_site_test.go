@@ -313,3 +313,79 @@ func TestLoginPollWithNilPoolAndProcessingGuard(t *testing.T) {
 		t.Fatalf("auth file not written: %v", err)
 	}
 }
+
+func TestCNReloginFromCodebuddyDomainUsesWorkbuddyCN(t *testing.T) {
+	var gotPlatform, gotDomain string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/auth/state"):
+			gotPlatform = r.URL.Query().Get("platform")
+			gotDomain = r.Header.Get("X-Domain")
+			fmt.Fprint(w, `{"code":0,"data":{"state":"st-cn-wb","authUrl":"https://www.workbuddy.cn/login?platform=workbuddy&state=st-cn-wb"}}`)
+		case strings.Contains(r.URL.Path, "/auth/token"):
+			fmt.Fprint(w, `{"code":0,"data":{"accessToken":"at-wb","refreshToken":"rt-wb","expiresIn":3600,"domain":"www.workbuddy.cn"}}`)
+		case strings.Contains(r.URL.Path, "/login/account"):
+			fmt.Fprint(w, `{"code":0,"data":{"uid":"cn-old-1","nickname":"wb-user"}}`)
+		case strings.Contains(r.URL.Path, "/daily-checkin"):
+			fmt.Fprint(w, `{"code":0,"msg":"ok"}`)
+		}
+	}))
+	defer srv.Close()
+
+	// 先校验默认 SiteCN 配置确实直连 www.workbuddy.cn，不走 copilot.tencent.com。
+	defCN := loginsite.ForDomain("www.codebuddy.cn", loginsite.RealmCN)
+	if defCN.ID != loginsite.SiteCN || defCN.API != "https://www.workbuddy.cn" {
+		t.Fatalf("ForDomain(www.codebuddy.cn, cn) = %+v, want API https://www.workbuddy.cn", defCN)
+	}
+
+	withTestSiteResolver(t, srv.URL)
+	dir := t.TempDir()
+	pl := pool.New("")
+	acct := &auth.Auth{
+		UID:      "cn-old-1",
+		Domain:   "www.codebuddy.cn",
+		FilePath: filepath.Join(dir, "workbuddy-cn-old-1.json"),
+	}
+	_, _ = acct.BackfillRealm()
+	pl.Add(acct)
+	p := New(Config{
+		Pool:     pl,
+		AuthDir:  dir,
+		Upstream: &upstream.Client{HTTP: srv.Client(), BillingBaseCN: srv.URL},
+	})
+
+	recStart := httptest.NewRecorder()
+	p.ServeHTTP(recStart, httptest.NewRequest(http.MethodPost, "/panel/api/accounts/cn-old-1/relogin/start", strings.NewReader("{}")))
+	if recStart.Code != http.StatusOK {
+		t.Fatalf("relogin start=%d body=%s", recStart.Code, recStart.Body)
+	}
+	var startResp map[string]any
+	_ = json.Unmarshal(recStart.Body.Bytes(), &startResp)
+	if startResp["site"] != loginsite.SiteCN || startResp["realm"] != loginsite.RealmCN {
+		t.Fatalf("start site/realm = %v/%v want cn/cn", startResp["site"], startResp["realm"])
+	}
+	u, err := url.Parse(startResp["url"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Host != "www.workbuddy.cn" || u.Query().Get("loginSessionId") == "" {
+		t.Errorf("unexpected CN relogin url: %s", startResp["url"])
+	}
+	if gotPlatform != "workbuddy" || gotDomain != "www.workbuddy.cn" {
+		t.Errorf("outbound platform=%q domain=%q want workbuddy/www.workbuddy.cn", gotPlatform, gotDomain)
+	}
+
+	recPoll := httptest.NewRecorder()
+	p.ServeHTTP(recPoll, httptest.NewRequest(http.MethodGet, "/panel/api/login/poll?state=st-cn-wb", nil))
+	if recPoll.Code != http.StatusOK || !strings.Contains(recPoll.Body.String(), `"done":true`) {
+		t.Fatalf("relogin poll=%d body=%s", recPoll.Code, recPoll.Body)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "workbuddy-cn-old-1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"www.workbuddy.cn"`) {
+		t.Errorf("saved auth did not persist www.workbuddy.cn domain: %s", raw)
+	}
+}

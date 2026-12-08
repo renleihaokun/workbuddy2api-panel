@@ -12,7 +12,7 @@ func TestSiteLookupAndRealmMapping(t *testing.T) {
 	if cn.ID != SiteCN || cn.Realm != RealmCN || cn.Platform != "workbuddy" {
 		t.Fatalf("default site mismatch: %+v", cn)
 	}
-	if st, _, _, origin := cn.Endpoints(); !strings.Contains(st, "platform=workbuddy") || origin != "https://www.workbuddy.cn" {
+	if st, _, _, origin := cn.Endpoints(); !strings.HasPrefix(st, "https://www.workbuddy.cn/") || !strings.Contains(st, "platform=workbuddy") || origin != "https://www.workbuddy.cn" {
 		t.Fatalf("cn endpoints mismatch: state=%q origin=%q", st, origin)
 	}
 
@@ -34,6 +34,9 @@ func TestSiteLookupAndRealmMapping(t *testing.T) {
 	}
 	if got := ForDomain("www.workbuddy.cn", RealmCN); got.ID != SiteCN {
 		t.Errorf("ForDomain(workbuddy.cn) = %s want cn", got.ID)
+	}
+	if got := ForDomain("www.codebuddy.cn", RealmCN); got.ID != SiteCN || got.API != "https://www.workbuddy.cn" {
+		t.Errorf("ForDomain(codebuddy.cn) = %+v want cn on www.workbuddy.cn", got)
 	}
 }
 
@@ -99,7 +102,7 @@ func TestEndpointHeaderFamilies(t *testing.T) {
 }
 
 func TestDecorateAuthURL(t *testing.T) {
-	cnURL := DecorateAuthURL("https://copilot.tencent.com/login?platform=workbuddy&state=s1", For(SiteCN), "nonce-1", "sess-1")
+	cnURL := DecorateAuthURL("https://www.workbuddy.cn/login?platform=workbuddy&state=s1", For(SiteCN), "nonce-1", "sess-1")
 	uCN, err := url.Parse(cnURL)
 	if err != nil {
 		t.Fatalf("parse cnURL: %v", err)
@@ -109,7 +112,7 @@ func TestDecorateAuthURL(t *testing.T) {
 	}
 
 	// Empty nonce must not be added
-	cnNoNonce := DecorateAuthURL("https://copilot.tencent.com/login?platform=workbuddy&state=s1", For(SiteCN), "", "sess-2")
+	cnNoNonce := DecorateAuthURL("https://www.workbuddy.cn/login?platform=workbuddy&state=s1", For(SiteCN), "", "sess-2")
 	uCN2, _ := url.Parse(cnNoNonce)
 	if uCN2.Query().Has("ww_device_nonce") {
 		t.Errorf("empty nonce should not appear in %s", cnNoNonce)

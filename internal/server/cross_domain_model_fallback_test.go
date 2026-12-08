@@ -266,3 +266,24 @@ func TestModelRealmFallbackBothRealmsUnavailable(t *testing.T) {
 		t.Fatalf("code=%d body=%s (want 503)", rec.Code, rec.Body)
 	}
 }
+
+// 回归（handler.go ModelBlockedForRealm(bareModel, pickRealm)）：源域账号处于模型级冷却，
+// 切到目标域后目标域报 503（非模型冷却）时，不得用源域的 400 model_unavailable 掩盖。
+func TestModelRealmFallbackTargetErrorNotMaskedBySourceCooldown(t *testing.T) {
+	p := newRealmPool(t)
+	p.BlockModelBackoff("cn1", "deepseek-v4.1-flash", "6004 model rate limit")
+	h := newFallbackHandler(t, p, map[string]upstream.CatalogState{
+		"cn:deepseek-v4.1-flash":     upstream.CatalogPresent,
+		"global:deepseek-v4.1-flash": upstream.CatalogPresent,
+	}, false, true)
+
+	rec, calls := chatOnce(t, h, "cn:deepseek-v4.1-flash", func(authz string) (int, string, bool) {
+		return 503, `{"code":500,"msg":"global upstream temporary error"}`, false
+	})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code=%d body=%s (want 503: 不得用源域 6004 覆盖目标域 503)", rec.Code, rec.Body)
+	}
+	if calls["Bearer at-cn"] != 0 || calls["Bearer at-gl"] == 0 {
+		t.Errorf("calls=%v want cn 0 次、global >= 1 次", calls)
+	}
+}
