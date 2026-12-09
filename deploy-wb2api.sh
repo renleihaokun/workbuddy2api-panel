@@ -5,6 +5,9 @@
 # 可选：NEW=./wb2api.new  BIN=./wb2api  SERVICE=workbuddy-panel
 #       HEALTH_URL=http://127.0.0.1:7863/healthz  HEALTH_TIMEOUT=30  DRY_RUN=1
 #
+# 权限：生产机为「ubuntu 用户 + 免密 sudo」时可直接执行（脚本自动给 install / mv /
+#       systemctl 加 sudo 前缀）；root 执行则不加。不再要求必须 root 登录。
+#
 # DRY_RUN=1 只校验 sha256 / 版本串，不动文件、不重启服务。
 set -Eeuo pipefail
 
@@ -58,17 +61,28 @@ require_cmd systemctl
 require_cmd curl
 require_cmd install
 
+# 生产机是「ubuntu 用户 + 免密 sudo」（见仓库根 AGENTS.md），而 systemctl restart
+# 需要 root：直接调用会被 polkit 拒（"Access denied ... requires interactive
+# authentication"），脚本会在替换二进制后走到 rollback。所以非 root 时给
+# install / mv / systemctl 统一加 sudo 前缀；root 执行时保持原样（不依赖 sudo 存在）。
+SUDO=""
+if [[ "$(id -u)" != "0" ]]; then
+  require_cmd sudo
+  sudo -n true 2>/dev/null || { log "当前非 root 且 sudo 需要密码：请用 root 执行，或配置免密 sudo"; exit 1; }
+  SUDO="sudo"
+fi
+
 BACKUP="${BIN}.bak-${STAMP}"
 TMP="${BIN}.new-${STAMP}"
-install -m 0755 "$BIN" "$BACKUP"
-install -m 0755 "$NEW" "$TMP"
+$SUDO install -m 0755 "$BIN" "$BACKUP"
+$SUDO install -m 0755 "$NEW" "$TMP"
 log "已备份 ${BIN} → ${BACKUP}"
 
 rollback() {
   log "开始回滚到 ${BACKUP}"
-  install -m 0755 "$BACKUP" "$TMP"
-  mv -f "$TMP" "$BIN"
-  systemctl restart "$SERVICE" || true
+  $SUDO install -m 0755 "$BACKUP" "$TMP"
+  $SUDO mv -f "$TMP" "$BIN"
+  $SUDO systemctl restart "$SERVICE" || true
   if curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; then
     log "回滚后服务已恢复"
     finish "ROLLED_BACK at $(date '+%F %T') log=${LOG}"
@@ -80,9 +94,9 @@ rollback() {
 }
 
 log "原子替换 ${BIN}"
-mv -f "$TMP" "$BIN"
+$SUDO mv -f "$TMP" "$BIN"
 log "重启 ${SERVICE}"
-systemctl restart "$SERVICE" || rollback
+$SUDO systemctl restart "$SERVICE" || rollback
 
 log "健康检查 ${HEALTH_URL}（最多 ${HEALTH_TIMEOUT}s）"
 deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
