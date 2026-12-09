@@ -77,6 +77,20 @@ if (config) {
   check(releases.includes('重要迁移版本'), 'docs/releases.md 标注重要迁移版本');
   check(releases.includes('1.40.0-panel'), 'docs/releases.md 包含 1.40.0-panel 说明');
   check(!releases.includes('1.39.'), 'docs/releases.md 不再引用已废弃的 1.39.x 分支');
+
+  // Responses API 兼容层已整体移除：防止代码或文档悄悄把它加回来。
+  // 注意不要用裸 '/v1/responses' 做负向断言——「已移除」说明里必须出现这个路径名。
+  check(!exists('internal/responses'), 'internal/responses 包已移除（不再内置 Responses API）');
+  check(!exists('internal/server/responses.go'), 'internal/server/responses.go 已移除');
+  check(!/internal\/responses/.test(read('internal/server/handler.go')),
+    'handler.go 不再 import internal/responses');
+  check(!readme.includes('responses-apicodex-直连'), 'README 不再保留 Responses API 章节锚点');
+  check(readme.includes('### 不内置 Responses API'), 'README 说明了为什么不内置 Responses API');
+  check(readme.includes('协议转换') && readme.includes('用户自己的网关'),
+    'README 写明协议转换交给用户自己的网关');
+  const apiDoc = plain(read('docs/api.md'));
+  check(!apiDoc.includes('wire_api'), 'docs/api.md 不再给 Codex wire_api 配置示例');
+  check(apiDoc.includes('不内置 Responses API'), 'docs/api.md 说明了 Responses API 已移除');
 }
 
 for (const rel of [
@@ -199,19 +213,65 @@ function collectMd(relDir) {
   }
 }
 collectMd('docs');
+// GitHub 风格的 heading → anchor slug。只做门禁够用的近似：去 HTML 标签、小写、
+// 去掉标点（保留字母/数字/连字符/下划线/CJK）、**每个**空白字符各折成一个连字符
+// （GitHub 不合并连续空白，所以「studio / rikkahub」→ `studio--rikkahub`）。
+// 目的是抓住「章节被删掉但链接还留着」这类真实漂移，不是完整复刻 GitHub 的算法。
+function headingSlug(text) {
+  return text
+    .replace(/<[^>]*>/g, '')
+    .replace(/`/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/\s/g, '-');
+}
+
+const anchorsCache = new Map();
+function anchorsOf(rel) {
+  if (anchorsCache.has(rel)) return anchorsCache.get(rel);
+  const set = new Set();
+  if (exists(rel)) {
+    for (const line of plain(read(rel)).split('\n')) {
+      const m = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+      if (m) set.add(headingSlug(m[2]));
+      // 显式锚点 <a id="x"></a> / <a name="x"> 也算合法落点。
+      for (const a of line.matchAll(/<a\s+(?:id|name)="([^"]+)"/g)) set.add(a[1]);
+    }
+  }
+  anchorsCache.set(rel, set);
+  return set;
+}
+
+let anchorChecked = 0;
 for (const rel of mdFiles) {
   if (!exists(rel)) continue;
   const s = read(rel);
   const links = [...s.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)].map((m) => m[1]);
   for (const href of links) {
-    if (/^(https?:\/\/|#|mailto:)/.test(href)) continue;
-    const filePart = decodeURIComponent(href.split('#')[0]);
-    if (!filePart) continue;
-    const target = path.resolve(path.dirname(path.join(root, rel)), filePart);
-    if (!fs.existsSync(target)) fail(`${rel} 的本地链接不存在：${href}`);
+    if (/^(https?:\/\/|mailto:)/.test(href)) continue;
+    const hashAt = href.indexOf('#');
+    const rawFile = hashAt < 0 ? href : href.slice(0, hashAt);
+    const rawAnchor = hashAt < 0 ? '' : href.slice(hashAt + 1);
+    const filePart = decodeURIComponent(rawFile);
+    // 同文件锚点（#foo）与跨文件锚点（a.md#foo）都要校验。
+    const targetRel = filePart
+      ? path.relative(root, path.resolve(path.dirname(path.join(root, rel)), filePart))
+          .split(path.sep).join('/')
+      : rel;
+    if (filePart && !fs.existsSync(targetRel)) {
+      fail(`${rel} 的本地链接不存在：${href}`);
+      continue;
+    }
+    if (!rawAnchor) continue;
+    if (!targetRel.endsWith('.md')) continue;
+    anchorChecked++;
+    if (!anchorsOf(targetRel).has(decodeURIComponent(rawAnchor))) {
+      fail(`${rel} 的锚点不存在：${href}（目标 ${targetRel} 里没有对应标题）`);
+    }
   }
 }
-ok('Markdown 本地链接检查完成');
+ok(`Markdown 本地链接与锚点检查完成（校验 ${anchorChecked} 个锚点）`);
 
 for (const msg of oks) console.log(`ok - ${msg}`);
 if (failures.length) {

@@ -467,9 +467,10 @@ func TestClampGPTMinMaxTokens(t *testing.T) {
 }
 
 // TestDropReasoningContentParts 覆盖思考片段剥离规则本身（直调，隔离其它归一化步骤）。
-// 背景：Codex 只走 /v1/responses，new-api 的 responses→chat 转换器会把助手历史里的
-// reasoning_text 原样透传进 /v1/chat/completions；上游 content 类型白名单不含它，
-// 命中即 HTTP 400 code=11101 "unsupported content type at index 0: reasoning_text"。
+// 背景：客户端只走 Responses 协议时，协议转换网关（如 new-api 的 responses→chat
+// 转换器）会把助手历史里的 reasoning_text 原样透传进 /v1/chat/completions；上游
+// content 类型白名单不含它，命中即 HTTP 400 code=11101
+// "unsupported content type at index 0: reasoning_text"。
 func TestDropReasoningContentParts(t *testing.T) {
 	cases := []struct {
 		name string

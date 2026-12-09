@@ -101,7 +101,7 @@ type channelModelMismatchRow struct {
 	LastAt           string  `json:"last_at,omitempty"`
 }
 
-// channelUpstreamTotals 上游模型覆盖率与 economy 占比；只统计 chat + responses 归档事件。
+// channelUpstreamTotals 上游模型覆盖率与 economy 占比；只统计 chat（+ 历史 responses）归档事件。
 type channelUpstreamTotals struct {
 	Total        int64   `json:"total"`
 	Labeled      int64   `json:"labeled"`
@@ -420,9 +420,9 @@ func bucketKeyToRFC3339(key string) string {
 }
 
 // buildChannelUpstreams 把 reqlog 的窗口聚合转成看板行。
-// 占比统一用 chat + responses 归档总请求做分母；不一致行的 ShareOfRequested 用该请求模型的总数。
+// 占比统一用 chat（+ 历史 responses）归档总请求做分母；不一致行的 ShareOfRequested 用该请求模型的总数。
 func buildChannelUpstreams(agg reqlog.Aggregate) ([]channelUpstreamRow, channelUpstreamTotals, []channelModelMismatchRow, channelModelMismatchTotals) {
-	// 分母只用会带 upstream_model 的 chat + responses 事件；搜索路径没有该字段。
+	// 分母只用会带 upstream_model 的 chat + 历史 responses 事件；搜索路径没有该字段。
 	var total int64
 	for _, st := range agg.Upstreams {
 		total += st.Requests

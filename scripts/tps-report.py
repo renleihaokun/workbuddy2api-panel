@@ -2,9 +2,13 @@
 """按小时/日、上游模型、请求模型或账号汇总请求归档的 TPS。
 
 只读脚本：扫描 data/request-logs/*.jsonl，不写文件、不改数据。
-只统计 /v1/chat/completions 与 /v1/responses；默认只算 TTFB>0 的流式请求。
+只统计 /v1/chat/completions 与历史归档里的 /v1/responses；默认只算 TTFB>0 的流式请求。
 TPS 口径与网关 internal/tokrate 一致：TTFB>0 且 total-ttfb>=min_gen_ms
 时用生成窗口，否则退回端到端耗时。
+
+网关已不再提供 POST /v1/responses（协议转换交给用户自己的网关），不会再产生
+新事件；保留该路径是为了让留存期内的历史窗口与移除前的口径逐值可比，与
+internal/reqlog 的 isUpstreamPath 保持一致。留存期过后自然归零。
 
 示例：
   python3 scripts/tps-report.py --dir data/request-logs \
@@ -25,7 +29,8 @@ from collections import defaultdict
 
 LOCAL_TZ = dt.datetime.now().astimezone().tzinfo
 CHECKPOINT = re.compile(r"-\d{4,}$")
-# chat 补全与 /v1/responses 都复用 chatStat，会带 upstream_model；搜索路径没有。
+# chat 补全与历史归档里的 /v1/responses 都复用 chatStat，会带 upstream_model；
+# 搜索路径没有。/v1/responses 仅为读历史归档而保留（网关已不再提供该端点）。
 UPSTREAM_PATHS = {"/v1/chat/completions", "/v1/responses"}
 # Python 3.10 的 fromisoformat 不认 9 位纳秒和 Z；先归一化再解析。
 ISO_RE = re.compile(
@@ -214,7 +219,7 @@ def main():
         if ttfb > 0:
             ttfb_by_group[key].append(ttfb)
 
-    scope = "请求（chat/responses，含非流式）" if args.include_sync else "流式请求（chat/responses，TTFB>0）"
+    scope = "请求（chat，含非流式）" if args.include_sync else "流式请求（chat，TTFB>0）"
     print("## TPS 报告")
     print()
     print(

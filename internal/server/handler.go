@@ -224,7 +224,7 @@ func (h *Handler) verifyOn401() bool {
 	return h.loadLive().VerifySessionOn401
 }
 
-// maxChatBodyBytes 聊天 / Responses 请求体上限（含多模态内联 base64 图片）。
+// maxChatBodyBytes 聊天请求体上限（含多模态内联 base64 图片）。
 //
 // 刻意宽松（64 MiB）：正常的大上下文不该被网关拦，这里只兜住「无上限 ReadAll
 // 把进程内存打爆」这一类畸形/恶意请求。上限以内的超限判定仍交给上游（它的错误
@@ -239,7 +239,7 @@ func readBodyLimited(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	return io.ReadAll(http.MaxBytesReader(w, r.Body, maxChatBodyBytes))
 }
 
-// bodyTooLargeMsg 超限时的统一文案（OpenAI / Responses 两个端点共用）。
+// bodyTooLargeMsg 超限时的统一文案。
 func bodyTooLargeMsg() string {
 	if maxChatBodyBytes >= 1<<20 {
 		return fmt.Sprintf("request body exceeds the gateway limit of %d MiB", maxChatBodyBytes>>20)
@@ -282,9 +282,9 @@ func NewHandler(cfg Config) *Handler {
 	}
 	h := &Handler{cfg: cfg, mux: http.NewServeMux()}
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withAuth(h.chatCompletions))
-	// OpenAI Responses API（Codex CLI 唯一支持的 wire_api）。实现是「入站改写成
-	// chat 请求 + 出站翻译垫片」，见 responses.go——补全管线不复制一份。
-	h.mux.HandleFunc("POST /v1/responses", h.withAuth(h.responses))
+	// 不再提供 POST /v1/responses：OpenAI Responses API 的协议转换不属于反代面板的
+	// 职责，应由用户自己的网关（new-api / gpt-load 之类）在前面完成 responses→chat
+	// 改写，再把请求打到 /v1/chat/completions。本网关只提供 chat 补全与搜索两个端点。
 	// 联网搜索（Anthropic Messages 兼容形态，见 messages.go）。路径刻意不占用
 	// /v1/messages——那是 Anthropic 模型对话的标准路径，留给未来的 chat 转发。
 	h.mux.HandleFunc("POST /v1/search/messages", h.withAuth(h.messages))
@@ -327,13 +327,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // tracedRequest 判断该请求是否需要请求日志记账（指标 + JSONL 归档）。
 //
-// chat / responses / 搜索共用同一份账本：三者同样消耗账号额度、同样会因上游/账号
-// 问题失败，不记账等于在面板「请求记录」里完全看不见对应流量。
+// chat / 搜索共用同一份账本：二者同样消耗账号额度、同样会因上游/账号问题失败，
+// 不记账等于在面板「请求记录」里完全看不见对应流量。
+//
+// /v1/responses 刻意**不在**这里：端点已移除，未注册路由回 404，但 reqlog 的
+// isUpstreamPath 仍认这个路径（为了继续读历史归档里的旧事件）。一旦给这个 404
+// 记账，旧客户端每次打过来都会归档一条 path=/v1/responses 的 4xx 事件，落进
+// Upstreams["unknown"]，把面板的「上游标注率 / 不一致率」分母和「未标注」桶悄悄
+// 撑大——看起来像"上游没报模型"，会把排障引到完全错误的方向。
 func (h *Handler) tracedRequest(r *http.Request) bool {
 	if r.Method != http.MethodPost {
 		return false
 	}
-	return r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/responses" || isSearchPath(r.URL.Path)
+	return r.URL.Path == "/v1/chat/completions" || isSearchPath(r.URL.Path)
 }
 
 // isSearchPath 判断是否为搜索端点。
@@ -2220,7 +2226,7 @@ func upstreamErrorStatus(kind upstream.ErrKind) (int, string) {
 //
 // 已知限制：200+error 帧路径不做 HTTP 400 路径的内容拦截 degrade 重试与 11-128
 // SystemAsUser 同号重试——那两条路径依赖原始请求体重写与同号重放，Aggregate 之后
-// 已没有可复用的请求上下文；这里只做分类透传。见 README「Responses API」限制说明。
+// 已没有可复用的请求上下文；这里只做分类透传。见 README「错误分类与账号处置」。
 func terminalUpstreamError(kind upstream.ErrKind) bool {
 	switch kind {
 	case upstream.ErrContentBlocked, upstream.ErrPromptTooLong, upstream.ErrImageInvalid,

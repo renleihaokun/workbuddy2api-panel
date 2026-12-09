@@ -10,7 +10,7 @@
 | 查配置字段、默认值、热生效规则 | [configuration.md](configuration.md) / [config.example.json](../config.example.json) |
 | Docker Compose、单文件部署与升级回滚 | [deployment.md](deployment.md) |
 | 生产备份、日志、时区、故障排查 | [operations.md](operations.md) |
-| OpenAI / Responses / 搜索端点 | [api.md](api.md) |
+| OpenAI / 搜索端点 | [api.md](api.md) |
 | 本地构建、测试、文档校验 | [development.md](development.md) |
 | 版本号、tag、Release、GHCR | [releases.md](releases.md) |
 

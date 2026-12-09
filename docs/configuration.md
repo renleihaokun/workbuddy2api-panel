@@ -96,7 +96,7 @@
 
 可配置的 `server.max_body_mb` 已移除，但代码仍有固定安全网：
 
-- `/v1/chat/completions`、`/v1/responses`：**64 MiB**；超限网关返回 `413 request_too_large`。
+- `/v1/chat/completions`：**64 MiB**；超限网关返回 `413 request_too_large`。
 - `/v1/search/messages`：**1 MiB**。
 
 这不是“无上限”。多图 / 长上下文排障时以代码常量为准：`internal/server/handler.go` 的 `maxChatBodyBytes`、`internal/server/messages.go` 的 `messagesBodyLimit`。

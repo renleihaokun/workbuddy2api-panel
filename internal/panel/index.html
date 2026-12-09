@@ -28,10 +28,12 @@
    （实测值见 README「视觉与交互」，由 TestCSSContrastTargets 守阈值）。 */
 :root {
   color-scheme: dark;
-  /* 表面分层：bg(页面) → surface(卡片) → surface-2(内嵌) → raise(浮起) */
-  --bg: #07090d; --surface: #151924; --surface-2: #1b202c; --raise: #242b39;
-  --line: #2c3443; --line-soft: #1f2531;
-  --ink: #f2f5fa; --ink-2: #bfc7d6; --ink-3: #8e98ac;
+  /* 表面分层：bg(页面) → surface(卡片) → surface-2(内嵌) → raise(浮起)。
+     关键：surface/bg 的对比度必须明显大于 1.12 的门禁阈值，否则卡片和页面糊成一片，
+     层次全靠阴影撑着就是「灰膜感」。实测深色 1.244 / 浅色 1.302（见 README 视觉章节）。 */
+  --bg: #06080d; --surface: #1a2130; --surface-2: #222a3b; --raise: #2b3548;
+  --line: #3d4961; --line-soft: #2a3345;
+  --ink: #f3f6fb; --ink-2: #c3cbdb; --ink-3: #9aa5ba;
   /* accent 给文字/描边/指示（对深色底高对比）；accent-solid 给实心按钮
      （白字压上去仍需 ≥4.5:1，故比 accent 深一档）。 */
   --accent: #7d9cff; --accent-solid: #4160ec; --accent-solid-hover: #5372ff;
@@ -55,18 +57,19 @@
   /* 毛玻璃：半透明表面 + 背景模糊。玻璃必须有"东西可折射"，否则只是一块灰膜，
      所以 body 上还铺了两团极低透明度的径向光晕（--glow-1/--glow-2）。
      只给**覆盖在内容之上**的层用（侧栏/顶栏/弹层/toast）；数据卡片保持不透明，
-     否则密集表格叠在模糊背景上会明显掉可读性。 */
-  --glass: rgba(21,25,36,.72);
-  --glass-strong: rgba(21,25,36,.97);
-  --glass-brd: rgba(255,255,255,.08);
+     否则密集表格叠在模糊背景上会明显掉可读性。
+     玻璃底色跟随 surface（而不是写死旧值），否则换色板后侧栏会比卡片还暗一档。 */
+  --glass: rgba(26,33,48,.74);
+  --glass-strong: rgba(26,33,48,.97);
+  --glass-brd: rgba(255,255,255,.09);
   --glass-blur: 18px;
-  --glow-1: rgba(90,124,255,.20);
-  --glow-2: rgba(58,217,154,.10);
+  --glow-1: rgba(90,124,255,.22);
+  --glow-2: rgba(58,217,154,.11);
   /* 排版：语义字号（页标题 > 卡片标题 > 正文 > 表格 > 控件 > 标签 > 徽标）。
-     12.5 / 13.5 / 16 是控件、导航与弹层标题的既有实际用值，补成令牌后
-     组件规则里不再写裸 px，改一处即可全站生效。 */
-  --fs-kicker: 10.5px; --fs-label: 11.5px; --fs-meta: 12px; --fs-ctl: 12.5px;
-  --fs-table: 13px; --fs-emph: 13.5px; --fs-body: 14px; --fs-title: 15px;
+     阶梯刻意拉开：label 11.5→12 与 table 13→13.5 是这轮「字太小显得廉价」的主要修法
+     （11.5px 的中文在 1440 上笔画糊成一团）。组件规则里不写裸 px，改一处全站生效。 */
+  --fs-kicker: 10.5px; --fs-label: 12px; --fs-meta: 12px; --fs-ctl: 12.5px;
+  --fs-table: 13.5px; --fs-emph: 13.5px; --fs-body: 14px; --fs-title: 15px;
   --fs-dialog: 16px; --fs-page: 18px;
   --fs-num: 26px; --fs-hero: 32px;
   /* 间距 4px 基准；圆角只留五档，避免每加一个组件就多一种圆角 */
@@ -75,11 +78,13 @@
   /* 控件三档 + 表单边距：卡片头/筛选栏 30，顶栏与弹层 32，表格行内 26 */
   --h-xs: 26px; --h-ctl: 30px; --h-btn: 32px;
   --pad-x: 18px; --pad-cell-x: 12px; --gap-box: 18px;
-  --zebra: #191e2a;
-  /* 图表色板：包来源 / 账号对比 / 到期分布共用；浅色块里覆盖成更适合白底的一组 */
-  --chart-1: #4f8cff; --chart-2: #25b08b; --chart-3: #e8a33d; --chart-4: #c96bd6;
-  --chart-5: #e2607a; --chart-6: #5aa9e6; --chart-7: #8fbf3f; --chart-8: #b58b5a;
-  --chart-9: #7d8fa8; --chart-10: #d4785c; --chart-11: #20a4a4; --chart-12: #7c83db;
+  --zebra: #1f2635;
+  /* 图表色板：包来源 / 账号对比 / 到期分布共用；浅色块里覆盖成更适合白底的一组。
+     12 个名字全被 app.js 硬编码引用（PK_COLORS / PK_ACCOUNT_COLORS / 通道健康），
+     只能改值、不能改名或删号位。 */
+  --chart-1: #5b93ff; --chart-2: #2bbd96; --chart-3: #f0ac48; --chart-4: #d17be0;
+  --chart-5: #ee6d88; --chart-6: #63b4ef; --chart-7: #9bcb47; --chart-8: #c3996a;
+  --chart-9: #8899b3; --chart-10: #e08466; --chart-11: #27b3b3; --chart-12: #8a91e6;
   /* 动效：三档时长 + 统一缓动，所有交互态复用同一套 */
   --dur-1: 140ms; --dur-2: 200ms; --dur-3: 280ms;
   --ease: cubic-bezier(.22,.8,.24,1);
@@ -92,9 +97,9 @@
 @media (prefers-color-scheme: light) {
   :root:not([data-theme]) {
     color-scheme: light;
-    --bg: #edf0f6; --surface: #ffffff; --surface-2: #f5f7fb; --raise: #ffffff;
-    --line: #d3dae6; --line-soft: #e5eaf2;
-    --ink: #0e1218; --ink-2: #48505f; --ink-3: #5d6675;
+    --bg: #dbe2ee; --surface: #ffffff; --surface-2: #eef2f9; --raise: #ffffff;
+    --line: #b4bfd3; --line-soft: #d2dbea;
+    --ink: #0d1118; --ink-2: #454e5e; --ink-3: #5b6474;
     --accent: #2b51cc; --accent-solid: #2b51cc; --accent-solid-hover: #2447b4;
     --accent-ink: #ffffff; --accent-soft: rgba(43,81,204,.09);
     --accent-ring: rgba(43,81,204,.22);
@@ -124,9 +129,9 @@
 /* 用户手动锁定浅色（无视系统偏好）。与上面媒体查询里的浅色色板必须一致。 */
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #edf0f6; --surface: #ffffff; --surface-2: #f5f7fb; --raise: #ffffff;
-  --line: #d3dae6; --line-soft: #e5eaf2;
-  --ink: #0e1218; --ink-2: #48505f; --ink-3: #5d6675;
+  --bg: #dbe2ee; --surface: #ffffff; --surface-2: #eef2f9; --raise: #ffffff;
+  --line: #b4bfd3; --line-soft: #d2dbea;
+  --ink: #0d1118; --ink-2: #454e5e; --ink-3: #5b6474;
   --accent: #2b51cc; --accent-solid: #2b51cc; --accent-solid-hover: #2447b4;
   --accent-ink: #ffffff; --accent-soft: rgba(43,81,204,.09);
   --accent-ring: rgba(43,81,204,.22);
@@ -223,14 +228,14 @@ html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *
 .brand .row1 { display: flex; align-items: center; gap: 10px; }
 /* 品牌标记：唯一的渐变实心块，作为整页的视觉锚点 */
 .brand .logo {
-  width: 32px; height: 32px; border-radius: var(--r-md); flex: none;
+  width: 34px; height: 34px; border-radius: var(--r-md); flex: none;
   display: inline-flex; align-items: center; justify-content: center;
   background: linear-gradient(150deg, var(--brand-1) 0%, var(--accent-solid) 62%, var(--brand-2) 100%);
   box-shadow: var(--sh-1), inset 0 1px 0 rgba(255,255,255,.35);
   color: var(--accent-ink);
 }
-.brand .logo svg { width: 17px; height: 17px; display: block; }
-.brand .name { font-weight: 650; letter-spacing: -.01em; font-size: var(--fs-dialog); }
+.brand .logo svg { width: 18px; height: 18px; display: block; }
+.brand .name { font-weight: 650; letter-spacing: -.012em; font-size: var(--fs-dialog); }
 .brand .sub {
   display: inline-flex; align-items: center; justify-content: center; min-width: 62px; margin-top: 9px;
   padding: 1px 8px; border: 1px solid var(--line); border-radius: var(--r-pill);
@@ -239,7 +244,7 @@ html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *
 .nav ul { list-style: none; padding: 10px 10px 12px; flex: 1; }
 /* 导航分组标签：把 7 个视图切成「观测 / 运行 / 系统」三段，扫读更快 */
 .nav-sec {
-  padding: 14px 10px 6px; font-size: var(--fs-kicker); font-weight: 600;
+  padding: 16px 10px 6px; font-size: var(--fs-kicker); font-weight: 600;
   letter-spacing: .1em; color: var(--ink-3); list-style: none;
   user-select: none; animation: none;
 }
@@ -250,21 +255,29 @@ html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *
   position: relative;
   display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin-bottom: 2px;
   color: var(--ink-2); text-decoration: none; border-radius: var(--r-md); font-size: var(--fs-emph);
+  /* 裁掉贴边的 3px 指示条端头，见下方 ::before 注释 */
+  overflow: hidden;
   transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
 .nav a:hover { background: var(--surface-2); color: var(--ink); }
 .nav a:active { background: var(--raise); }
+/* 选中态：原来的「左→右淡出渐变 + 2px 指示条」在 1440 截图里几乎看不出选了哪一项
+   （accent-soft 只有 14% 透明，渐变又很快散尽）。改成实底 + 左侧 3px 实色导轨，
+   和指标卡 / 账号表健康色条共用同一套「左侧导轨」语言。 */
 .nav a.on {
-  background: linear-gradient(90deg, var(--accent-soft), transparent 120%);
-  color: var(--accent); font-weight: 550;
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface-2));
+  color: var(--accent); font-weight: 600;
 }
-/* 选中项左侧指示条：用伪元素而不是 border-left，避免改变内边距导致文字位移 */
+/* 选中项左侧指示条：用伪元素而不是 border-left，避免改变内边距导致文字位移。
+   v7：2px/16px → 3px/18px 贴边（left:0），与指标卡导轨同一套语言。
+   `.nav a` 必须带 overflow:hidden：导轨是矩形，贴在 9px 圆角的最外沿会被圆角裁成
+   弧形内沿（和 .stat 的 3px 导轨一致）；不加的话 3px 端头会戳在弧线上露出直角。 */
 .nav a::before {
-  content: ''; position: absolute; left: 2px; top: 50%; width: 2px; height: 0;
+  content: ''; position: absolute; left: 0; top: 50%; width: 3px; height: 0;
   border-radius: 2px; background: var(--accent); transform: translateY(-50%);
   transition: height var(--dur-2) var(--ease);
 }
-.nav a.on::before { height: 16px; }
+.nav a.on::before { height: 18px; }
 .nav a svg {
   width: 16px; height: 16px; flex: none; opacity: .8;
   transition: opacity var(--dur-1) var(--ease);
@@ -359,10 +372,12 @@ html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *
 .topbar h2 { font-size: var(--fs-page); font-weight: 650; letter-spacing: -.015em; }
 /* 分隔符用 1px 斜线块，不用文字斜杠——文字斜杠会随字号变粗、撑高行盒 */
 .topbar .sep { width: 1px; height: 15px; background: var(--line); transform: skewX(-14deg); font-size: 0; }
+/* 运行时长胶囊：原来底色 surface-2 + line-soft 描边，在浅色下与顶栏玻璃糊在一起，
+   看着像标题后面挂了一段灰底残影。改成无底色、只留描边与 mono 字。 */
 .topbar .meta {
   color: var(--ink-3); font-size: var(--fs-label); font-family: var(--mono);
-  padding: 2px 9px; border: 1px solid var(--line-soft); border-radius: var(--r-pill);
-  background: var(--surface-2); white-space: nowrap;
+  padding: 2px 10px; border: 1px solid var(--line); border-radius: var(--r-pill);
+  background: transparent; white-space: nowrap;
 }
 .topbar .grow { flex: 1; }
 /* 「添加账号」是账号池专属动作：其它视图挂着它只会分散注意力 */
@@ -484,12 +499,20 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 /* ── 指标卡（统计条 / 用量 KPI 共用一套规格）────────────────────────
    v3：.stat 与 .kpi 原本是两套（数值在上 vs 标签在上、26px vs 24px、内边距也不同）。
    现在统一成「标签 → 数值 → 副文案 → 构成条」，类名保留（JS / 移动端 / 测试都在用），
-   只改外观。7 张统计卡在 1440 笔记本上改排 4+3，避免每张只有 155px、数字被裁。 */
+   只改外观。7 张统计卡在 1440 笔记本上改排 4+3，避免每张只有 155px、数字被裁。
+
+   v7（本轮）：截图里第二行卡片下半截大片空白、顶部 2px 色轨几乎看不见、标签/数值/
+   副文案三级对比太弱——整体像"没排完的表格"而不是指标卡。改法：
+     - 卡片高度由内容决定（不再被同排最高的那张撑高留白）；
+     - 语义色从顶部 2px 细线改成左侧 3px 导轨（和账号表健康色条同一套语言）；
+     - 标签 / 数值 / 副文案的字号与颜色层级拉开，数值用 --font-num + tabular。 */
 .stats {
   /* 第 6 张是「积分剩余 / 总额」，数值最长，给 1.4 份宽度；其余六张均分 */
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(0, 1.4fr) minmax(0, 1fr);
   gap: 10px; margin-bottom: var(--gap-box); border: 0; background: none; box-shadow: none; overflow: visible;
+  /* 行高按内容取，不让同一行的卡片互相撑高——那正是第二行留白的来源 */
+  align-items: start;
 }
 /* 7 张卡在不同宽度下的收口：宁可让某一张跨两格，也不要在行尾留一个空洞 */
 @media (max-width: 1599px) {
@@ -510,31 +533,32 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
   --metric-c: var(--line);
   position: relative; min-width: 0; overflow: hidden;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg);
-  padding: 12px 14px 13px; box-shadow: var(--sh-1);
+  padding: 13px 15px 14px 17px; box-shadow: var(--sh-1);
   transition: border-color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease),
               box-shadow var(--dur-2) var(--ease);
 }
-/* 顶部 2px 语义色轨：卡片上唯一的重色，扫一眼就知道这格该不该报警 */
+/* 左侧 3px 语义色导轨：卡片上唯一的重色，扫一眼就知道这格该不该报警。
+   （原顶部 2px 细线在 1440 截图里几乎看不见，等于没做。） */
 .stat::before, .kpi::before {
-  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px;
-  background: var(--metric-c); opacity: .9;
+  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--metric-c); opacity: .95;
 }
 .stat:hover, .kpi:hover {
   border-color: color-mix(in srgb, var(--metric-c) 40%, var(--line));
   transform: translateY(-1px); box-shadow: var(--sh-2);
 }
 .stat .k, .kpi .k {
-  color: var(--ink-3); font-size: var(--fs-label); letter-spacing: .01em;
+  color: var(--ink-3); font-size: var(--fs-label); letter-spacing: .02em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .stat .v, .kpi .v {
   /* 不设固定 26px：7 列与长数值（"191,280 / 10,899"）都要放得下 */
-  font: 650 clamp(20px, 1.5vw, var(--fs-num))/1.1 var(--font-num);
+  font: 650 clamp(21px, 1.55vw, var(--fs-num))/1.08 var(--font-num);
   font-variant-numeric: tabular-nums; letter-spacing: -.02em; white-space: nowrap;
-  margin-top: 4px;
+  margin-top: 5px;
 }
 .stat .s, .kpi .s {
-  font-size: var(--fs-label); color: var(--ink-3); margin-top: 4px;
+  font-size: var(--fs-label); color: var(--ink-3); margin-top: 5px;
   line-height: 1.35; white-space: normal;
 }
 /* 副标题里的「成对信息」（prompt 99.7% / completion 0.3%）：每个片段自己 nowrap，
@@ -567,11 +591,13 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
   box-shadow: var(--sh-2); margin-bottom: var(--gap-box); overflow: hidden;
 }
 /* 卡片头：标题（可带一行说明）+ 弹性占位 + 状态文字 + 操作。操作永远在同一行右侧；
-   说明限宽，超长文案进 title，避免把最后一个按钮挤到下一行最左。 */
+   说明限宽，超长文案进 title，避免把最后一个按钮挤到下一行最左。
+   v7：min-height 56 → 52，头部底边从 line-soft 提到 line，让「标题区 / 内容区」
+   的分界在浅色下也看得见（原来 line-soft 在白卡上几乎消失，整张卡像一整块）。 */
 .box > header {
   display: flex; align-items: center; gap: 8px 10px;
-  padding: 12px var(--pad-x); min-height: 56px;
-  border-bottom: 1px solid var(--line-soft); flex-wrap: wrap;
+  padding: 12px var(--pad-x); min-height: 52px;
+  border-bottom: 1px solid var(--line); flex-wrap: wrap;
 }
 .box > header h3 {
   font-size: var(--fs-title); font-weight: 620; letter-spacing: -.005em;
@@ -932,10 +958,15 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 .acct-pane-hd .grp-credits { white-space: nowrap; }
 .acct-pane .tbl-wrap.acct-tall { --tbl-max-h: max(300px, calc(100vh - 500px)); border: 0; border-radius: 0; }
 .acct-pane .acc.pool.compact { table-layout: fixed; min-width: 0; }
-.acct-pane .acc.pool.compact th:nth-child(2) { width: 28%; }
-.acct-pane .acc.pool.compact th:nth-child(3) { width: 17%; }
+/* 列宽预算（v7）：状态列 17% → 19%，用量 23% → 22%，账号列只让 1%（28% → 27%）。
+   状态格要装「标签 + 最近成功 + 冷却原因 + 限流芯片」四层；--fs-label 从 11.5 提到
+   12px 后「限流冷却 · 30分50秒」这类标签在 17% 下必折行。给状态 +2%、从用量挪 1%、
+   从账号挪 1%，账号名仍比原来只少 1%（账号名被截成「g..」是挪太多的教训）。
+   合计 100%，第 6 列（操作）保持 20% —— 那是 accounts_realm_frontend_test.go 的逐字断言。 */
+.acct-pane .acc.pool.compact th:nth-child(2) { width: 27%; }
+.acct-pane .acc.pool.compact th:nth-child(3) { width: 19%; }
 .acct-pane .acc.pool.compact th:nth-child(4) { width: 12%; }
-.acct-pane .acc.pool.compact th:nth-child(5) { width: 23%; }
+.acct-pane .acc.pool.compact th:nth-child(5) { width: 22%; }
 .acct-pane .acc.pool.compact th:nth-child(6) { width: 20%; }
 /* table-layout:fixed 下 width 默认算内容盒，padding 会额外撑宽 -> 两栏纵向溢出。
    border-box 把百分比宽度和 padding 一起算，列宽才真正落在栏内。 */
@@ -943,8 +974,13 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 .acct-pane .acc.pool.compact td { box-sizing: border-box; padding-left: 8px; padding-right: 8px; }
 .acct-pane .acc.pool.compact .who { width: auto; max-width: none; min-width: 0; }
 .acct-pane .acc.pool.compact .who .nm { min-width: 0; }
+/* uid 副行：原来 white-space:normal 让「052d7be1-acaf-49…」在连字符处任意折行，
+   折出来的第二行只剩两三个字符，像渲染坏了。改成按连字符成组折行 + 省略号兜底，
+   窄栏下最多两行。 */
 .acct-pane .acc.pool.compact .who .id {
-  white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.35;
+  white-space: normal; overflow: hidden; text-overflow: ellipsis; line-height: 1.35;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow-wrap: anywhere; word-break: keep-all;
 }
 .acct-pane .acc.pool.compact th.mark + th,
 .acct-pane .acc.pool.compact td.mark + td { padding-left: 10px; }
@@ -953,7 +989,16 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 .acct-pane .acc.pool.compact td:nth-child(3) {
   display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
 }
-.acct-pane .acc.pool.compact td:nth-child(3) .tag { white-space: normal; }
+/* 状态标签：允许在语义边界折行（原来一律 nowrap，17% 的列宽装不下「已暂停选号」，
+   于是标签被裁成两半、两行文字互相压）。圆角必须是 sm 而不是 pill：折行后 pill 会把
+   两行文字包成一颗蛋形，sm 则是整齐的两行标签。
+   word-break 必须用 normal：keep-all 会禁止 CJK 在字符间断行，标签在窄档下会整块
+   横向溢出到隔壁列（比折行更糟）。anywhere 保留兜底极端长词。 */
+.acct-pane .acc.pool.compact td:nth-child(3) .tag {
+  white-space: normal; max-width: 100%; line-height: 1.3;
+  border-radius: var(--r-sm);
+  overflow-wrap: anywhere; word-break: normal;
+}
 .acct-pane .acc.pool.compact td:nth-child(3) .sub-note { margin-top: 0; }
 .acct-pane .acc.pool.compact .c-acts { width: auto; }
 .acct-pane .acc.pool.compact .acts { flex-wrap: wrap; gap: 4px; }
@@ -998,9 +1043,9 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
    空态用 .empty.inline（不装图标、上下 22px），避免一张表里出现一个 44px 大图标。 */
 .empty { padding: 28px var(--pad-x); text-align: center; color: var(--ink-3); font-size: var(--fs-ctl); line-height: 1.6; }
 .empty .ico {
-  width: 40px; height: 40px; border-radius: 50%; background: var(--surface-2);
-  border: 1px solid var(--line-soft);
-  display: flex; align-items: center; justify-content: center; margin: 0 auto 10px;
+  width: 42px; height: 42px; border-radius: 50%; background: var(--surface-2);
+  border: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center; margin: 0 auto 12px;
 }
 .empty svg { width: 28px; height: 28px; opacity: .55; display: block; margin: 0 auto 8px; }
 .empty .ico svg { width: 22px; height: 22px; margin: 0; }
@@ -1024,7 +1069,7 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
   max-height: 420px; overflow: auto; margin: 0; padding: 14px var(--pad-x);
   font: var(--fs-meta)/1.7 var(--mono); white-space: pre-wrap; word-break: normal;
   overflow-wrap: anywhere; color: var(--ink-2);
-  background: var(--bg); box-shadow: inset 0 1px 0 var(--line-soft);
+  background: var(--bg); box-shadow: inset 0 1px 0 var(--line);
 }
 /* 时间 / 频道 / 消息三列：长 UA 换行时对齐消息列，不再从 token 中间断成两行。 */
 #logBox .ln {
@@ -1130,7 +1175,7 @@ legend { font-size: var(--fs-meta); color: var(--ink-3); font-weight: 600; paddi
   background: var(--glass-strong);
   -webkit-backdrop-filter: blur(24px) saturate(150%);
   backdrop-filter: blur(24px) saturate(150%);
-  border: 1px solid var(--glass-brd); border-radius: var(--r-xl);
+  border: 1px solid var(--line); border-radius: var(--r-xl);
   width: 560px; max-width: 100%; max-height: 86vh; display: flex; flex-direction: column;
   box-shadow: var(--sh-3);
 }
@@ -1210,7 +1255,7 @@ body[data-view="config"] #toasts { bottom: 84px; }
   background: var(--glass-strong);
   -webkit-backdrop-filter: blur(14px) saturate(150%);
   backdrop-filter: blur(14px) saturate(150%);
-  border: 1px solid var(--glass-brd); border-left: 3px solid var(--ink-3);
+  border: 1px solid var(--line); border-left: 3px solid var(--ink-3);
   border-radius: var(--r-lg); padding: 10px 12px 10px 13px; font-size: var(--fs-ctl); line-height: 1.5;
   box-shadow: var(--sh-3); max-width: min(420px, calc(100vw - 40px));
   animation: tstIn var(--dur-2) var(--ease);
@@ -1250,10 +1295,11 @@ body[data-view="config"] #toasts { bottom: 84px; }
    v5：KPI 从 auto-fit 改成显式断点。auto-fit + minmax(168px) 在 1280 下算成 5 列，
    六张卡变成 5+1——「平均延迟」孤零零挂在第二行、右边一大块死白。显式 6/3/2 列
    永远不会出现孤儿卡，也不用再靠 minmax 猜列数。 */
-  /* KPI 卡：顶部 2px 色轨是唯一的重色，数值大、标签小，扫一眼就能读出量级。 */
+  /* KPI 卡：左侧 3px 语义导轨是唯一的重色，数值大、标签小，扫一眼就能读出量级。
+     （色轨规格与 .stat 共用，见上方 .stat, .kpi 规则。） */
   .kpis {
     display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 10px; padding: 16px var(--pad-x) 4px;
+    gap: 10px; padding: 16px var(--pad-x) 4px; align-items: start;
   }
   .kpis.k4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   /* k6：六张卡固定 3×2（通道健康的 ch-kpis 会再覆盖成 3 列），不靠 minmax 猜。 */
@@ -1355,11 +1401,13 @@ body[data-view="config"] #toasts { bottom: 84px; }
     .sav-hero { border-right: none; border-bottom: 1px solid var(--line-soft); }
   }
 
-  /* 图表卡：不用"卡中卡"的深色边框，改成 surface-2 到 surface 的极淡渐变 */
-  .uschart { border: 1px solid var(--line-soft); border-radius: var(--r-lg); overflow: hidden;
+  /* 图表卡：不用"卡中卡"的深色边框，改成 surface-2 到 surface 的极淡渐变。
+     外框与头部底边用 line（不是 line-soft）：内部网格线已提到 line，外框若还停在
+     line-soft 会出现「网格线比卡片边框更明显」的层次倒挂。 */
+  .uschart { border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden;
     background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 85%, var(--surface)), var(--surface)); }
   .uschart-hd { display: flex; align-items: center; gap: 10px; padding: 10px 14px;
-    border-bottom: 1px solid var(--line-soft); font-size: var(--fs-meta); }
+    border-bottom: 1px solid var(--line); font-size: var(--fs-meta); }
   .uschart-hd .lb { color: var(--ink-2); font-weight: 600; }
   .uschart-hd .legend { color: var(--ink-3); font-size: var(--fs-label); display: flex; align-items: center; gap: 6px; }
   .uschart-hd .legend .sep { width: 1px; height: 11px; background: var(--line); margin: 0 3px; }
@@ -1374,9 +1422,12 @@ body[data-view="config"] #toasts { bottom: 84px; }
   }
   @keyframes chartIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
   .uschart-body .ax { stroke: var(--line); stroke-width: 1; }
-  .uschart-body .gl { stroke: var(--line-soft); stroke-width: 1; stroke-dasharray: 2 4; opacity: .5; }
+  /* 网格线用 line-soft + 50% 透明 → 截图里几乎看不见，柱子像悬空。提到 line 且不降透明，
+     读数时才有横向参照。 */
+  .uschart-body .gl { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 4; opacity: .7; }
   .uschart-body .avg { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4 4; opacity: .55; }
-  .uschart-body .tk { fill: var(--ink-3); font: var(--fs-kicker) var(--mono); }
+  /* 轴刻度：原来 --fs-kicker(10.5px) + ink-3，在 1440 上要凑近才看得清。 */
+  .uschart-body .tk { fill: var(--ink-2); font: var(--fs-label) var(--mono); }
   .uschart-body rect.usbar { transition: opacity .12s; }
   .uschart-body rect.usbar:hover { opacity: .82; }
   .uschart-body .us-empty { padding: 30px 0; text-align: center; color: var(--ink-3); font-size: var(--fs-ctl); }

@@ -43,7 +43,11 @@ import (
 )
 
 // appVersion 网关版本（fork 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.41.0-panel"
+//
+// 1.42.0-panel 是**重要迁移版本**：内置的 OpenAI Responses API 兼容层
+// （POST /v1/responses）已整体移除，该端点现在返回 404。升级步骤、回滚方式与
+// 验证命令见 docs/releases.md。
+const appVersion = "1.42.0-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。

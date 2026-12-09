@@ -1,6 +1,6 @@
 # API 端点
 
-本文给客户端接入所需的稳定摘要。完整字段与行为差异见根 README 的 [API 端点](../README.md#-api-端点)、[Responses API](../README.md#responses-apicodex-直连)、[搜索端点](../README.md#搜索端点与余额刷新)。
+本文给客户端接入所需的稳定摘要。完整字段与行为差异见根 README 的 [API 端点](../README.md#-api-端点)、[不内置 Responses API](../README.md#不内置-responses-api)、[搜索端点](../README.md#搜索端点与余额刷新)。
 
 ## 鉴权
 
@@ -29,7 +29,6 @@
 | 端点 | 方法 | 用途 |
 |---|---|---|
 | `/v1/chat/completions` | POST | OpenAI 兼容聊天补全；流式 / 非流式 |
-| `/v1/responses` | POST | OpenAI Responses API；Codex CLI 直连 |
 | `/v1/models` | GET | 模型目录、能力、上下文 / 输出上限、思考档位 |
 | `/v1/search/messages` | POST | Anthropic Messages 形态的**搜索**端点 |
 | `/status` | GET | 账号池状态、模型锁池等运维数据 |
@@ -44,19 +43,18 @@
 - `GET /panel/api/usage` 新增 `by_model_realm`：按「归一域 + 裸模型名」拆行，行上带 `realm` 与该域牌价摘要 `price_note`；`by_model` 仍保持跨域合并口径，只在该模型只出现在一个域时补 `realm` / `price_note`。`credit_by_model` 行上补 `realm`，聚合 key 改为「域 + 模型 + 倍率」；空域在查询期归一为 `cn`，不修改 `usage.json` 桶格式。
 - `GET /panel/api/packages` 冷缓存（未扫描）时顶层 `baseline=true`，合成基线行也带 `baseline=true` 且 `packages=null`；扫描完成后 `baseline=false`，`packages=[]` 表示上游确实返回 0 个包，`packages=[...]` 才是逐包明细。前端据此区分「未拉取 / 已扫描无包 / 正常明细」。
 - `GET /panel/api/overview` 与 `accounts` 数组透出每账号后台保号心跳（`last_checkin_at` / `last_checkin_status`、`last_balance_at`、`last_keepalive_at` / `last_keepalive_status`、`last_task_at` / `last_task_summary`）以及全池 `batch_dead_gate` 状态。
-- `GET /panel/api/channel_health` 新增 `upstreams` / `upstream_totals`（上游实际模型分布）与 `model_mismatches` / `model_mismatch_totals`（请求模型 → 实际模型不一致组合）；这两组只统计 chat + responses 归档，字段语义见根 README 的「上游实际模型与请求不一致」。
+- `GET /panel/api/channel_health` 新增 `upstreams` / `upstream_totals`（上游实际模型分布）与 `model_mismatches` / `model_mismatch_totals`（请求模型 → 实际模型不一致组合）；这两组只统计 chat（+ 历史 responses）归档，字段语义见根 README 的「上游实际模型与请求不一致」。
 
 ### 明确不支持
 
 - `/v1/messages` 不提供 Anthropic 模型对话。它是留给未来对话转发的路径；当前 `messages.go` 只实现 `/v1/search/messages` 搜索兼容壳。
-- 不支持的内置工具 / 会话存储 / `previous_response_id` 等参数按 README 的 Responses 表处理；不要静默假设支持。
+- `/v1/responses` 不提供（`404`）。Responses ↔ chat 的协议转换交给用户自己的网关完成，见下文「不内置 Responses API」。
 
 ## 请求体限制
 
 | 路径 | 上限 | 超限行为 |
 |---|---|---|
 | `/v1/chat/completions` | 64 MiB | 网关直接 `413 request_too_large` |
-| `/v1/responses` | 64 MiB（共用同一安全网） | 同上 |
 | `/v1/search/messages` | 1 MiB | 网关直接 413 |
 
 这是进程内存安全网，不是可配置业务上限。多图 / 长上下文排障时先看实际字节数。
@@ -74,29 +72,13 @@ curl -sN http://127.0.0.1:7863/v1/chat/completions \
 - SSE 白名单重建，保证一个 `data: [DONE]`。
 - 模型名支持 `cn:` / `global:` 前缀；请求侧也接受斜杠写法，展示写法由 `models.id_style` 决定。
 
-## Responses API
+## 不内置 Responses API
 
-`POST /v1/responses` 入站改写为 chat，出站把 JSON/SSE 翻回 Responses 事件。没有服务端会话存储：
+`POST /v1/responses` 已移除，请求该路径得到 `404`（未注册路由，不鉴权、不读 body、不进请求日志）。曾经的兼容层做的是「入站把 Responses 请求改写成 chat + 出站用垫片把 chat 的 JSON/SSE 翻回 Responses 事件流」。
 
-- 每一轮必须回传完整 `input`；
-- `store` 恒为 `false`；
-- `previous_response_id` / `background` / `conversation` 等返回 `400 unsupported_parameter`；
-- `namespace` 工具组会摊平成普通 function（Chat 侧 `<namespace>__<tool>`，默认 `functions` 命名空间不加前缀；点号/冒号等字符替换成 `_`，上游 11152 不接受）；响应里的 `function_call` / `custom_tool_call` 会回 `name` + `namespace`，Codex 按原命名空间路由；
-- `web_search` 等内置工具无法由本网关执行，丢弃并记 WARN；
-- Codex 配置：
+**协议转换交给用户自己的网关**：在 new-api / gpt-load 这类协议转换网关里把 Responses 请求转成 chat.completions，baseURL 指向本网关的 `/v1/chat/completions`，模型名用网关目录里的 ID（支持 `cn:` / `global:` 前缀）。选号、轮转、冷却、提示词改写、指纹脱敏、原生工具调用标记修复、用量账本全部照常生效。
 
-```toml
-model = "deepseek-v4-pro"
-model_provider = "wb2api"
-
-[model_providers.wb2api]
-name = "WorkBuddy2API"
-base_url = "http://127.0.0.1:7863/v1"
-env_key = "WB2API_KEY"
-wire_api = "responses"
-```
-
-`env_key` 是环境变量名，值填网关 `api_key`。
+理由见根 README 的 [不内置 Responses API](../README.md#不内置-responses-api)：协议转换不是反代面板的职责，且要真正接入 Codex 远不止一个 wire 协议的事。
 
 ## 搜索端点
 

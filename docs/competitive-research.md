@@ -19,7 +19,7 @@
 | 能力 | 现状 | 代码位置 |
 |---|---|---|
 | 鉴权 | **单把全局 `api_key`**，空 = 不鉴权 | `cmd/server/config.go`（`Config.APIKey`）、`internal/httpauth/httpauth.go` |
-| 协议 | `/v1/chat/completions`、`/v1/responses`、`/v1/search/messages`；Anthropic 模型对话 `/v1/messages` 仍未实现，搜索端点不等于对话端点 | `internal/server/handler.go`（`routes`）、`internal/server/messages.go` |
+| 协议 | `/v1/chat/completions`、`/v1/search/messages`；`/v1/responses` 已移除（协议转换交给用户自己的网关，以 README 为准）；Anthropic 模型对话 `/v1/messages` 仍未实现，搜索端点不等于对话端点 | `internal/server/handler.go`（`routes`）、`internal/server/messages.go` |
 | Anthropic 对话 | **没有**（`/v1/messages` 保留给未来的模型对话转发；现有 `messages.go` 只实现 `POST /v1/search/messages` 搜索壳） | `internal/server/handler.go`（路由注释）、`internal/server/messages.go` |
 | 多账号池 | 加权随机 + 成本分层 + 冷却 / 熔断 / 在途租约 / 会话粘性 | `internal/pool/*` |
 | 失败处置 | 429 分型、模型级冷却、WAF IP 级 fail-fast、通道拒绝 / 内容拦截分流 | `internal/pool/cooldown.go`、`internal/server/degrade.go`、`internal/server/wafip.go` |
@@ -107,8 +107,8 @@
 **我们怎么落地**：
 
 - 入站改写：`system`（string / block 数组）→ OpenAI system；`content` block（text / image / tool_use / tool_result）→ OpenAI 消息；`tools` + `tool_choice` → OpenAI tools；`max_tokens` / `temperature` / `top_p` / `stop_sequences` 直映。
-- 出站垫片：复用 `internal/responses` 的「事件翻译」写法，产出 `message_start` / `content_block_start` / `content_block_delta`（`text_delta`、`input_json_delta`、`thinking_delta`）/ `content_block_stop` / `message_delta`（`stop_reason`、`usage`）/ `message_stop`；非流式产出 `content` + `usage`。
-- 复用管线：照样走选号、冷却、提示词脱敏、system→user 搬移；**不要**复制一份 chat 实现（照 `responses.go` 的「入站改写 + 出站翻译」模式）。
+- 出站垫片：自写事件翻译，产出 `message_start` / `content_block_start` / `content_block_delta`（`text_delta`、`input_json_delta`、`thinking_delta`）/ `content_block_stop` / `message_delta`（`stop_reason`、`usage`）/ `message_stop`；非流式产出 `content` + `usage`。**不要依赖 `internal/responses`**——该包已随 Responses API 兼容层一起移除；历史实现可从 git 历史里参考。
+- 复用管线：照样走选号、冷却、提示词脱敏、system→user 搬移；**不要**复制一份 chat 实现（沿用「入站改写 + 出站翻译」模式；历史实现见 git 历史中的 `internal/server/responses.go`）。
 - `POST /v1/messages/count_tokens`：按字符数粗估（明确标注 estimate），满足客户端预检。
 - 注意：`/v1/search/messages` 是搜索端点，不要混。
 
@@ -280,7 +280,7 @@ misakano 仓库里有个 **AutoBot CI** 的做法：每天定时 clone 一批同
 | 改动 | 主要文件 | 预估 |
 |---|---|---|
 | 多密钥 | `internal/httpauth/`（新增 keyring）、`internal/reqlog/reqlog.go`、`internal/server/handler.go`、`internal/panel/panel.go` + 前端、`cmd/server/config.go` | M |
-| `/v1/messages` | 新增 `internal/server/anthropic.go`（入站改写 + 出站事件），复用 `internal/responses/` 写法；与搜索端点 `/v1/search/messages` 分文件、分路由 | M |
+| `/v1/messages` | 新增 `internal/server/anthropic.go`（入站改写 + 出站事件）；`internal/responses/` 已移除，不要复用，改从 git 历史参考；与搜索端点 `/v1/search/messages` 分文件、分路由 | M |
 | 失败分类 | `internal/server/backoff.go`、`internal/server/handler.go`、`internal/pool/cooldown.go` | S-M |
 | 指纹规则 | `internal/upstream/sanitize.go`、`internal/livecfg/livecfg.go`、`cmd/server/config.go` | M |
 | 别名 / 元数据 | `internal/server/resolve_model.go`、`models_fetch_log` 相关、`internal/modelid/` | S |

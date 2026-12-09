@@ -67,8 +67,10 @@ func TestChatBodyLimitAllowsUnderLimit(t *testing.T) {
 	}
 }
 
-// TestResponsesBodyLimitRejectsOversize Responses API 共用同一道安全网。
-func TestResponsesBodyLimitRejectsOversize(t *testing.T) {
+// TestResponsesEndpointGone 移除 Responses API 兼容层后，POST /v1/responses 既不再
+// 走 64 MiB 安全网（未注册路由，直接 404），也不会被请求日志记账——后者见
+// chat_errorframe_test.go 的 TestResponsesEndpointRemoved 及其注释。
+func TestResponsesEndpointGone(t *testing.T) {
 	withChatBodyLimit(t, 512)
 	h := newBareHandler()
 
@@ -77,8 +79,8 @@ func TestResponsesBodyLimitRejectsOversize(t *testing.T) {
 		strings.NewReader(strings.Repeat("x", 4096)))
 	h.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status = %d, want 413; body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404; body=%s", rec.Code, rec.Body.String())
 	}
 }
 

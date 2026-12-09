@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>把腾讯 CodeBuddy 账号变成 OpenAI 兼容 API 的多账号网关 · 附 Web 管理面板</b><br>
-  Web 面板 · OAuth 浏览器登录 · 账号池轮转 · 熔断与冷却 · 会话粘性 · 定时签到 / 活跃 / 旅行 / 保活 / 夜猫子 / 成长队列 · <b>成长任务一键完成（23/25）</b> · 流式 / 非流式 / Responses API
+  Web 面板 · OAuth 浏览器登录 · 账号池轮转 · 熔断与冷却 · 会话粘性 · 定时签到 / 活跃 / 旅行 / 保活 / 夜猫子 / 成长队列 · <b>成长任务一键完成（23/25）</b> · 流式 / 非流式
 </p>
 
 <p align="center">
@@ -24,7 +24,7 @@
 >
 > fork 的主要动机：**修好 DSH（DeepSeek Harness）接入时被上游 `11-128` 通道校验拦截的提示词问题**。DSH 的 system 身份句会被 WorkBuddy 当成「非官方渠道调用」，整单返回 HTTP 400/403；本 fork 在网关侧完成脱敏、system→user 搬移重试与错误分类，DSH 侧无需修改提示词。详见 [本 fork 做了什么](#本-fork-做了什么)。
 >
-> 上游已停止维护；本 fork 以自用为主、按需维护：不承诺持续更新，也不保证上游协议变化后仍可用。除 DSH 提示词兼容外，还追加了 Responses API、控制面批量闸门、模型目录 / 牌价刷新、5 个专家任务与错误分类修复（见 [本 fork 做了什么](#本-fork-做了什么)）。
+> 上游已停止维护；本 fork 以自用为主、按需维护：不承诺持续更新，也不保证上游协议变化后仍可用。除 DSH 提示词兼容外，还追加了控制面批量闸门、模型目录 / 牌价刷新、5 个专家任务与错误分类修复（见 [本 fork 做了什么](#本-fork-做了什么)）。
 
 > [!IMPORTANT]
 > **上游项目已停止维护（2026-10-21）**：后续不再更新代码、不跟进上游变化、不再处理新的 issue / PR。
@@ -38,10 +38,10 @@
 >
 > **维护方式披露**：本仓库近期的 issue / PR 处置、代码审查、测试与修复实现**大量由 AI 辅助完成**（自动化编码 agent），合并与发布决策由维护者作出。请知悉后再使用或参与贡献。
 >
-> 本 fork 在上游停止维护后按需维护：除 DSH 提示词兼容与少量自用修复外，还追加了 Responses API、批量任务闸门、模型目录 / 牌价刷新、5 个专家任务与错误分类修复（见 [本 fork 做了什么](#本-fork-做了什么)）；不承诺持续更新，也不保证上游协议变化后仍可用。
+> 本 fork 在上游停止维护后按需维护：除 DSH 提示词兼容与少量自用修复外，还追加了批量任务闸门、模型目录 / 牌价刷新、5 个专家任务与错误分类修复（见 [本 fork 做了什么](#本-fork-做了什么)）；不承诺持续更新，也不保证上游协议变化后仍可用。
 
 > **血缘**：[Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api) → [`linguo2625469/workbuddy2api-panel`](https://github.com/linguo2625469/workbuddy2api-panel)（增强分支，含 Web 面板）→ **本 fork**。
-> 上游 Sliverkiss 仓库已删除；`linguo2625469` 分支在删库前已同步至上游 `b5077d5`（第三轮，2026-09-15），并在 `73a7560`（2026-10-21）发布停止维护声明。**本 fork 以 `73a7560` 为基线**，在保留基线已有能力的前提下追加 DSH 提示词兼容、Responses API 等增量（见下）。
+> 上游 Sliverkiss 仓库已删除；`linguo2625469` 分支在删库前已同步至上游 `b5077d5`（第三轮，2026-09-15），并在 `73a7560`（2026-10-21）发布停止维护声明。**本 fork 以 `73a7560` 为基线**，在保留基线已有能力的前提下追加 DSH 提示词兼容等增量（见下）。
 > 基线分支重构的可视化运维层、账号池调度、错误分类与提示词体系均保留；本 fork 的增量见 [本 fork 做了什么](#本-fork-做了什么)，基线差异见 [与上游的差异](#-与上游的差异)。
 
 > ⚠️ **本项目仅限自用账号（签到 / 保活 / 个人工具接入），不支持同时也是禁止批量小号分发额度、二次打包或收费售卖。** 详见 [使用声明（必读）](#使用声明必读)。
@@ -136,7 +136,6 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 
 | 增量 | 说明 | 详见 |
 |---|---|---|
-| **OpenAI Responses API** | 原生 `POST /v1/responses`（Codex CLI 直连），复用全部选号 / 冷却 / 提示词管线 | [Responses API](#responses-apicodex-直连) |
 | **模型目录与牌价** | 按 2026-11-05 官方客户端快照刷新档位 / 上下文 / 输出上限；上游缺 `credits` 时用静态牌价兜底并标 `credits_reference`；上游 `disabled`（下架 / 该账号类型不可用）在两条目录路上同口径剔除，取证用 `cmd/catalogprobe` | [模型与价格数据维护](#模型与价格数据维护) |
 | **控制面批量闸门** | `pool.batch_concurrency` 让余额刷新 / 任务扫描 / 补领清扫等按账号扇出的任务共享并发闸门与单飞 | [批量任务并发与单飞](#批量任务并发与单飞poolbatch_concurrency) |
 | **5 个专家任务** | `expert_use_maidehao` / `douyinyin` / `shangjia_xuanchuan` / `bowangwang` / `WorkBuddy_Valorant` 一键完成 | [成长任务一键完成](#-成长任务一键完成2325) |
@@ -156,7 +155,7 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 | `637c86e` | 对齐 magpie 粒度：只洗 system/assistant、整句替换、通道/内容错误分流、`<instructions>` 搬移 |
 | `0765ef2` | 面板前端重构：跟随系统主题（无 JS 也生效）、按钮四态与加载反馈、毛玻璃 + 动效、WCAG AA 色板、13 个无标签 checkbox 转 label；并修掉 10 个前端 bug（失效接口、静态资源缓存、CSP 拦内联处理器、配置保存提示、用量账号标识、错误文本渲染等） |
 | `00fedaa` | 模型 ID 支持斜杠域前缀与列表风格切换（Cherry Studio 兼容） |
-| `c33772d` | 新增 OpenAI Responses API（Codex 直连） |
+| `c33772d` | 新增 OpenAI Responses API（Codex 直连）——**该能力已移除**，协议转换交由用户自己的网关完成，见 [不内置 Responses API](#不内置-responses-api) |
 | `2987428` | `14003` 按模型级归置 + 认 body `retry_after`，修掉上游抖动的放大器 |
 | `003cd29` | `429 code=6000` 按模型级限流处置，摘掉整号冻结 |
 | `0da493a` | 按 2026-11-05 客户端快照刷新模型档位与上下文 / 输出上限 |
@@ -180,7 +179,6 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 | 🔀 **跨域回退** | 裸名回退（`pool.cross_domain_fallback`）+ 同名模型回退（`pool.cross_domain_model_fallback`，显式 `cn:` / `global:` 也参与）：本域目录明确没有该模型或整池不可服务时，改用另一域的同名模型，cn↔global 双向，目录未知不猜 |
 | ⏰ **定时任务** | 签到（09/21 点，末尾自动跑**连登管家**：兑换已解锁档位 + 抽完抽奖次数）+ 活跃上报（10 点，点亮连登 / 解锁领养 + streak 自检）+ 猫猫旅行（09/21 点，独立排程）+ token 保活（22 点）+ 夜猫子（23 点）+ 成长任务队列（01 点），六类独立开关；另有分钟级余额刷新与补领清扫 |
 | ⚡ **流式 + 非流式** | 出站强制 `stream:true`；SSE 帧按规范白名单重建；非流式由本地聚合为单响应 |
-| 🧭 **Responses API** | 原生 `POST /v1/responses`（Codex CLI 直连）：入站改写成 chat 请求、出站翻译成语义事件/Response 对象，复用全部选号与处置管线；无服务端会话存储（`store` 恒 false） |
 | 🧠 **推理模型兼容** | DeepSeek 思维链注入（`thinking.type=enabled` + 默认档）、`reasoning_content` 多轮回填、effort 档位自动降级 |
 | 🔍 **联网搜索** | `POST /v1/search/messages` 把上游 `/agenttool/v1/search` 包成 Anthropic Messages 兼容形态（DSH 等客户端的搜索 provider 零改动接入）；复用账号池选号 / 在途租约 / token 刷新 / 错误冷却，出站请求头对齐官方客户端 |
 | 💬 **系统提示词体系** | 默认 `passthrough` 透传客户端 system（保留 DSH / Claude Code 原生指令）；可选 `custom` 替换、`append` 追加；撞 11-128 通道校验时把 system 搬进 user 角色单次重试，`passthrough` / `append` 遇内容策略拦截自动降级 |
@@ -300,7 +298,7 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 | **模型能力透出** | `/v1/models` 附带 `supported_efforts` / `default_effort` / 积分倍率 / 输入输出上限等上游真实字段 |
 | **安全加固** | 网关常量时间密钥比较（`internal/httpauth`）；控制台独立 PBKDF2 密码 + HttpOnly 会话 + CSRF + 登录限流；CSP 与安全响应头；UID 白名单防路径穿越；前端属性转义修复 |
 | **领养前置修复** | 上游 `travelAdopt` 缺 report 前置导致领养恒失败于 `first_buddy task not completed yet`；基线分支修正后实测 +300 到账（3/3 账号） |
-| **原生工具调用标记还原** | 上游（DeepSeek 系）的工具调用原生语法是带全角竖线的标记文本，**仅在请求声明了 `tools` 时**才被上游解析成结构化 `tool_calls`。实测 `tools` 声明在中转环节（Responses → chat/completions 等）丢失是常态，此时模型仍想调工具，标记就以纯文本落进 `content`——Codex 这类只执行结构化 `function_call` 的客户端会把它当普通正文写进会话历史，回合直接结束、工具一次都没跑。网关在出站响应里识别并还原成 `tool_calls`（流式与非流式都覆盖） |
+| **原生工具调用标记还原** | 上游（DeepSeek 系）的工具调用原生语法是带全角竖线的标记文本，**仅在请求声明了 `tools` 时**才被上游解析成结构化 `tool_calls`。实测 `tools` 声明在中转环节（协议转换网关的 Responses → chat/completions 等）丢失是常态，此时模型仍想调工具，标记就以纯文本落进 `content`——只执行结构化 `function_call` / `tool_calls` 的客户端（如 Codex）会把它当普通正文写进会话历史，回合直接结束、工具一次都没跑。网关在出站响应里识别并还原成 `tool_calls`（流式与非流式都覆盖） |
 
 ### 同步上游
 
@@ -364,7 +362,7 @@ flowchart LR
 | 查配置字段与易错约束 | [配置参考](docs/configuration.md) + [`config.example.json`](config.example.json) |
 | Docker Compose、单文件部署、升级回滚 | [部署与升级](docs/deployment.md) |
 | 备份、日志、时区、排障 | [运维手册](docs/operations.md) |
-| API / Responses / 搜索 | [API 端点](docs/api.md) |
+| API / 搜索 | [API 端点](docs/api.md) |
 | 本地构建与测试 | [开发与测试](docs/development.md) |
 | 2026-12 密码学事件 / 控制台安全 | [安全快照与决策](docs/security-2026-12-crypto.md) |
 | 版本号 / tag / Release / GHCR | [发布与版本](docs/releases.md) |
@@ -382,7 +380,7 @@ flowchart LR
 
 ### 方式〇：GHCR 镜像（免克隆免构建）
 
-> ⚠️ **本 fork 与上游的镜像不是同一个**：`ghcr.io/linguo2625469/...` 是**上游镜像**，不含本 fork 的 DSH 提示词兼容、Responses API 等增量；本 fork 的镜像由 `.github/workflows/docker-ghcr.yml` 构建并发布到 `ghcr.io/renleihaokun/workbuddy2api-panel`。
+> ⚠️ **本 fork 与上游的镜像不是同一个**：`ghcr.io/linguo2625469/...` 是**上游镜像**，不含本 fork 的 DSH 提示词兼容等增量；本 fork 的镜像由 `.github/workflows/docker-ghcr.yml` 构建并发布到 `ghcr.io/renleihaokun/workbuddy2api-panel`。
 
 本 fork 的 CI 会构建多架构镜像（`amd64` / `arm64`），`git clone` 之外的部署路径（版本号换成你要的 Release 版本；`latest` 只在 `main` 分支构建时更新，发版后请用版本 tag）：
 
@@ -725,7 +723,7 @@ Web 面板「账号池与流量治理」可分别配置策略和账号顺序，�
 
 （上面用 `<PIPE>` 占位，真实分隔符是两个全角竖线。）
 
-上游**只在请求声明了 `tools` 时**才把这段标记解析成结构化 `tool_calls`。一旦某次请求没带上 `tools`——实测这在链路上是常态（协议转换丢字段、一次性 `exec` 探测、auto-review 复核回合等）——模型仍然想调工具，于是标记以纯文本落进 `content`。下游没有任何一层认识它：Codex 只执行 Responses API 的结构化 `function_call` 条目，于是把它当普通助手正文写进会话历史，回合直接 `task_complete`、工具一次都没跑。
+上游**只在请求声明了 `tools` 时**才把这段标记解析成结构化 `tool_calls`。一旦某次请求没带上 `tools`——实测这在链路上是常态（协议转换丢字段、一次性 `exec` 探测、auto-review 复核回合等）——模型仍然想调工具，于是标记以纯文本落进 `content`。下游没有任何一层认识它：只执行结构化 `function_call` / `tool_calls` 的客户端（如 Codex）于是把它当普通助手正文写进会话历史，回合直接 `task_complete`、工具一次都没跑。
 
 网关在出站响应里做最后一道还原（`internal/upstream/dsml.go`），判定分两级：
 
@@ -768,7 +766,7 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 | 内容拦截 | HTTP 400 + `blocked by security policy` | **不罚账号**，`passthrough` / `append` 模式走降级重试 | 即时 |
 | 通道校验失败 | HTTP 400/403 + code `11128` / `11-128`，或文案 `unapproved channel` / `illegal api invocation` | **不罚账号**；身份句被拒时自动 system→user 搬移重试一次；搬完仍拒或结构性拒绝 → `400 channel_refused` 立即终止轮转（换号无用） | 即时（按 `gateway_hint` 排查 assistant 历史） |
 | 客户端错误 | 其余 4xx / 业务 `code≠0` | 不处罚，换号重试 | 即时 |
-| 请求体过大 | 超过网关 64 MiB 安全网（`/v1/chat/completions`、`/v1/responses`） | 本地直接 `413 request_too_large`，不选号、不打上游 | 即时（客户端缩小请求） |
+| 请求体过大 | 超过网关 64 MiB 安全网（`/v1/chat/completions`） | 本地直接 `413 request_too_large`，不选号、不打上游 | 即时（客户端缩小请求） |
 
 请求体解析失败（`11101`）、提示词过长（`11115`）与图片无效一样**不罚账号、不轮转**：问题在请求内容而非账号健康，换号必然同样失败。网关不做请求体内二次截断，`11101` 均为客户端发来的畸形 JSON；唯一例外是 64 MiB 的读入安全网（防无上限 `ReadAll` 打爆内存），超限由网关直接 413，不会走到上游。
 
@@ -1085,7 +1083,7 @@ http://127.0.0.1:7863/panel/
 | 表面 | `--bg → --surface → --surface-2 → --raise` | 页面 → 卡片 → 内嵌 → 浮起，四级分层 |
 | 描边 | `--line / --line-soft` | 语义边界 / 同级分隔 |
 | 语义 | `--ok / --warn / --bad`（各带 `-soft`） | 只用于状态，不做装饰 |
-| 字号 | `--fs-kicker 10.5` · `--fs-label 11.5` · `--fs-meta 12` · `--fs-ctl 12.5` · `--fs-table 13` · `--fs-emph 13.5` · `--fs-body 14` · `--fs-title 15` · `--fs-dialog 16` · `--fs-page 18` · `--fs-num 26` · `--fs-hero 32` | 组件规则里不再出现裸 px 字号（`TestCSSNoLiteralFontSizes`） |
+| 字号 | `--fs-kicker 10.5` · `--fs-label 12` · `--fs-meta 12` · `--fs-ctl 12.5` · `--fs-table 13.5` · `--fs-emph 13.5` · `--fs-body 14` · `--fs-title 15` · `--fs-dialog 16` · `--fs-page 18` · `--fs-num 26` · `--fs-hero 32` | 组件规则里不再出现裸 px 字号（`TestCSSNoLiteralFontSizes`） |
 | 控件高度 | `--h-xs 26` · `--h-ctl 30` · `--h-btn 32` | 表格行内 / 卡片头与筛选栏 / 顶栏与弹层 |
 | 间距 | `--sp-1…7` = 4 / 6 / 8 / 12 / 16 / 20 / 28；`--pad-x 18` · `--pad-cell-x 12` · `--gap-box 18` | 4px 基准；所有卡片头/卡片体/首列共用 18px 网格 |
 | 圆角 | `--r-xs 4` · `--r-sm 6` · `--r-md 9` · `--r-lg 12` · `--r-xl 16` · `--r-pill 999` | 五档 + 胶囊，不再一个组件一种圆角 |
@@ -1097,10 +1095,12 @@ http://127.0.0.1:7863/panel/
 
 | 指标 | 深色 | 浅色 | 阈值 |
 |---|---|---|---|
-| 次要文字 / 卡片 | 6.05 | 5.80 | ≥ 4.5 |
-| 卡片 / 页面底色 | 1.135 | 1.142 | ≥ 1.12 |
-| 分隔线 / 卡片 | 1.40 | 1.41 | ≥ 1.35 |
-| 主按钮白字 / 实心色 | 5.11 | 6.66 | ≥ 4.5 |
+| 次要文字 / 卡片 | 6.49 | 5.97 | ≥ 4.5 |
+| 卡片 / 页面底色 | 1.244 | 1.302 | ≥ 1.12 |
+| 分隔线 / 卡片 | 1.78 | 1.85 | ≥ 1.35 |
+| 主按钮白字 / 实心色 | 5.28 | 6.66 | ≥ 4.5 |
+
+> 上表为 1.42.0 色板实测值（主按钮取渐变上段 `btn-pri-1`，白字压两段都达标，下段更高）。`TestCSSContrastTargets` 只卡前三行且只做 `≥` 判定，改色板后这些数字会漂移——以 `internal/panel/index.html` 的令牌实算为准。
 
 **毛玻璃层（glassmorphism）**
 
@@ -1283,7 +1283,7 @@ v1.21.0 的第一版看板数的是「请求最终失败没有」，在真实部
 
 归一化会忽略 realm 前缀（`cn:` / `cn/` / `global:` / `global/`）、大小写、`.`/`_`、连续 `-` 和结尾 checkpoint 后缀（如 `-261017`），所以 `cn/deepseek-v4.1-flash` 与 `deepseek-v4-1-flash-261017` 视为一致；`economy` 仍会判为不一致。
 
-请求记录表在模型单元格下显示“实际 …”；筛选栏有“只看模型不一致”，搜索框同时匹配请求模型与实际模型。反代劣化看板的「上游模型与不一致」有两个 tab：**上游分布**（每个实际模型的请求/占比/平均 TPS/慢档占比/平均 TTFB/最近一次）和 **请求 → 实际**（只列不一致组合，含占该请求模型的比例、平均 TPS/慢档占比/平均 TTFB/最近一次）；有不一致时默认打开后者。标注率和不一致率只对 chat + responses 归档统计，搜索流量不进分母。
+请求记录表在模型单元格下显示“实际 …”；筛选栏有“只看模型不一致”，搜索框同时匹配请求模型与实际模型。反代劣化看板的「上游模型与不一致」有两个 tab：**上游分布**（每个实际模型的请求/占比/平均 TPS/慢档占比/平均 TTFB/最近一次）和 **请求 → 实际**（只列不一致组合，含占该请求模型的比例、平均 TPS/慢档占比/平均 TTFB/最近一次）；有不一致时默认打开后者。标注率和不一致率只对 chat（+ 历史 responses）归档统计，搜索流量不进分母。
 
 离线汇总：
 
@@ -1294,7 +1294,7 @@ python3 scripts/tps-report.py --dir data/request-logs \
   --from 2026-12-01 --mismatch --by pair
 ```
 
-脚本统计 chat + responses，默认只算 `TTFB>0` 的流式请求；要把非流式一并算进来加 `--include-sync`。兼容 Python 3.10+（含 9 位纳秒时间戳和 `Z` 后缀）。
+脚本统计 chat（+ 历史 responses），默认只算 `TTFB>0` 的流式请求；要把非流式一并算进来加 `--include-sync`。兼容 Python 3.10+（含 9 位纳秒时间戳和 `Z` 后缀）。
 
 **配置热生效**：保存配置后，`api_key`、`cooldown.soft_rate`、`features.sanitize_blacklist_fingerprints`、
 `features.system_as_user_fallback`、`models.hidden`、`models.id_style`、`models.realm_name_prefix`、`logging.request_client_info`、`pool.*`（熔断/在途/批量并发/权重/跨域回退）、
@@ -1357,7 +1357,6 @@ python3 scripts/tps-report.py --dir data/request-logs \
 | 端点 | 鉴权 | 说明 |
 |---|---|---|
 | `POST /v1/chat/completions` | Bearer（启用密钥时） | OpenAI 兼容补全；流式/非流式；请求体上限 64 MiB（安全网），超限网关直接返回 413 `request_too_large` |
-| `POST /v1/responses` | Bearer（启用密钥时） | OpenAI Responses API（Codex CLI 直连）；流式语义事件/非流式 Response 对象；请求体 64 MiB 安全网；无服务端会话存储（见下节） |
 | `GET /v1/models` | Bearer（启用密钥时） | 模型列表（纯动态拉取，缓存 1h；失败返回空列表 + 5min 负缓存）；ID 写法随 `models.id_style`（默认 `cn:`，`slash` 时 `cn/`），可用 `?style=colon\|slash` 仅覆盖本次响应（调试/验证用）；每模型带 `context_length`/`max_output_tokens`（四级查找链：上游目录 → 内置知识表 → model.json 缓存 → models.dev）、`reasoning_supported_efforts`/`reasoning_default_effort` 思考档位及描述/标签/倍率等全字段（上游有返回时） |
 | `GET /status` | Bearer（启用密钥时） | 账号状态汇总 + 每账号详情（积分/冷却/熔断/在途/粘性/后台任务心跳）+ `model_locks`（按「域 + 模型」聚合的限流视图：可选 / 总数、锁定账号数、`state`、最早解锁与全池解锁时间、限流原因；无锁定为空） |
 | `GET /healthz` | 无 | 健康检查：有 healthy 且未占满账号返回 200，否则 503；响应带身份标识（见下） |
@@ -1381,44 +1380,24 @@ python3 scripts/tps-report.py --dir data/request-logs \
 - 非流式请求由本地聚合完整 SSE 流为单 `chat.completion` 响应（含 `reasoning_content` / `tool_calls`）
 - 正文里的原生工具调用标记在透传前还原为 `delta.tool_calls`（见「原生工具调用标记还原」）：命中时一帧会拆成「正文帧 + N 个调用帧 + 收尾帧」，上游的 `finish_reason: stop` 改写为 `tool_calls` 且排在调用帧之后；未命中时逐字节透传
 
-### Responses API（Codex 直连）
+### 不内置 Responses API
 
-Codex CLI 自 2026-02 起移除了 `wire_api = "chat"`，`responses` 是唯一受支持值。本网关提供原生 `POST /v1/responses`：**入站把 Responses 请求改写成 chat 请求 + 出站用翻译垫片把 chat 的 JSON/SSE 翻回 Responses**，因此选号、轮转、冷却、提示词改写、指纹脱敏、原生工具调用标记修复、用量账本全部复用 `/v1/chat/completions` 的既有管线，且 chat 端点的行为逐字节不变。
+**本网关不提供 `POST /v1/responses`。** 曾经的 Responses API 兼容层（入站把 Responses 请求改写成 chat 请求 + 出站用翻译垫片把 chat 的 JSON/SSE 翻回 Responses 事件流）已整体移除，请求该路径会得到 `404`。
 
-支持范围：
+移除的理由：
 
-| 能力 | 状态 |
-|---|---|
-| `input`（字符串 / item 数组）、`instructions` | ✅ |
-| `tools`：`function` / `custom`（freeform，如 `apply_patch`）/ `namespace`（摊平成 function） | ✅ |
-| `tool_choice` / `parallel_tool_calls` | ✅（`tool_choice` 归一化为上游可接受的形态） |
-| `max_output_tokens` / `temperature` / `top_p` / `reasoning.effort` | ✅（`minimal` 映射为 `low`，其余按模型档位降级） |
-| 流式语义事件（`response.created` / `output_item.added` / `content_part.added` / `output_text.delta` / `function_call_arguments.delta` / `response.completed` 等） | ✅ |
-| 图片输入（`input_image`，data URL / http） | ✅ |
-| `store` | 恒返回 `false`（网关不落盘） |
-| `previous_response_id` / `background` / `conversation` / `prompt` | ❌ 400 `unsupported_parameter`（不静默假装支持） |
-| 内置工具（`web_search` / `file_search` / `local_shell` / `mcp` 等） | 丢弃该工具声明并记 WARN，请求继续 |
-| `input_file` / `file_id` | 丢弃并记 WARN（上游无文件输入能力） |
-| `text.format`（`json_schema`） | 尽力映射到 `response_format`；上游是否支持未验证 |
+- **协议转换不是反代面板的职责**。一个反代面板该做的是把账号池、选号、冷却、提示词改写、用量记账这些事做好；Responses ↔ chat 的双向翻译是**网关层**的功能，应由用户自己的网关（new-api / gpt-load 之类的协议转换网关）在前面完成，再把请求打到本网关的 `/v1/chat/completions`。这类网关本来就在做这件事，且能跟着 OpenAI 的协议演进持续维护。
+- **要真正接入 Codex 远不止一个 Responses API**。wire 协议只是其中一环；工具语义差异、推理摘要 / encrypted_content、`store` 会话存储、内置工具执行、压缩投影等每一项都要单独对齐。把这些都塞进一个自用的反代面板，既做不全，也把维护成本全压在自己身上。
 
-> **namespace 工具**：`namespace.tools` 里的 `function` / `custom` 会摊平成普通 chat function（Chat 侧名字为 `<namespace>__<tool>`，默认 `functions` 命名空间不加前缀；点号/冒号等字符会替换成 `_`，上游 11152 不接受）；模型调用后，响应里的 `function_call` / `custom_tool_call` 会同时回 `name`（子工具原名）与 `namespace`，Codex 按原命名空间路由。`defer_loading` 被忽略（网关不实现 `tool_search`，直接摊平；代价是工具表会变大）。
+**接入建议**：在自己的网关里把 Responses 请求转成 chat.completions，baseURL 指向本网关的 `/v1/chat/completions`，模型名用网关目录里的 ID（支持 `cn:` / `global:` 前缀）。这样选号、轮转、冷却、提示词改写、指纹脱敏、原生工具调用标记修复、用量账本全部照常生效。
 
-> **语义差异（有意为之）**：网关没有服务端会话存储，**每一轮必须回传完整 `input`**（Codex 默认 `store:false` + 全量历史）。响应里的 `store` 恒为 `false`（请求里的 `store:true` 会被忽略，不落盘），`previous_response_id` 明确 400。另外不产出 `reasoning` item / 推理摘要事件（上游只有 `reasoning_content` 文本，无 encrypted_content 可回传）；custom 工具的 `input` 增量在收尾时一次性下发（partial JSON 无法安全解包）。上游以 `200 + error 帧` 报内容拦截/通道拒绝时只做分类透传，不执行 HTTP 400 路径的 degrade / SystemAsUser 同号重试。
+网关侧对「客户端经外部协议转换网关接入」已经做了对应处理，能力都保留：
 
-Codex 配置示例（`~/.codex/config.toml`，`base_url` 指向网关 `/v1`）：
+- 出站剥离助手历史里的 `reasoning_text` / `reasoning` content part（上游 content 类型白名单不含它，命中即 `400 11101`）；
+- `image_url` 字符串形态归一成对象形态；`developer` 角色归一成 `system`；
+- Codex instructions 的逐字指纹在出站前整句改写（指纹在文本里，不在协议里，经外部网关折成 `role=system` 后照样命中上游 `11-128`）；
+- 原生工具调用标记还原（见上文「原生工具调用标记还原」），覆盖 `tools` 声明在转换环节丢失的场景。
 
-```toml
-model = "deepseek-v4-pro"
-model_provider = "wb2api"
-
-[model_providers.wb2api]
-name = "WorkBuddy2API"
-base_url = "http://127.0.0.1:7863/v1"
-env_key = "WB2API_KEY"
-wire_api = "responses"
-```
-
-`env_key` 是**环境变量名**，其值填网关的 `api_key`。若网关 `prompt.mode = "custom"`，客户端的 `instructions` 会被网关自有提示词整段替换；跑 Codex 建议改用 `append` 或 `passthrough`，否则 Codex 的工具使用约定会被覆盖。
 
 ### 上游端点
 
@@ -1768,7 +1747,7 @@ WB2A_AUDIT_URL=http://127.0.0.1:7863 WB2A_AUDIT_KEY=sk-xxx \
 
 ### 多图会话请求体超限怎么办？
 
-可配置的 `server.max_body_mb` 业务上限已移除，但 `/v1/chat/completions` 与 `/v1/responses` 仍保留 **64 MiB** 的进程内存安全网（`internal/server/handler.go` 的 `maxChatBodyBytes`）。超过安全网时网关直接返回 `413 request_too_large`，不会请求上游；安全网以内的超限仍由上游判定。搜索端点 `/v1/search/messages` 另有 **1 MiB** 请求体上限。
+可配置的 `server.max_body_mb` 业务上限已移除，但 `/v1/chat/completions` 仍保留 **64 MiB** 的进程内存安全网（`internal/server/handler.go` 的 `maxChatBodyBytes`）。超过安全网时网关直接返回 `413 request_too_large`，不会请求上游；安全网以内的超限仍由上游判定。搜索端点 `/v1/search/messages` 另有 **1 MiB** 请求体上限。
 
 - 多图/长上下文会话（历史图片每轮以 base64 重发，编码再膨胀约 37%）只要不超过 64 MiB 就不会撞网关侧 413
 - 若上游返回 413/超限错误，网关按既有错误分类链路如实透传（不打码、不罚号——超限是请求侧问题）

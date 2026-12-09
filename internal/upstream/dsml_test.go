@@ -363,7 +363,7 @@ func TestToolNameAllowlist(t *testing.T) {
 	}{
 		{"openai 形态", `{"tools":[{"type":"function","function":{"name":"exec_command"}},
 			{"type":"function","function":{"name":"write_stdin"}}]}`, []string{"exec_command", "write_stdin"}},
-		{"responses 裸 name", `{"tools":[{"type":"function","name":"exec_command"}]}`, []string{"exec_command"}},
+		{"扁平裸 name", `{"tools":[{"type":"function","name":"exec_command"}]}`, []string{"exec_command"}},
 		{"旧版 functions", `{"functions":[{"name":"exec_command"}]}`, []string{"exec_command"}},
 		{"历史 tool_calls", `{"messages":[{"role":"assistant","tool_calls":[{"function":{"name":"exec_command"}}]}]}`, []string{"exec_command"}},
 		{"历史 function_call", `{"messages":[{"role":"assistant","function_call":{"name":"exec_command"}}]}`, []string{"exec_command"}},

@@ -13,10 +13,11 @@
 //
 // 上游只在请求**声明了 tools** 时才把这段标记解析成结构化 tool_calls。一旦某次请求
 // 没带上 tools（客户端一次性 exec 探测、auto-review 复核回合、或任何 tools 中途丢失
-// 的请求），模型仍然想调工具，于是这段标记以纯文本落进 content。下游没有任何一层
-// 认识它：Codex 只执行 Responses API 的结构化 function_call 条目，于是把标记当成
-// 普通助手文本写进会话历史，回合直接结束、工具一次都没跑——用户看到的就是历史会话
-// 里躺着一大段莫名其妙的标记，任务没有推进。
+// 的请求——协议转换网关丢字段是实测最常见的成因），模型仍然想调工具，于是这段标记
+// 以纯文本落进 content。下游没有任何一层认识它：只执行结构化 tool_calls /
+// function_call 的客户端（如 Codex）会把它当成普通助手文本写进会话历史，回合直接
+// 结束、工具一次都没跑——用户看到的就是历史会话里躺着一大段莫名其妙的标记，任务
+// 没有推进。
 //
 // 本文件是最后一道防线：在出站响应（流式与非流式）里识别这段标记，还原成标准的
 // tool_calls / delta.tool_calls。
@@ -335,8 +336,9 @@ func parseMarkupParams(body string) (string, bool) {
 // ToolNameAllowlist 从客户端请求体里收集「可用于判定工具调用」的工具名集合。
 //
 // 两个来源都要，因为二者会分别缺失：
-//  1. 本请求声明的工具：OpenAI tools[].function.name、Responses 风格裸 tools[].name、
-//     旧版 functions[].name。tools 声明在中转环节丢失是实测常态。
+//  1. 本请求声明的工具：OpenAI tools[].function.name、扁平裸 tools[].name（协议转换
+//     网关把 Responses 风格摊平后发过来就是这种形态）、旧版 functions[].name。
+//     tools 声明在中转环节丢失是实测常态。
 //  2. 会话历史里出现过的工具：messages[].tool_calls[].function.name 与旧版
 //     messages[].function_call.name。多轮会话里这份名单几乎总在，且天然可信——
 //     它是客户端自己写进历史的工具名。

@@ -859,6 +859,13 @@ const AggregateUpstreamUnknown = "unknown"
 
 // AggregateUpstreamPath / AggregateResponsesPath 会产生 upstream_model：chat 补全
 // 与 /v1/responses 都复用 chatStat；搜索路径没有该字段，不进标注率分母。
+//
+// AggregateResponsesPath 是**只读的历史路径**：网关已不再提供 POST /v1/responses
+// （协议转换交给用户自己的网关），不会再产生新事件。但归档目录里保留期内仍有旧的
+// responses 事件落盘，删掉这个分支会让历史窗口的 total / 标注率 / 不一致率静默变小，
+// 与旧截图、旧报告不可比。所以常量与 isUpstreamPath 的分支都保留，等留存期过后自然
+// 归零。**注意**：handler 的 tracedRequest 已经摘掉这个路径，写新事件那条线是分开的，
+// 不要把两者混为一谈。
 const (
 	AggregateUpstreamPath  = "/v1/chat/completions"
 	AggregateResponsesPath = "/v1/responses"
@@ -913,8 +920,8 @@ const aggregateKindUnknown = "unknown"
 // 要的是全窗口计数，因此这里流式扫描、边读边累加，不保留事件本体。
 //
 // Requested / Upstreams / ModelMismatches 只统计会带 upstream_model 的
-// /v1/chat/completions 与 /v1/responses；搜索路径没有该字段。Totals / Buckets /
-// Realms 仍统计全量归档。
+// /v1/chat/completions 与历史归档里的 /v1/responses；搜索路径没有该字段。Totals /
+// Buckets / Realms 仍统计全量归档。
 func (r *Recorder) Aggregate(from, to time.Time, bucket time.Duration) (Aggregate, error) {
 	// 空切片而不是 nil：面板把 null 与「接口不可用」混在一起会显示成加载失败
 	// （与 ReadArchive 的空结果回 [] 同口径）。

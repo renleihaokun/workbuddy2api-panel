@@ -295,7 +295,7 @@ func normalizeRoles(obj map[string]any) int {
 // normalizeImageURL 兼容 OpenAI chat 多模态内容的两种 image_url 写法。
 //
 // OpenAI Chat Completions 规范使用对象形态 {"url":"...","detail":"..."}，
-// 部分客户端（以及 Responses -> Chat 转换器）会发送字符串形态 "data:..." 或
+// 部分客户端（以及 Responses → Chat 协议转换网关）会发送字符串形态 "data:..." 或
 // "https://..."。WorkBuddy 上游只接受对象形态，字符串会返回 400 code=11101
 // "cannot unmarshal string into ... ImageContent"。
 //
@@ -331,8 +331,8 @@ func normalizeImageURL(obj map[string]any) {
 
 // dropReasoningContentParts 剔除 chat content 数组里的 reasoning_text / reasoning 片段。
 //
-// Codex 只走 /v1/responses：new-api 的 responses→chat 转换器
-// （openai_responses_to_openai_chat_completions）会把助手历史里的思考片段原样透传进
+// 客户端只走 Responses 协议时，协议转换网关（如 new-api 的
+// openai_responses_to_openai_chat_completions）会把助手历史里的思考片段原样透传进
 // /v1/chat/completions。上游 content 类型白名单不含 reasoning_text，命中即 HTTP 400
 // code=11101 "unsupported content type at index 0: reasoning_text"。
 //

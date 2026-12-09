@@ -22,6 +22,30 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 重要迁移版本：1.42.0-panel（移除内置 Responses API 兼容层 + 面板视觉重塑）
+
+- **版本**：`appVersion = 1.42.0-panel`，tag `v1.42.0`。
+- **性质**：**重要迁移版本**。`POST /v1/responses` 从 200 变为 **404**（破坏兼容）；其余端点、`config.json`、`auths/`、`state.json`、`usage.json` 的磁盘格式与鉴权行为全部不变。
+- **为什么移除**：协议转换不是反代面板的职责，应由用户自己的网关（new-api / gpt-load 等）在前面完成 responses→chat 改写，再打到本网关的 `/v1/chat/completions`；且要真正接入 Codex 远不止一个 wire 协议的事（工具语义差异、推理摘要 / encrypted_content、`store` 会话存储、内置工具执行等每一项都要单独对齐）。
+- **移除内容**：`internal/responses/` 整包、`internal/server/responses.go`（入站改写 + 出站翻译垫片）及其测试。
+- **行为不变**：`/v1/chat/completions` 出站请求逐字节不变（选号、轮转、冷却、提示词改写、指纹脱敏、原生工具调用标记还原、用量账本、请求头族与 UA 全部照旧）。对「客户端经外部协议转换网关接入」的适配能力全部保留（出站剥离 `reasoning_text`、`image_url` 形态归一、`developer`→`system`、Codex instructions 指纹改写、DSML 标记还原）。
+- **历史归档口径**：`reqlog` 的 `AggregateResponsesPath` / `isUpstreamPath` **保留为只读历史路径**——归档留存期（`logging.request_retention_days`，默认 **7 天**）或归档体积上限（`logging.request_archive_max_mb`，默认 **100 MiB**）先到者之前，仍有旧的 `/v1/responses` 事件，删掉会让历史窗口的 total / 上游标注率 / 不一致率静默变小、与旧报告不可比。`handler.tracedRequest` 已摘掉该路径，404 不再记账，**不会**污染 `Upstreams["unknown"]` 分母。两者都过期后自然归零，届时才可清理该常量与 `scripts/tps-report.py` 的 `UPSTREAM_PATHS`（清理时需同步改 README / `docs/operations.md` / `app.js` 的「（+ 历史 responses）」文案）。
+- **移除内容**：`internal/responses/` 整包、`internal/server/responses.go`（入站改写 + 出站翻译垫片）及其测试；`internal/server/bodylimit_test.go` 里原 `TestResponsesBodyLimitRejectsOversize`（断言 413）改为 `TestResponsesEndpointGone`（断言 404）。
+- **升级步骤**：
+  1. 备份 `auths/`、`data/`、`config.json`；
+  2. 单文件替换二进制并重启；
+  3. 仍在用 `wire_api = "responses"` 直连本网关的客户端会全部 404 —— 必须在前面架协议转换网关，baseURL 指向 `/v1/chat/completions`；或改用支持 chat wire 的客户端。
+- **回滚**：换回上一版二进制（`wb2api.bak-*` 或 v1.41.0 Release）并重启即可，无数据迁移；回滚后 `/v1/responses` 恢复。
+- **验证命令**：
+  ```bash
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:7863/v1/responses   # 期望 404
+  curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7863/healthz               # 期望 200（账号池可服务时；无 healthy 账号则 503）
+  ```
+  另需确认：`/v1/chat/completions` 正常出流；面板「通道健康 → 上游标注率」的**分母不因旧客户端 404 而变化**（这条最容易被忽略）。
+- **发布后动作（必须）**：CI 自动生成的 Release body 只有通用文案，**不会**自动带「重要迁移版本」字样。tag `v1.42.0` 打上、Release 建好后，必须用 `gh release edit v1.42.0` 把本节的升级 / 回滚 / 验证摘要补进 Release 说明（与 1.38.0 同一条门禁）。
+- **面板视觉重塑**（同版本，不涉及行为变更）：设计令牌（色板 / 字号 / 间距 / 阴影 / 图表色）重做，KPI 卡语义色从顶部 2px 细线改为左侧 3px 导轨，导航选中态改实底，账号表修「已暂停选号」折行 / uid 折行 / 状态列过窄，图表网格线与轴刻度加强。`internal/panel/*_test.go` **零改动**（未放宽任何契约）；`surface/bg` 对比度余量深色 1.135→1.244、浅色 1.142→1.302。
+- **门禁加固**：`scripts/check-docs.js` 新增「`internal/responses` 不得复活」负向断言与 **Markdown 锚点校验**（原来只校验文件存在、不校验锚点，删章节留下的死链 CI 抓不到）。
+
 ## 1.41.0-panel（账号池双栏 / 用量分域 / 积分构成主从 / 模型基准倍率）
 
 - **版本**：`appVersion = 1.41.0-panel`，tag `v1.41.0`。

@@ -262,7 +262,8 @@
   .vtabs { padding: 2px; flex-wrap: wrap; }
   .vtabs button { padding: 3px 9px; font-size: 12px; }
   .kpis { gap: 8px; padding: 12px 12px 0; }
-  .stat, .kpi { padding: 9px 11px 10px; border-radius: 12px; }
+  /* 左侧 3px 导轨（v7 与桌面统一）要留出内边距，否则文字贴到色条上 */
+  .stat, .kpi { padding: 9px 11px 10px 13px; border-radius: 12px; }
   .stat:hover, .kpi:hover { transform: none; }
   .stat .v, .kpi .v { font-size: 18px; }
   .stat .s, .kpi .s { font-size: var(--fs-kicker); }
@@ -343,7 +344,7 @@
   .stats > .stat:nth-child(6) { grid-column: auto; }
   .stats > .stat:last-child {
     grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between;
-    gap: 12px; min-height: 48px; padding: 10px 14px;
+    gap: 12px; min-height: 48px; padding: 10px 14px 10px 16px;
   }
   .stats > .stat:last-child .k { margin: 0; }
   .stats > .stat:last-child .v { font-size: 20px; }

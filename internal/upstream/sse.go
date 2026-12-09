@@ -672,9 +672,9 @@ type streamOptions struct {
 
 // WithMarkupRepair 注册「模型原生工具调用标记」修复器（见 dsml.go）。
 //
-// 上游在没有 tools 的请求里会把工具调用吐成标记文本，Codex 这类只执行结构化
-// function_call 的客户端于是把它当普通正文落进会话历史，回合直接结束、工具一次
-// 都没跑。挂上修复器后，这类标记在透传前被还原成 delta.tool_calls。
+// 上游在没有 tools 的请求里会把工具调用吐成标记文本，只执行结构化 tool_calls /
+// function_call 的客户端（如 Codex）于是把它当普通正文落进会话历史，回合直接结束、
+// 工具一次都没跑。挂上修复器后，这类标记在透传前被还原成 delta.tool_calls。
 //
 // 传 nil、或传入未启用的修复器（客户端没声明过 tools）→ 与 Stream 行为逐字节一致。
 func WithMarkupRepair(r *MarkupRepair) StreamOption {
@@ -884,7 +884,7 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 		}
 		// 非 chat JSON（代理错误页 {"message":"bad gateway"}）：不放大成
 		// object=chat.completion.chunk，也不计入有效帧；整条流只有这种帧时
-		// 由末端空流兜底 error，避免 Responses 翻译成空 completed。
+		// 由末端空流兜底 error，避免客户端拿到「200 + 空 body」的假成功。
 		if !chatFrameShape(obj) {
 			return 0, nil
 		}
@@ -928,8 +928,8 @@ readLoop:
 				break
 			}
 			// 读上游失败（不是写客户端失败）：用哨兵包装，handler 据此记 502。
-			// 首字节前就失败时 chat 端没有 Responses 的 finish 兜底，补一帧
-			// error + [DONE] 才能让客户端看到可解析的失败而不是 200 空 body。
+			// 首字节前就失败时补一帧 error + [DONE]，让客户端看到可解析的失败
+			// 而不是 200 空 body；已收到过有效帧则正文照常透出（绝不吞字节）。
 			if validFrames == 0 {
 				_ = writeRaw(`{"error":{"message":"upstream read error","type":"upstream_error","code":"upstream_read"}}`)
 				_, _ = io.WriteString(w, "data: [DONE]\n\n")

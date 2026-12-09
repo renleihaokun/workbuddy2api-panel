@@ -8017,7 +8017,7 @@ function renderChannelUpstreams(d) {
       : '有标注 ' + fmtTok(labeled) + ' / ' + fmtTok(total) + '（' + fmtShare(labeled, total) + '）'
         + ' · economy ' + fmtTok(eco) + '（' + fmtShare(eco, total) + '）'
         + ' · 不一致 ' + fmtTok(mismatch) + '（' + fmtShare(mismatch, total) + '）'
-        + ' · chat/responses 归档口径';
+        + ' · chat 归档口径（历史 responses 事件仍计入，留存期后归零）';
   }
 
   const head = $('dgUpHead');

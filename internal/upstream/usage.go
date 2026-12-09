@@ -22,8 +22,8 @@ func normalizeUsageCacheAliases(usage map[string]any) map[string]any {
 	promptDetails["cached_tokens"] = best
 	out["prompt_tokens_details"] = promptDetails
 
-	// Responses API consumers use this nested form. Preserve it when the
-	// upstream already supplies it, but do not invent it for Chat-only clients.
+	// Responses 兼容网关可能读这个嵌套形态。上游已经给了就一并同步，但不给
+	// Chat-only 客户端凭空造一个。
 	if _, exists := out["input_tokens_details"]; exists {
 		inputDetails := cloneUsageDetails(out, "input_tokens_details")
 		inputDetails["cached_tokens"] = best
