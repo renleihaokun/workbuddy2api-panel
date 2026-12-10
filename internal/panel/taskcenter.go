@@ -175,8 +175,10 @@ func (p *Panel) runTasksScanSync() ([]scanAccountItem, int) {
 		if a.IsEnterprise() {
 			return
 		}
+		var got401 bool
 		if tasks, err := p.cfg.Upstream.ListTasks(a); err != nil {
 			it.GrowthErr = err.Error()
+			got401 = upstream.IsHTTP401(err)
 		} else {
 			for _, t := range tasks {
 				if growthPending(t) {
@@ -184,20 +186,22 @@ func (p *Panel) runTasksScanSync() ([]scanAccountItem, int) {
 				}
 			}
 		}
-		if gap := p.batchSubDelay(); gap > 0 {
-			time.Sleep(gap)
-		}
-		// 小程序口径任务（school_season 校园日 / Sequential_Tasks_1 小程序首对话）
-		// 仅在 mp 头列表下发，与默认口径不重叠——合并进待办列表；mp 列表失败
-		// 静默（无 mp 任务的部署/活动结束时零影响）。
-		if mpTasks, err := p.cfg.Upstream.ListTasksMP(a); err == nil {
-			seen := map[string]bool{}
-			for _, t := range it.Growth {
-				seen[t.TaskCode] = true
+		if !got401 {
+			if gap := p.batchSubDelay(); gap > 0 {
+				time.Sleep(gap)
 			}
-			for _, t := range mpTasks {
-				if growthPending(t) && !seen[t.TaskCode] {
-					it.Growth = append(it.Growth, t)
+			// 小程序口径任务（school_season 校园日 / Sequential_Tasks_1 小程序首对话）
+			// 仅在 mp 头列表下发，与默认口径不重叠——合并进待办列表；mp 列表失败
+			// 静默（无 mp 任务的部署/活动结束时零影响）。
+			if mpTasks, err := p.cfg.Upstream.ListTasksMP(a); err == nil {
+				seen := map[string]bool{}
+				for _, t := range it.Growth {
+					seen[t.TaskCode] = true
+				}
+				for _, t := range mpTasks {
+					if growthPending(t) && !seen[t.TaskCode] {
+						it.Growth = append(it.Growth, t)
+					}
 				}
 			}
 		}
@@ -406,24 +410,29 @@ func (p *Panel) startGrowthQueue(concurrency int, growth bool) (started bool, to
 				return
 			}
 			if growth {
+				var got401 bool
 				if tasks, err := p.cfg.Upstream.ListTasks(a); err == nil {
 					for _, t := range tasks {
 						if growthPending(t) {
 							one.grow = append(one.grow, t)
 						}
 					}
+				} else if upstream.IsHTTP401(err) {
+					got401 = true
 				}
-				if gap := p.batchSubDelay(); gap > 0 {
-					time.Sleep(gap)
-				}
-				if mpTasks, mpErr := p.cfg.Upstream.ListTasksMP(a); mpErr == nil {
-					seen := map[string]bool{}
-					for _, t := range one.grow {
-						seen[t.TaskCode] = true
+				if !got401 {
+					if gap := p.batchSubDelay(); gap > 0 {
+						time.Sleep(gap)
 					}
-					for _, t := range mpTasks {
-						if growthPending(t) && !seen[t.TaskCode] {
-							one.grow = append(one.grow, t)
+					if mpTasks, mpErr := p.cfg.Upstream.ListTasksMP(a); mpErr == nil {
+						seen := map[string]bool{}
+						for _, t := range one.grow {
+							seen[t.TaskCode] = true
+						}
+						for _, t := range mpTasks {
+							if growthPending(t) && !seen[t.TaskCode] {
+								one.grow = append(one.grow, t)
+							}
 						}
 					}
 				}

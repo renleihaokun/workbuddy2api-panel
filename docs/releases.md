@@ -22,6 +22,19 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.43.0-panel（保号防风控降噪：夜间静默窗 / 401 短路熔断退避 / 终态死号跳过 / 目录保活降频）
+
+- **版本**：`appVersion = 1.43.0-panel`，tag `v1.43.0`。
+- **性质**：防风控降噪功能版本，**不是**重要迁移版本；不改 `config.json`、`auths/`、`state.json`、`usage.json` 的既有磁盘格式、API 路由、鉴权行为，也不影响 `pool.cross_domain_model_fallback` 全天工作。
+- **防护与降噪**：
+  - **终态死号免疫 & 暂停号保留保号**：`schedule.include_disabled_in_tasks=true` 时仅覆盖手动禁用（`manual`）与未分型禁用账号，`session_dead` / `banned` 终态账号一律跳过不打上游；`paused`（暂停选号）账号仍参与签到、活跃上报、猫猫旅行、连登管家、保活、余额刷新与补领清扫，且永不接入 chat 选号。
+  - **高频轮询夜间静默窗（`schedule.quiet_hours`）**：新增三态配置项（默认 `"00:00-08:00"`，填 `""` 或 `"off"` 关闭，热生效），仅暂停 `balance_refresh` 与 `task_sweep`，窗口结束时附加 `0–5m` 随机唤醒偏移；不影响整点签到 / 保活 / 成长队列与面板手动触发。
+  - **默认周期降频与抖动**：`balance_refresh_minutes` 与 `task_sweep_minutes` 默认均调至 `60` 分钟，运行期叠加 `±20%` 周期抖动。
+  - **单号 401 短路与同轮熔断退避**：签到 / 余额 / 补签 / 礼包 / 补偿 / 连登 / 抽奖 / 旅行 / 任务中心扫描 / 补领清扫命中 HTTP 401 或 `12153` 立即跳过该账号剩余端点；定时轮次（含跨抖动分钟的同小时槽位）累计 `≥ 3` 个账号返回 401 提前中止剩余账号，并对 `balance_refresh` / `task_sweep` 触发指数退避（基础间隔 `<1h` 从 `1h` 起跳、`≥1h` 按 2 倍递增至 `2h → 4h → 6h`，上限 `max(6h, base)`），干净轮次自动清零。
+  - **模型目录保活降频**：`catalogTTL` 延至 `6h`，后台刷新周期延至 `3h`（`±15%` 抖动，cooldown `2h`），并在 `batch_dead_gate` 触发期间自动跳过探测。
+- **升级 / 回滚**：正常单文件替换二进制；旧版 `config.json` 未显式写 `schedule.quiet_hours` 时自动按默认 `"00:00-08:00"` 生效，若老配置设了 `task_sweep_minutes: 15` 或 `include_disabled_in_tasks: true` 可按需改为 `60` / `false`。回滚用上一版二进制（`wb2api.bak-*` 或 `v1.42.0` Release）并重启即可，无需迁移数据。
+- **验证**：`GET /healthz` 返回 `200`、未鉴权 `/panel/api/overview` 与 `/v1/models` 返回 `401`、启动日志确认 `quiet_hours=00:00-08:00` 与 `balance_refresh` / `task_sweep` 周期及退避配置。
+
 ## 重要迁移版本：1.42.0-panel（移除内置 Responses API 兼容层 + 面板视觉重塑）
 
 - **版本**：`appVersion = 1.42.0-panel`，tag `v1.42.0`。

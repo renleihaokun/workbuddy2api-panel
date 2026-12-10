@@ -2659,7 +2659,7 @@ button.ghost.danger:hover:not(:disabled) {
               <label class="switch"><span class="lb">后台刷新余额</span>
                 <input type="checkbox" name="balance_refresh_enabled"></label>
               <label class="fld fld-num"><span class="lb">刷新间隔（分钟）</span>
-                <input name="balance_refresh_minutes" type="number" min="1" placeholder="5"></label>
+                <input name="balance_refresh_minutes" type="number" min="1" placeholder="60"></label>
             </div>
             <div class="hr"></div>
             <div class="grid2">
@@ -2674,13 +2674,17 @@ button.ghost.danger:hover:not(:disabled) {
               <label class="switch"><span class="lb">任务补领清扫</span>
                 <input type="checkbox" name="task_sweep_enabled" checked></label>
               <label class="fld"><span class="lb">清扫间隔（分钟）</span>
-                <input name="task_sweep_minutes" type="number" min="1" placeholder="15"></label>
+                <input name="task_sweep_minutes" type="number" min="1" placeholder="60"></label>
             </div>
-            <div class="hint">周期扫描全部账号，把「进度已达标但尚未领奖」的成长任务补领掉（不含自动动作的口令任务也能领），并顺带接受未接受的任务。只发 accept / claim 两条<b>幂等</b>请求，不跑任何对话或上报行为，开销可忽略。<br>用途：真实对话点亮的任务不在自动动作白名单里，成长队列与「一键完成」都不会去领它——积分因此卡在半路上不去（#174）。</div>
+            <div class="hint">周期扫描全部账号，把「进度已达标但尚未领奖」的成长任务补领掉（不含自动动作的口令任务也能领），并顺带接受未接受的任务。只发 accept / claim 两条<b>幂等</b>请求，不跑任何对话或上报行为。<br>用途：真实对话点亮的任务不在自动动作白名单里，成长队列与「一键完成」都不会去领它——积分因此卡在半路上不去（#174）。</div>
+            <div class="hr"></div>
+            <label class="fld"><span class="lb">高频轮询夜间静默窗口</span>
+              <input name="quiet_hours" placeholder="00:00-08:00" autocomplete="off" spellcheck="false">
+              <span class="hint">夜间静默窗口（仅暂停高频余额刷新与任务补领清扫；留空或 <code>off</code> = 关闭；不影响签到 / 保活 / 成长队列与手动触发）</span></label>
             <div class="hr"></div>
             <label class="switch"><span class="lb">保号任务覆盖已禁用账号</span>
               <input type="checkbox" name="include_disabled_in_tasks"></label>
-            <div class="hint">禁用只关选号：打开后已禁用的账号仍会签到 / 活跃上报 / 保活 / 刷新余额（依旧不参与选号）。适合「一次只放开一个账号、用禁用做流量开关」的轮换养号用法，默认关闭。<br>若只想让<b>单个</b>账号临时退出选号但保留保号，直接用账号行的「<b>暂停选号</b>」按钮（账号级，无需打开本开关）。</div>
+            <div class="hint">仅对人工手动禁用的账号生效：打开后手动禁用号仍会签到 / 活跃上报 / 保活 / 刷新余额（依旧不参与选号）；<code>session_dead</code>（待重登）与 <code>banned</code>（封禁）终态账号<b>始终跳过</b>，避免拿已吊销凭据撞 401。<br>若只想让特定账号退出选号但继续自动签到 / 做任务 / 领积分 / 保活，直接用账号行的「<b>暂停选号</b>」按钮（账号级，无需打开本开关）。</div>
             <div class="hr"></div>
             <div class="grid2">
               <label class="fld"><span class="lb">账号时刻抖动窗口（分钟）</span>

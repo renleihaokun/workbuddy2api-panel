@@ -192,3 +192,65 @@ func TestStartModelCatalogRefreshFallsBackToSecondAccount(t *testing.T) {
 		t.Errorf("global catalog = %v, want CatalogPresent", got)
 	}
 }
+
+func TestStartModelCatalogRefreshSkipsWhenBatchGateTripped(t *testing.T) {
+	var calls atomic.Int32
+	up := &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			if strings.HasSuffix(r.URL.Path, "/v3/config") {
+				return &http.Response{
+					StatusCode: 200,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"code":0,"data":{"models":[{"id":"deepseek-v4.1-flash","name":"DeepSeek-V4.1-Flash"}]}}`)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: 200,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"code":0,"data":{"models":[{"id":"deepseek-v4.1-flash","name":"DeepSeek-V4.1-Flash"}],"agents":[{"name":"cli","models":["deepseek-v4.1-flash"]}]}}`)),
+			}, nil
+		})},
+		ChatBaseCN:    "https://cn.example",
+		BillingBaseCN: "https://cn.example",
+		WebBaseCN:     "https://cn.example",
+	}
+	up.SetLegacyCatalogProbe(false)
+
+	p := pool.New("")
+	p.SetBatchDeadGate(2, 10*time.Minute)
+	for _, uid := range []string{"cn1", "cn2", "cn3"} {
+		a := &auth.Auth{AccessToken: "at", UID: uid, Domain: "www.workbuddy.cn"}
+		_, _ = a.BackfillRealm()
+		p.Add(a)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		startModelCatalogRefresh(ctx, up, p, 15*time.Millisecond, 0)
+		close(done)
+	}()
+
+	// 等启动首次预热完成后触发批量闸门，验证后续周期不再继续打上游。
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && calls.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, uid := range []string{"cn1", "cn2"} {
+		for i := 0; i < pool.SessionDeadThreshold(); i++ {
+			p.NoteSessionDead(uid)
+		}
+	}
+	if !p.BatchDeadGateStatus().Tripped {
+		t.Fatal("expected batch_dead_gate to trip")
+	}
+	before := calls.Load()
+	time.Sleep(70 * time.Millisecond)
+	cancel()
+	<-done
+	after := calls.Load()
+	if after > before+2 {
+		t.Errorf("catalog refresh kept probing after batch gate tripped: before=%d after=%d", before, after)
+	}
+}

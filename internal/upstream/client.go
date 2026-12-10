@@ -1397,6 +1397,14 @@ func isSessionDead(err error) bool {
 	return errors.As(err, &ue) && ue.Kind == ErrSessionDead
 }
 
+// IsHTTP401 判定错误是否为上游 401 未授权（含网关层 HTML 401 与业务层 12153 session dead）。
+// 控制面批量任务据此在单账号内立即短路后续调用，并在同轮多人 401 时提前中止本轮扫描，
+// 避免继续拿已失效凭据向网关打出一串 401。
+func IsHTTP401(err error) bool {
+	var ue *Error
+	return errors.As(err, &ue) && (ue.Status == http.StatusUnauthorized || ue.Kind == ErrSessionDead)
+}
+
 // adoptNewerTokensFromDisk 在 refresh 失败后读回 auth 文件：若磁盘 RT 与内存不同
 // （另一进程已刷新并写回），采纳磁盘 token 并返回 true，供调用方重试一次。
 // 读文件失败、解析失败、RT 一致均返回 false（不改内存状态），保持失败语义。

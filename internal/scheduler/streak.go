@@ -13,6 +13,7 @@ import (
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 // RunStreakBonusNow 对所有可用账号执行连登兑换 + 抽奖（幂等：locked/无次数自动跳过）。
@@ -44,23 +45,30 @@ func (s *Scheduler) RunStreakBonusNow() {
 }
 
 // streakBonusAccount 单账号：补签保连登 → 礼包/补偿 → 兑换所有已解锁档位 → 抽完所有 chances。
-func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
+// 任意上游调用命中 401 时立即短路返回 true，避免同一无效账号在单个步骤内连撞 5+ 次 401。
+func (s *Scheduler) streakBonusAccount(a *auth.Auth) bool {
 	// 0. 补签保连登：昨日漏签且有补签卡则补上（连续天数一断就要重攒 7 天）。
-	s.makeupYesterday(a)
-	// 0.5 礼包/补偿（每号一次，无则业务错误静默跳过）。
+	if s.makeupYesterday(a) {
+		return true
+	}
+	// 0.5 礼包/补偿（每号一次，无则业务错误静默跳过；401 立即短路）。
 	if credit, err := s.cfg.Upstream.ClaimGift(a); err == nil {
 		log.Printf("streak-bonus %s: 🎊 新手礼包 +%dc", logfmt.Label(a.UID, a.Nickname), credit)
+	} else if upstream.IsHTTP401(err) {
+		return true
 	}
 	// 补偿改为「先查状态 → 待领才领」（issue #189）：旧写法 `if credit, err :=
 	// ClaimCompensation(...); err == nil` 把「没有补偿」「已经领过」与「领取真的
 	// 失败」压成同一形态，补偿带截止日（实测那次为 10/22）时签到一旦停摆就静默
 	// 过期。现在无待领不记日志，但状态查询失败与领取失败一律显式告警。
-	s.claimCompensationQuiet(a)
+	if s.claimCompensationQuiet(a) {
+		return true
+	}
 
 	full, err := s.cfg.Upstream.GrowthStreakFull(a)
 	if err != nil {
 		log.Printf("streak-bonus %s: %v", logfmt.Label(a.UID, a.Nickname), err)
-		return
+		return upstream.IsHTTP401(err)
 	}
 	statuses := map[string]string{
 		"7d":  full.RedemptionStatus.Tier7dStatus,
@@ -75,6 +83,9 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
 		if err := s.cfg.Upstream.GrowthRedeemTier(a, tier.Tier); err != nil {
 			// 未解锁（403）属预期，静默；其余记日志。
 			log.Printf("streak-bonus %s: redeem %s: %v", logfmt.Label(a.UID, a.Nickname), tier.Tier, err)
+			if upstream.IsHTTP401(err) {
+				return true
+			}
 			continue
 		}
 		log.Printf("streak-bonus %s: ★ 兑换 %s 档（+%dc +%de 卡×%d 抽奖×%d）",
@@ -84,19 +95,20 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
 	chances, err := s.cfg.Upstream.LotteryChances(a)
 	if err != nil {
 		log.Printf("streak-bonus %s: lottery summary: %v", logfmt.Label(a.UID, a.Nickname), err)
-		return
+		return upstream.IsHTTP401(err)
 	}
 	for i := 0; i < chances; i++ {
 		raw, err := s.cfg.Upstream.LotteryDraw(a)
 		if err != nil {
 			log.Printf("streak-bonus %s: draw: %v", logfmt.Label(a.UID, a.Nickname), err)
-			return
+			return upstream.IsHTTP401(err)
 		}
 		log.Printf("streak-bonus %s: 🎲 第%d抽 %s", logfmt.Label(a.UID, a.Nickname), i+1, compactJSON(raw))
 	}
 	if chances > 0 {
 		log.Printf("streak-bonus %s: 抽奖完成 %d 次", logfmt.Label(a.UID, a.Nickname), chances)
 	}
+	return false
 }
 
 // compactJSON 裁剪奖品载荷（日志单行可读）。
@@ -109,20 +121,27 @@ func compactJSON(raw json.RawMessage) string {
 }
 
 // makeupYesterday 昨日漏签且有补签卡时自动补签（保住连登连续天数）。
-// 无卡 / 无漏签 / 查询失败均静默（不影响主流程）。
-func (s *Scheduler) makeupYesterday(a *auth.Auth) {
+// 无卡 / 无漏签 / 查询失败均静默（不影响主流程），命中 401 返回 true 供上层短路。
+func (s *Scheduler) makeupYesterday(a *auth.Auth) bool {
 	missed, err := s.cfg.Upstream.HeatmapYesterdayMissed(a)
-	if err != nil || !missed {
-		return
+	if err != nil {
+		return upstream.IsHTTP401(err)
+	}
+	if !missed {
+		return false
 	}
 	full, err := s.cfg.Upstream.GrowthStreakFull(a)
-	if err != nil || full.MakeupCards.Balance <= 0 {
-		return
+	if err != nil {
+		return upstream.IsHTTP401(err)
+	}
+	if full.MakeupCards.Balance <= 0 {
+		return false
 	}
 	yesterday := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
 	if err := s.cfg.Upstream.UseMakeupCard(a, yesterday); err != nil {
 		log.Printf("streak-bonus %s: 补签 %s 失败: %v", logfmt.Label(a.UID, a.Nickname), yesterday, err)
-		return
+		return upstream.IsHTTP401(err)
 	}
 	log.Printf("streak-bonus %s: ★ 已用补签卡补签 %s（保连登）", logfmt.Label(a.UID, a.Nickname), yesterday)
+	return false
 }

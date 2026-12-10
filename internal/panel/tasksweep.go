@@ -26,27 +26,42 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 // TaskSweepStats 一轮补领清扫的汇总（供日志与潜在的未来 HTTP 回执）。
 type TaskSweepStats struct {
-	Accounts int   `json:"accounts"` // 参与清扫的账号数
-	Skipped  int   `json:"skipped"`  // 因正在执行任务动作而跳过的账号数
-	Accepted int   `json:"accepted"` // 本轮接受成功的任务数
-	Claimed  int   `json:"claimed"`  // 本轮领奖成功的任务数
-	Credits  int64 `json:"credits"`  // 本轮到账积分
-	Energy   int64 `json:"energy"`   // 本轮到账能量
-	Errors   int   `json:"errors"`   // 本轮出错（不中断）的次数
+	Accounts   int   `json:"accounts"`              // 参与清扫的账号数
+	Skipped    int   `json:"skipped"`               // 因正在执行任务动作而跳过的账号数
+	Accepted   int   `json:"accepted"`              // 本轮接受成功的任务数
+	Claimed    int   `json:"claimed"`               // 本轮领奖成功的任务数
+	Credits    int64 `json:"credits"`               // 本轮到账积分
+	Energy     int64 `json:"energy"`                // 本轮到账能量
+	Errors     int   `json:"errors"`                // 本轮出错（不中断）的次数
+	Aborted401 bool  `json:"aborted_401,omitempty"` // 定时清扫因连续 401 提前中止本轮
 }
 
-// RunTaskSweepOnce 对所有账号做一轮幂等补领清扫（账号间并发、账号内串行）。
-// 由 scheduler 的 ticker 调用（详见 scheduler.StartTaskSweep）。
+const taskSweep401AbortThreshold = 3
+
+// RunTaskSweepOnce 对所有账号做一轮幂等补领清扫（手动/全量口径，不因 401 提前中止）。
+// 由面板手动触发或测试调用；后台定时循环走 RunTaskSweepScheduled。
 //
-// 单飞：上一轮没结束（上游慢/账号多）时直接跳过本轮并返回零值统计——15 分钟
-// ticker 不该在慢轮上再叠一批并发。并发上限走 pool.batch_concurrency。
+// 单飞：上一轮没结束（上游慢/账号多）时直接跳过本轮并返回零值统计——ticker 不该在慢轮上再叠一批并发。
+// 并发上限走 pool.batch_concurrency。
 func (p *Panel) RunTaskSweepOnce() TaskSweepStats {
+	return p.runTaskSweep(false)
+}
+
+// RunTaskSweepScheduled 后台定时补领清扫入口：单账号遇到 401 立即短路，
+// 本轮累计 ≥ 3 个账号 401 时提前中止剩余账号，并返回 Aborted401 供调度器进入退避。
+func (p *Panel) RunTaskSweepScheduled() TaskSweepStats {
+	return p.runTaskSweep(true)
+}
+
+func (p *Panel) runTaskSweep(abortOn401 bool) TaskSweepStats {
 	var st TaskSweepStats
 	if !p.sweepRun.TryLock() {
 		log.Printf("panel: 任务补领清扫上一轮仍在执行，跳过本轮")
@@ -72,8 +87,18 @@ func (p *Panel) RunTaskSweepOnce() TaskSweepStats {
 		targets = append(targets, sweepTarget{a: a, uid: ps.UID})
 	}
 
+	var count401 atomic.Int32
+	var aborted atomic.Bool
 	p.cfg.Pool.BatchForEach(len(targets), func(i int) {
+		if abortOn401 && aborted.Load() {
+			return
+		}
 		r := p.sweepAccount(targets[i].a, targets[i].uid)
+		if abortOn401 && r.got401 {
+			if cnt := count401.Add(1); cnt >= taskSweep401AbortThreshold && aborted.CompareAndSwap(false, true) {
+				log.Printf("WARN: [panel] 任务补领清扫本轮遇到 %d 个账号 401，提前中止剩余账号并触发保护性退避", cnt)
+			}
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		st.Accounts += r.accounts
@@ -84,6 +109,7 @@ func (p *Panel) RunTaskSweepOnce() TaskSweepStats {
 		st.Energy += r.energy
 		st.Errors += r.errors
 	})
+	st.Aborted401 = aborted.Load()
 
 	if st.Claims() > 0 || st.Errors > 0 || st.Accepted > 0 {
 		log.Printf("panel: 任务补领清扫：%d 个账号（跳过 %d）· 接受 %d · 领奖 %d · +%d 分 +%d 能 · 出错 %d",
@@ -99,10 +125,11 @@ func (s TaskSweepStats) Claims() int { return s.Claimed }
 type sweepResult struct {
 	accounts, skipped, accepted, claimed, errors int
 	credit, energy                               int64
+	got401                                       bool
 }
 
 // sweepAccount 单账号一轮清扫。命中账号锁（正在跑任务动作）时整账号跳过：
-// 不打断进行中的链路，下一轮自然补上。
+// 不打断进行中的链路，下一轮自然补上。任意请求命中 401 立即短路剩余步骤。
 func (p *Panel) sweepAccount(a *auth.Auth, uid string) (res sweepResult) {
 	res.accounts = 1
 	if !p.tryLockAccount(uid) {
@@ -114,6 +141,7 @@ func (p *Panel) sweepAccount(a *auth.Auth, uid string) (res sweepResult) {
 	tasks, err := p.cfg.Upstream.ListTasks(a)
 	if err != nil {
 		res.errors++
+		res.got401 = upstream.IsHTTP401(err)
 		p.cfg.Pool.NoteBackgroundTask(uid, "清扫:失败")
 		return res
 	}
@@ -132,6 +160,11 @@ func (p *Panel) sweepAccount(a *auth.Auth, uid string) (res sweepResult) {
 			mpOnly[t.TaskCode] = true
 			tasks = append(tasks, t)
 		}
+	} else if upstream.IsHTTP401(mErr) {
+		res.errors++
+		res.got401 = true
+		p.cfg.Pool.NoteBackgroundTask(uid, "清扫:失败")
+		return res
 	}
 
 	// 阶段一：接受未接受的任务。默认口径与 mp 口径必须**分开提交**（端标记不同，
@@ -150,9 +183,9 @@ func (p *Panel) sweepAccount(a *auth.Auth, uid string) (res sweepResult) {
 			codes = append(codes, t.TaskCode)
 		}
 	}
-	acceptCodes := func(cs []string, isMP bool) {
+	acceptCodes := func(cs []string, isMP bool) bool {
 		if len(cs) == 0 {
-			return
+			return false
 		}
 		var aErr error
 		if isMP {
@@ -162,15 +195,22 @@ func (p *Panel) sweepAccount(a *auth.Auth, uid string) (res sweepResult) {
 		}
 		if aErr != nil {
 			res.errors++
-			return
+			if upstream.IsHTTP401(aErr) {
+				res.got401 = true
+				return true
+			}
+			return false
 		}
 		res.accepted += len(cs)
+		return false
 	}
-	acceptCodes(codes, false)
-	acceptCodes(mpCodes, true)
+	if acceptCodes(codes, false) || acceptCodes(mpCodes, true) {
+		p.cfg.Pool.NoteBackgroundTask(uid, "清扫:失败")
+		return res
+	}
 
 	// 阶段二：领取已达标的奖励。claim 幂等（重复领 already_claimed → 0 分 0 能），
-	// 单项出错只记录、不中断后续任务。
+	// 单项出错只记录、不中断后续任务；命中 401 立即中止本账号后续领取。
 	for _, t := range tasks {
 		if !t.Claimable {
 			continue
@@ -186,6 +226,10 @@ func (p *Panel) sweepAccount(a *auth.Auth, uid string) (res sweepResult) {
 		}
 		if cErr != nil {
 			res.errors++
+			if upstream.IsHTTP401(cErr) {
+				res.got401 = true
+				break
+			}
 			continue
 		}
 		res.credit += c

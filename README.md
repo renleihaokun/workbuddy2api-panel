@@ -294,7 +294,7 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 | **限时补偿可观测（issue #189）** | 官方补偿（例：「模型服务异常额外补偿 500 积分」）在账号侧可见，网关改为**先查 `compensation-status` 再决定是否领**：面板「官方补偿」卡片列出待领账号 + 领取截止倒计时（≤48h 标红）+ 逐号/全量领取按钮；**查询失败的账号在卡片上显形为红色行，不会与「没有补偿」混为一谈**；每日签到排程同步走「查→领」，**状态查询失败与领取失败一律显式告警**（旧实现把「没有 / 已领 / 领取失败」三态压成同一形态，带截止日的补偿会静默过期） |
 | **首启自动生成配置** | 目录下无 `config.json` 时自动生成推荐配置（含 `crypto/rand` 随机 `api_key`），双击即开；密钥只写入文件（0600），不再打印到日志 |
 | **粘性会话内容回退** | 客户端不发 `conversation_id` 时，用 `system + 首条 user` 哈希派生会话键（`d-` 前缀），通用 OpenAI 客户端也能享受粘性 |
-| **余额后台刷新** | `schedule.balance_refresh_minutes`（默认 5）周期查余额并更新池，冷却账号余额恢复自动解冻 |
+| **余额后台刷新** | `schedule.balance_refresh_minutes`（默认 60，带 ±20% 抖动与夜间静默窗口）周期查余额并更新池，冷却账号余额恢复自动解冻 |
 | **模型能力透出** | `/v1/models` 附带 `supported_efforts` / `default_effort` / 积分倍率 / 输入输出上限等上游真实字段 |
 | **安全加固** | 网关常量时间密钥比较（`internal/httpauth`）；控制台独立 PBKDF2 密码 + HttpOnly 会话 + CSRF + 登录限流；CSP 与安全响应头；UID 白名单防路径穿越；前端属性转义修复 |
 | **领养前置修复** | 上游 `travelAdopt` 缺 report 前置导致领养恒失败于 `first_buddy task not completed yet`；基线分支修正后实测 +300 到账（3/3 账号） |
@@ -562,11 +562,12 @@ curl -s http://localhost:7863/v1/search/messages \
 | `schedule.keepalive_enabled` | `true` | token 保活总开关 |
 | `schedule.blackcat_enabled` | `true` | 夜猫子总开关 |
 | `schedule.growth_enabled` | `true` | 成长任务队列自动排程总开关；`false` = 关闭每日自动扫描 / 执行（面板「执行全部待办」仍可手动触发） |
-| `schedule.include_disabled_in_tasks` | `false` | 让**保号类**四任务（签到 / 活跃上报 / token 保活 / 余额刷新）对**已禁用**账号也执行——「禁用」只关选号，不停保号。`false`（默认）保持「禁用的跳过」 |
-| `schedule.balance_refresh_enabled` | `true` | 余额后台刷新开关；开启时按 `balance_refresh_minutes`（默认 5）周期查全部账号余额 |
-| `schedule.balance_refresh_minutes` | `5` | 余额后台刷新周期（分钟）；并发与账号间停顿受 `pool.batch_concurrency` / `pool.batch_delay_*` 约束 |
-| `schedule.task_sweep_enabled` | `true` | 任务补领清扫开关：分钟级、幂等地 accept 未接受任务、claim 已达标未领奖励（不跑任何行为链路）。默认开启 |
-| `schedule.task_sweep_minutes` | `15` | 补领清扫周期（分钟）；与成长队列（行为链路、成本高）不同，清扫只做 accept/claim 两条幂等 RPC |
+| `schedule.include_disabled_in_tasks` | `false` | 让**保号类**四任务（签到 / 活跃上报 / token 保活 / 余额刷新）对**人工禁用**账号也执行——`session_dead` / `banned` 终态号始终跳过不打上游。`false`（默认）保持「禁用跳过」；单号让位请用「暂停选号」 |
+| `schedule.balance_refresh_enabled` | `true` | 余额后台刷新开关；开启时按 `balance_refresh_minutes`（默认 60，±20% 抖动）周期查全部账号余额 |
+| `schedule.balance_refresh_minutes` | `60` | 余额后台刷新周期（分钟）；并发与账号间停顿受 `pool.batch_concurrency` / `pool.batch_delay_*` 约束 |
+| `schedule.task_sweep_enabled` | `true` | 任务补领清扫开关：周期性、幂等地 accept 未接受任务、claim 已达标未领奖励（不跑任何行为链路）。默认开启 |
+| `schedule.task_sweep_minutes` | `60` | 补领清扫周期（分钟，±20% 抖动）；单账号 401 短路、同轮 ≥3 号 401 提前中止并退避 |
+| `schedule.quiet_hours` | `"00:00-08:00"` | 高频周期轮询（`balance_refresh` 与 `task_sweep`）的夜间静默窗口（`HH:MM-HH:MM`，支持跨午夜）；醒来带 0–5 分钟随机偏移；不影响签到 / 保活 / 成长队列与手动触发。`""` 或 `"off"` 关闭。**热生效** |
 | `schedule.jitter_minutes` | `45` | 按账号的分钟级时刻抖动窗口。排程只精确到小时，而网关出口只有一个 IP——不抖动时全部账号会在同一整点做完全相同的动作（签到/旅行/上报/保活/夜猫子），上游不需要任何指纹就能把它们归到一起。开启后每个账号按 uid 稳定散列到该小时内的不同分钟（跨重启不漂、按自然日轮换、按任务区分）。显式 `0` = 关闭。面板手动全量触发则经 `pool.batch_concurrency` 与 `pool.batch_delay_*` 串行错峰。**热生效** |
 | `schedule.keepalive_renew_before` | `168h` | 保活临期刷新阈值：只有 access token 剩余有效期 `<=` 该值（且非已知 `rt_dead`）时才执行刷新，避免对长有效期账号无谓轮换 RT；`0` = 每次保活都刷新。**定时保活与手动「全部保活」统一生效**，单号「刷新」才做强制探测。**热生效** |
 | `global.enabled` | `true` | global 域路由总开关。`false` = 纯 CN 逃生门：即便 auth 写了 `realm=global` 也不路由 global base（`auth.Realm()` 的第一道闸）。改动需重启 |
@@ -805,12 +806,12 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 
 | 触发条件 | 说明 |
 |---|---|
-| T1 本域目录明确没有该模型 | 目录快照（2h TTL，45m 周期刷新）里本域 absent、另一域 present → **第一次上游调用之前**就换域，不浪费 `MaxRotate` 次 11102 轮转 |
+| T1 本域目录明确没有该模型 | 目录快照（6h TTL，3h ±15% 周期刷新，闸门熔断时暂停）里本域 absent、另一域 present → **第一次上游调用之前**就换域，不浪费 `MaxRotate` 次 11102 轮转 |
 | T2 本域对该模型整池不可服务 | `ServableForModelRealm(本域) == 0` 且另一域 > 0：账号级冷却 / 熔断 / 在途占满 / 模型级负缓存（11102、6004）/ 积分保底都计入 |
 
 约束与边界：
 
-- **目录未探测到/已过期 = 不猜、不回退**（宁可本次失败，也不拿旧目录决定路由）。目录由启动预热与 45m 周期刷新（`startModelCatalogRefresh` / `warmModelRates`）以及 `/v1/models`、面板模型页保活；CN 走 `/v3/config` + 企业端点，global 走三路 UA + 企业端点家族。
+- **目录未探测到/已过期 = 不猜、不回退**（宁可本次失败，也不拿旧目录决定路由）。目录由启动预热与 3h（±15% 抖动）周期刷新（`startModelCatalogRefresh` / `warmModelRates`，触发批量掉号闸门时跳过）以及 `/v1/models`、面板模型页保活；CN 走 `/v3/config` + 企业端点，global 走三路 UA + 企业端点家族。
 - cn↔global **双向**，每个请求最多切一次（防两域来回打乒乓）。
 - 目录未知但上游先撞 11102 时，本次可能以 `model_unavailable` 结束（受 `MaxRotate` 封顶）；该域账号的模型级负缓存会让**下一次**请求走 T2 改道。
 - 显式 `cn:` / `global:` 前缀**参与**（这是与 `pool.cross_domain_fallback` 的核心区别）；两开关同开时，裸名沿用旧开关的宽松语义（不校验目录）。
@@ -867,7 +868,7 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 | 夜猫子 | `schedule.blackcat_enabled` | `blackcat_hours` `[23]` 整点 | **先查任务进度再决定**：`black_cat` 未达标才在 23:00–08:00 计数窗口内补足 glm-5.2 短对话（每天 1 次累计 3 天，漏跑次日窗口自动补） |
 | 成长任务队列 | `schedule.growth_enabled` | `growth_hours` `[1]` 整点 | 自动扫描全部账号未完成待办并执行（与面板「执行全部待办」同管线）；Sequential 任务链零点解锁后自动推进，建议零点后跑 |
 
-> 分钟级任务：余额后台刷新（`schedule.balance_refresh_enabled`，默认 5 分钟）与任务补领清扫（`schedule.task_sweep_enabled`，默认 15 分钟），不受上面六类 hourly 开关影响。
+> 周期性保号任务：余额后台刷新（`schedule.balance_refresh_enabled`，默认 60 分钟）与任务补领清扫（`schedule.task_sweep_enabled`，默认 60 分钟），不受上面六类 hourly 开关影响；两者均叠加 ±20% 周期抖动、默认受 `schedule.quiet_hours`（`00:00-08:00`）夜间静默保护，且在同轮累计 ≥ 3 个账号返回 401 时提前中止并触发保护性指数退避（间隔 <1h 从 1h 起跳、≥1h 按 2 倍递增至 2h→4h→6h，上限 6h）。
 
 #### 批量任务并发与单飞（`pool.batch_concurrency`）
 
@@ -886,9 +887,9 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 
 面板「禁用」的语义是「**不再参与选号**」，但这四类任务此前会一并跳过禁用号——被禁用的账号因此拿不到签到积分、不续 token、余额也不再刷新；而 `ReenableIfCredits` 明确不复活 disabled 账号，等于签到这条唯一的自动回血路径也断了，只能人工点「解冻」。
 
-如果采用「**一次只放开一个账号、用禁用做流量开关**」的轮换方式（同 IP 多号怕触发风控），闲置待命的号恰恰是最需要签到的——把它设为 `true`，禁用号仍会签到 / 保活 / 刷新余额，**但依旧不参与选号**（`pool` 选号侧的 disabled 过滤不受本开关影响）。
+如果采用「**一次只放开一个账号、用禁用做流量开关**」的轮换方式（同 IP 多号怕触发风控），闲置待命的号恰恰是最需要签到的——把它设为 `true`，人工禁用号仍会签到 / 保活 / 刷新余额，**但依旧不参与选号**（`pool` 选号侧的 disabled 过滤不受本开关影响）；而 `session_dead`（待重登）与 `banned`（封禁）终态账号**始终跳过**，避免拿已吊销凭据全天候撞上游 401。
 
-> 该开关**只覆盖调度器的这四类任务**。猫猫旅行、夜猫子、连登管家（挂在签到末尾的 `RunStreakBonusNow`）与成长任务队列**仍按原样跳过禁用账号**——若也需要，请另行提出。
+> 该开关**只覆盖调度器的这四类任务**。猫猫旅行、夜猫子、连登管家（挂在签到末尾的 `RunStreakBonusNow`）与成长任务队列**仍按原样跳过禁用账号**——若要让账号退出选号同时照常签到/做任务/领积分/保活，推荐使用下方「暂停选号」。
 
 #### 暂停选号（账号级 `paused`，无需配置）
 
@@ -1032,7 +1033,7 @@ baseURL 指向 `<网关>/v1/search`，即可零代码接入本网关的搜索能
 > `blocked_domains`（折成 `(-site:)` 拼进 query）在服务端均**静默失效**——传了不报错也
 > 不生效。本端点因此不接受这三个字段，避免调用方产生「已过滤」的错误预期。
 
-**余额后台刷新**（`schedule.balance_refresh_enabled`，缺省开启）：每 `balance_refresh_minutes`（缺省 5）分钟按 `pool.batch_concurrency`（缺省 1）与账号间随机停顿查询全部账号余额并更新池内积分（与补领清扫等批量任务共享同一进程级闸门）——两次签到时点之间 credits 保持新鲜，余额恢复的冷却账号也会自动解冻（语义同签到，但不做签到不刷 token）。面板「刷新余额」按钮为异步单飞全量刷余额；5 秒自动轮询只读内存，不打上游。
+**余额后台刷新**（`schedule.balance_refresh_enabled`，缺省开启）：每 `balance_refresh_minutes`（缺省 60，带 ±20% 抖动与夜间静默保护）分钟按 `pool.batch_concurrency`（缺省 1）与账号间随机停顿查询全部账号余额并更新池内积分（与补领清扫等批量任务共享同一进程级闸门）——两次签到时点之间 credits 保持新鲜，余额恢复的冷却账号也会自动解冻（语义同签到，但不做签到不刷 token）。面板「刷新余额」按钮为异步单飞全量刷余额；5 秒自动轮询只读内存，不打上游。
 
 ## 🖥️ Web 管理面板
 
@@ -1890,7 +1891,7 @@ credit ≈ 未命中输入 × 输入价 + 命中输入 × 缓存价 + 输出 × 
 | 软冷却退避封顶 2h | `internal/pool/entry.go` `defaultSoftRateMax` |
 | `pool.cross_domain_fallback` 默认 `false`（裸名回退） | `cmd/server/config.go` `Default()` / `Pool.CrossDomainFallback`；接线 `internal/server/handler.go` `chatCompletions` |
 | `pool.cross_domain_model_fallback` 默认 `false`（同名模型回退，含显式前缀） | `cmd/server/config.go` `Pool.CrossDomainModelFallback`；决策 `internal/server/handler.go`（`canSwitch` / `otherHasModel`） |
-| 每域模型名快照（2h TTL + 45m 周期刷新，Present/Absent/Unknown 三态） | `internal/upstream/catalog.go`（`CatalogModelState` / `storeCatalogNames`）；写入点 `FetchModels` / `fetchGlobalModelsOnce`；保活 `cmd/server/main.go` `startModelCatalogRefresh` |
+| 每域模型名快照（6h TTL + 3h ±15% 周期刷新，Present/Absent/Unknown 三态） | `internal/upstream/catalog.go`（`CatalogModelState` / `storeCatalogNames`）；写入点 `FetchModels` / `fetchGlobalModelsOnce`；保活 `cmd/server/main.go` `startModelCatalogRefresh` |
 | 请求归档的 `realm` / `err_kind` / `fallback` / `degraded` / `sys_as_user` | `internal/reqlog/reqlog.go` `Event`；写入 `internal/server/logging.go` `requestTrace.event` |
 | 归档窗口聚合（小时/日桶、错误分类、分域） | `internal/reqlog/reqlog.go` `Recorder.Aggregate` |
 | 剩余积分走势采样（1 分钟去抖、30 分钟落盘节流、上限 1.2 万点、落盘 `credit-trend.json`） | `internal/creditline/creditline.go`（`Snapshot` / `Ledger.Add` / `Ledger.Flush`）；触发 `internal/scheduler/scheduler.go`（`SetCreditTrendHook`） |

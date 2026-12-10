@@ -194,6 +194,7 @@ type fakeUpstream struct {
 	checkinCalls   atomic.Int32
 	refreshCalls   atomic.Int32
 	travelCalls    atomic.Int32
+	reportCalls    atomic.Int32
 	resourceRemain int64
 	resourceEnd    string
 }
@@ -223,6 +224,9 @@ func (f *fakeUpstream) server() *httptest.Server {
 			// daily_limit_reached=true：状态查询计一次调用即止，不发 depart/claim。
 			f.travelCalls.Add(1)
 			w.Write([]byte(`{"code":0,"data":{"state":"idle","daily_limit_reached":true}}`))
+		case strings.HasSuffix(r.URL.Path, "/v2/report"):
+			f.reportCalls.Add(1)
+			w.Write([]byte(`{"code":0,"msg":"ok","data":{}}`))
 		default:
 			http.Error(w, "not found", 404)
 		}
@@ -778,5 +782,240 @@ func TestKeepaliveRenewBeforeThreshold(t *testing.T) {
 	}
 	if got := f.refreshCalls.Load(); got != 1 {
 		t.Fatalf("manual refresh calls=%d want 1", got)
+	}
+}
+
+// TestIncludeDisabledSkipsSessionDeadAndBanned 即使打开 include_disabled_in_tasks=true，
+// session_dead（待重登）与 banned（封禁）终态号也必须始终跳过不打上游，只有 manual 禁用号参与。
+func TestIncludeDisabledSkipsSessionDeadAndBanned(t *testing.T) {
+	f := &fakeUpstream{resourceRemain: 500}
+	srv := f.server()
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u-manual", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
+	p.Add(&auth.Auth{UID: "u-dead", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
+	p.Add(&auth.Auth{UID: "u-banned", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
+	p.DisableWithKind("u-manual", "manual", pool.DisableKindManual)
+	p.DisableWithKind("u-dead", "12153 session dead", pool.DisableKindSessionDead)
+	p.DisableWithKind("u-banned", "11140 banned", pool.DisableKindBanned)
+
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up, IncludeDisabledInTasks: true})
+
+	s.RunCheckinNow()
+	if got := f.checkinCalls.Load(); got != 1 {
+		t.Errorf("checkin calls=%d want 1（仅 u-manual）", got)
+	}
+	s.RunKeepaliveNow()
+	if got := f.refreshCalls.Load(); got != 1 {
+		t.Errorf("keepalive calls=%d want 1（仅 u-manual）", got)
+	}
+	s.RunBalanceRefreshNow()
+	if st, _ := p.Status("u-manual"); st.Credits != 500 {
+		t.Errorf("u-manual credits=%d want 500", st.Credits)
+	}
+	if st, _ := p.Status("u-dead"); st.Credits != 0 {
+		t.Errorf("u-dead should be skipped, got credits=%d", st.Credits)
+	}
+	if st, _ := p.Status("u-banned"); st.Credits != 0 {
+		t.Errorf("u-banned should be skipped, got credits=%d", st.Credits)
+	}
+	s.RunActivityNow()
+	if got := f.reportCalls.Load(); got != 1 {
+		t.Errorf("activity report calls=%d want 1（仅 u-manual）", got)
+	}
+}
+
+// TestCheckinShortCircuitsOn401 单号在签到端点拿到 401 后立即短路，
+// 不再继续发起 UserResourceSnapshot 与 streakBonusAccount（heatmap/gift/comp/streak/lottery）。
+func TestCheckinShortCircuitsOn401(t *testing.T) {
+	var checkinHits, extraHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/daily-checkin") {
+			checkinHits.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+			w.Write([]byte(`<html><title>401 Authorization Required</title></html>`))
+			return
+		}
+		extraHits.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+
+	s.RunCheckinNow()
+	if checkinHits.Load() != 1 {
+		t.Fatalf("checkinHits=%d want 1", checkinHits.Load())
+	}
+	if extraHits.Load() != 0 {
+		t.Fatalf("expected 0 follow-up calls after 401 on checkin, got %d", extraHits.Load())
+	}
+}
+
+// TestScheduledRoundAbortsAfterThree401 定时平衡刷新/签到/旅行在连续 3 个账号返回 401 后
+// 提前中止本轮剩余账号（不禁用账号），手动触发仍遍历全池。
+func TestScheduledRoundAbortsAfterThree401(t *testing.T) {
+	var balanceHits, checkinHits, travelHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/get-user-resource"):
+			balanceHits.Add(1)
+		case strings.HasSuffix(r.URL.Path, "/daily-checkin"):
+			checkinHits.Add(1)
+		case strings.Contains(r.URL.Path, "/buddy"):
+			travelHits.Add(1)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`<html><title>401 Authorization Required</title></html>`))
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	for _, uid := range []string{"u1", "u2", "u3", "u4", "u5"} {
+		p.Add(&auth.Auth{UID: uid, AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
+	}
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+
+	if aborted := s.runBalanceRefreshScheduled(); !aborted {
+		t.Fatal("runBalanceRefreshScheduled should abort after 3x401")
+	}
+	if got := balanceHits.Load(); got != 3 {
+		t.Errorf("scheduled balanceHits=%d want 3 (aborted early)", got)
+	}
+	// 手动全量刷新仍遍历全池
+	balanceHits.Store(0)
+	s.RunBalanceRefreshNow()
+	if got := balanceHits.Load(); got != 5 {
+		t.Errorf("manual balanceHits=%d want 5", got)
+	}
+
+	s.runCheckinScheduled()
+	if got := checkinHits.Load(); got != 3 {
+		t.Errorf("scheduled checkinHits=%d want 3 (aborted early)", got)
+	}
+
+	s.runTravelScheduled()
+	if got := travelHits.Load(); got != 3 {
+		t.Errorf("scheduled travelHits=%d want 3 (aborted early)", got)
+	}
+
+	// 401 短路本身不禁用账号
+	for _, st := range p.List() {
+		if st.Disabled {
+			t.Errorf("account %s should not be disabled by scheduled abort", st.UID)
+		}
+	}
+}
+
+// TestPausedAccountRunsActivityAndNoPick 暂停选号账号无条件参与活跃上报等任务，同时永不参与 chat 选号。
+func TestPausedAccountRunsActivityAndNoPick(t *testing.T) {
+	f := &fakeUpstream{}
+	srv := f.server()
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
+	p.Pause("u1")
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+
+	s.RunActivityNow()
+	if got := f.reportCalls.Load(); got != 1 {
+		t.Errorf("paused account activity report calls=%d want 1", got)
+	}
+	if picked := p.Pick(); picked != nil {
+		t.Errorf("paused account should never be picked for chat, got %+v", picked)
+	}
+}
+
+// TestCheckinUserResource401SkipsStreakBonus 签到成功但余额查询返回 401 时立即短路，
+// 不再继续执行 streakBonusAccount（补签/礼包/补偿/连登/抽奖）。
+func TestCheckinUserResource401SkipsStreakBonus(t *testing.T) {
+	var checkinHits, resourceHits, streakHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/daily-checkin"):
+			checkinHits.Add(1)
+			w.Write([]byte(`{"code":0,"msg":"ok","data":{}}`))
+			return
+		case strings.HasSuffix(r.URL.Path, "/get-user-resource"):
+			resourceHits.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+			w.Write([]byte(`<html><title>401 Authorization Required</title></html>`))
+			return
+		default:
+			streakHits.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+
+	s.RunCheckinNow()
+	if checkinHits.Load() != 1 || resourceHits.Load() != 1 {
+		t.Fatalf("checkinHits=%d resourceHits=%d want 1/1", checkinHits.Load(), resourceHits.Load())
+	}
+	if streakHits.Load() != 0 {
+		t.Fatalf("expected 0 streak/bonus follow-up calls after 401 on UserResourceSnapshot, got %d", streakHits.Load())
+	}
+}
+
+// TestActivityScheduledAbortAndSlot401Persistence 定时活跃上报在 3 次 401 后提前中止，
+// 且同一小时槽位内的后续定时唤醒（模拟抖动窗口跨分钟）继续保持熔断、不再追加请求。
+func TestActivityScheduledAbortAndSlot401Persistence(t *testing.T) {
+	var reportHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reportHits.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`<html><title>401 Authorization Required</title></html>`))
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	for _, uid := range []string{"u1", "u2", "u3", "u4", "u5"} {
+		p.Add(&auth.Auth{UID: uid, AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
+	}
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+
+	s.runActivityBody(context.Background(), true)
+	if got := reportHits.Load(); got != 3 {
+		t.Fatalf("first scheduled activityHits=%d want 3 (aborted early)", got)
+	}
+	// 同小时内再次进入定时活跃上报（模拟抖动后下一分钟）：slot401 仍处于熔断状态，不再发任何请求。
+	s.runActivityBody(context.Background(), true)
+	if got := reportHits.Load(); got != 3 {
+		t.Fatalf("second scheduled activityHits=%d want 3 (slot remained tripped)", got)
+	}
+
+	// slot401Tracker 在同一小时的不同分钟间跨 tick 保持已触发账号计数与熔断状态。
+	var tr slot401Tracker
+	hourSlot := "20261210T09|checkin"
+	t1 := time.Date(2026, 12, 10, 9, 1, 0, 0, time.Local)
+	t2 := time.Date(2026, 12, 10, 9, 5, 0, 0, time.Local)
+	if tripped, cnt := tr.record(hourSlot, "a1", t1, DefaultBatch401AbortThreshold); tripped || cnt != 1 {
+		t.Fatalf("record 1: tripped=%v cnt=%d want false/1", tripped, cnt)
+	}
+	if tripped, cnt := tr.record(hourSlot, "a2", t2, DefaultBatch401AbortThreshold); tripped || cnt != 2 {
+		t.Fatalf("record 2: tripped=%v cnt=%d want false/2", tripped, cnt)
+	}
+	if tr.isTripped(hourSlot, DefaultBatch401AbortThreshold) {
+		t.Fatal("slot should not be tripped at 2/3")
+	}
+	if tripped, cnt := tr.record(hourSlot, "a3", t2.Add(2*time.Minute), DefaultBatch401AbortThreshold); !tripped || cnt != 3 {
+		t.Fatalf("record 3: tripped=%v cnt=%d want true/3", tripped, cnt)
+	}
+	if !tr.isTripped(hourSlot, DefaultBatch401AbortThreshold) {
+		t.Fatal("slot should remain tripped across jittered minutes in the same hour")
 	}
 }

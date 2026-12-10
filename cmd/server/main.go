@@ -22,6 +22,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/apikeys"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/atomicfile"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/batch"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/creditline"
@@ -47,7 +48,7 @@ import (
 // 1.42.0-panel 是**重要迁移版本**：内置的 OpenAI Responses API 兼容层
 // （POST /v1/responses）已整体移除，该端点现在返回 404。升级步骤、回滚方式与
 // 验证命令见 docs/releases.md。
-const appVersion = "1.42.0-panel"
+const appVersion = "1.43.0-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -254,6 +255,8 @@ func main() {
 		IncludeDisabledInTasks: cfg.Schedule.IncludeDisabledInTasks,
 		// 按账号的分钟级抖动窗口：单出口 IP 下让各账号错开整点（nil = 默认 45）。
 		JitterMinutes: cfg.Schedule.JitterMinutes,
+		// 夜间静默窗口：仅暂停高频余额刷新与任务补领清扫（"" = 关闭）。
+		QuietHours: *cfg.Schedule.QuietHours,
 		// 定时保活临期刷新阈值（默认 168h=7d；0 = 总是刷新）。
 		KeepaliveRenewBefore: cfg.KeepaliveRenewBeforeDur,
 		BatchDelayMin:        cfg.BatchDelayMinDur,
@@ -313,7 +316,12 @@ func main() {
 		log.Printf("任务补领清扫：每 %s（补领已达标未领的成长任务奖励）", cfg.TaskSweepInterval)
 	}
 	if cfg.Schedule.IncludeDisabledInTasks {
-		log.Printf("保号任务覆盖禁用账号（schedule.include_disabled_in_tasks=true）：禁用号仍签到 / 活跃 / 保活 / 刷新余额，但不参与选号")
+		log.Printf("保号任务覆盖禁用账号（schedule.include_disabled_in_tasks=true）：手动禁用号仍签到 / 活跃 / 保活 / 刷新余额，session_dead/banned 终态号始终跳过（不参与选号）")
+	}
+	if *cfg.Schedule.QuietHours != "" {
+		log.Printf("高频轮询夜间静默窗口：%s（余额刷新与任务补领清扫在窗口内休眠；签到/保活/成长队列与手动触发不受影响）", *cfg.Schedule.QuietHours)
+	} else {
+		log.Printf("高频轮询夜间静默窗口已关闭（schedule.quiet_hours=off）")
 	}
 	// 模型 ID 展示风格：slash 时为 registry 驱动的客户端（Cherry Studio 等）服务；
 	// 只改列表/面板展示，请求侧两种写法永远都接受，出站仍只发裸名。
@@ -502,8 +510,9 @@ func main() {
 	// 无需手动扫描；hook 返回即启动（异步执行），已在跑时内部跳过。
 	sch.SetGrowthHook(pn.RunGrowthQueueOnce)
 	// 清扫回调返回统计汇总（测试/日志可观测），调度器 hook 只要求 func()：
-	// 这里收掉返回值——汇总已由 panel 侧内部日志输出。
+	// 这里收掉返回值——汇总已由 panel 侧内部日志输出；定时清扫走带 401 中止信号的 hook。
 	sch.SetTaskSweepHook(func() { pn.RunTaskSweepOnce() })
+	sch.SetTaskSweepScheduledHook(func() bool { return pn.RunTaskSweepScheduled().Aborted401 })
 	log.SetOutput(io.MultiWriter(os.Stderr, pn.Logs()))
 	server.SetChatLogOutput(io.MultiWriter(os.Stdout, pn.Logs()))
 
@@ -573,7 +582,7 @@ func main() {
 	// 启动即预热并周期刷新模型目录与积分倍率表：倍率/目录只在 FetchModels / RefreshGlobalModelInfos
 	// 成功时写入，若长时间无人访问 /v1/models 或面板模型页，catalogTTL 过期会让
 	// CatalogModelState 回落 CatalogUnknown，进而阻断跨域模型回退（cross_domain_model_fallback）。
-	// 异步执行：不阻塞监听启动；失败仅记日志，45m 周期循环会持续保活。
+	// 异步执行：不阻塞监听启动；失败仅记日志，3h 周期循环会持续保活。
 	go startModelCatalogRefresh(ctx, up, p, modelCatalogRefreshInterval, modelCatalogRefreshCooldown)
 
 	srv := &http.Server{
@@ -622,28 +631,39 @@ func main() {
 
 const (
 	// modelCatalogRefreshInterval / modelCatalogRefreshCooldown 后台周期保活模型目录
-	// 与积分倍率表的频率与防抖窗口：小于 catalogTTL（2h）与 globalModelsTTL（1h），
-	// 确保整夜无 /v1/models 流量时跨域模型回退依然持有有效目录快照。
-	modelCatalogRefreshInterval = 45 * time.Minute
-	modelCatalogRefreshCooldown = 30 * time.Minute
+	// 与积分倍率表的频率与防抖窗口：小于 catalogTTL（6h），
+	// 确保整夜无 /v1/models 流量时跨域模型回退依然持有有效目录快照，同时大幅压低后台探测频次。
+	modelCatalogRefreshInterval = 3 * time.Hour
+	modelCatalogRefreshCooldown = 2 * time.Hour
 	// maxWarmAccountsPerRealm 单域预热/保活最多顺延尝试的账号数：首号失败时容错到下一号，
 	// 同时避免上游全区 5xx 时一次打遍全池。
 	maxWarmAccountsPerRealm = 2
 )
 
-// startModelCatalogRefresh 启动立即预热各域模型目录与倍率表，并按 interval 周期刷新。
+func nextCatalogRefreshWait(interval time.Duration) time.Duration {
+	if interval < time.Minute {
+		return interval
+	}
+	delta := interval * 15 / 100
+	return batch.RandomDelay(interval-delta, interval+delta)
+}
+
+// startModelCatalogRefresh 启动立即预热各域模型目录与倍率表，并按 interval（含 ±15% 抖动）周期刷新。
 func startModelCatalogRefresh(ctx context.Context, up *upstream.Client, p *pool.Pool, interval, cooldown time.Duration) {
 	warmModelRatesWithCooldown(ctx, up, p, cooldown)
 	if interval <= 0 {
 		return
 	}
-	t := time.NewTicker(interval)
-	defer t.Stop()
 	for {
+		timer := time.NewTimer(nextCatalogRefreshWait(interval))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-t.C:
+		case <-timer.C:
+			if p != nil && p.BatchDeadGateStatus().Tripped {
+				continue
+			}
 			warmModelRatesWithCooldown(ctx, up, p, cooldown)
 		}
 	}
@@ -685,7 +705,7 @@ func warmModelRatesWithCooldown(ctx context.Context, up *upstream.Client, p *poo
 			log.Printf("WARN: [upstream] warm model rates (cn): %v", lastErr)
 		}
 	}
-	// global：必须走 RefreshGlobalModelInfos（cooldown < 45m 周期），绕开 FetchGlobalModelInfos
+	// global：必须走 RefreshGlobalModelInfos（cooldown < 3h 周期），绕开 FetchGlobalModelInfos
 	// 的 1h 内存缓存命中早退（早退不会刷新 storeCatalogNames 时间戳）；首号失败顺延第 2 号。
 	if up.GlobalEnabled && ctx.Err() == nil {
 		if uids := p.AvailableUIDsForRealm("global"); len(uids) > 0 {
@@ -908,6 +928,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	sch.SetTaskSweepInterval(newCfg.TaskSweepInterval)
 	sch.SetIncludeDisabledInTasks(newCfg.Schedule.IncludeDisabledInTasks)
 	sch.SetJitterMinutes(newCfg.Schedule.JitterMinutes)
+	_ = sch.SetQuietHours(*newCfg.Schedule.QuietHours)
 	sch.SetKeepaliveRenewBefore(newCfg.KeepaliveRenewBeforeDur)
 	sch.SetBatchDelay(newCfg.BatchDelayMinDur, newCfg.BatchDelayMaxDur)
 

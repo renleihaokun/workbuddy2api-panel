@@ -272,3 +272,66 @@ func TestTaskSweepSkipsBusyAccount(t *testing.T) {
 		t.Errorf("解锁后 stats = %+v, want skipped=0 claimed=1", st)
 	}
 }
+
+// TestTaskSweepScheduledAbortsOnThree401 定时补领清扫在单个账号 401 时跳过 MP 列表，
+// 累计 3 个账号 401 后提前中止剩余账号并置 Aborted401=true；手动触发 RunTaskSweepOnce 仍扫全池。
+func TestTaskSweepScheduledAbortsOnThree401(t *testing.T) {
+	var listHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		listHits.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`<html><title>401 Authorization Required</title></html>`))
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	for _, uid := range []string{"u1", "u2", "u3", "u4", "u5"} {
+		p.Add(&auth.Auth{UID: uid, AccessToken: "at", RefreshToken: "rt"})
+	}
+	pn := &Panel{cfg: Config{
+		Pool: p,
+		Upstream: &upstream.Client{
+			HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL, WebBaseCN: srv.URL,
+		},
+	}}
+
+	stSched := pn.RunTaskSweepScheduled()
+	if !stSched.Aborted401 {
+		t.Fatalf("expected Aborted401=true, got %+v", stSched)
+	}
+	// 每账号在 ListTasks 命中 401 即短路（不打 ListTasksMP），3 个账号 = 3 次请求
+	if got := listHits.Load(); got != 3 {
+		t.Errorf("scheduled listHits=%d want 3", got)
+	}
+
+	listHits.Store(0)
+	stManual := pn.RunTaskSweepOnce()
+	if stManual.Aborted401 {
+		t.Errorf("manual RunTaskSweepOnce should not set Aborted401")
+	}
+	if got := listHits.Load(); got != 5 {
+		t.Errorf("manual listHits=%d want 5 (5 accounts x 1 ListTasks after 401 short-circuit)", got)
+	}
+}
+
+// TestTaskSweepIncludesPausedAccount 暂停选号账号照常参与补领清扫并领奖。
+func TestTaskSweepIncludesPausedAccount(t *testing.T) {
+	b := &sweepBackend{
+		listFn: func(isMP bool) []map[string]any {
+			if isMP {
+				return nil
+			}
+			return []map[string]any{sweepTask("chat_5", 5, 5, "accepted", nil)}
+		},
+		claimFn: func(code string) (int, map[string]any) {
+			return claimOK(map[string]any{"already_claimed": false, "credit": 100, "energy": 5})
+		},
+	}
+	p := newSweepPanel(t, b, &auth.Auth{UID: "u-paused", AccessToken: "at"})
+	p.cfg.Pool.Pause("u-paused")
+
+	st := p.RunTaskSweepOnce()
+	if st.Accounts != 1 || st.Claimed != 1 || st.Credits != 100 {
+		t.Fatalf("paused account should be swept and claimed, got %+v", st)
+	}
+}

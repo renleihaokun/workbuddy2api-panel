@@ -24,7 +24,7 @@
 | 面板 | `panel.package_detail_limit`、`panel.auth.*` | 积分构成页默认展开包数；控制台独立登录（模式 / PBKDF2 哈希 / 会话 / Cookie / 登录限流） |
 | 日志 | `logging.request_archive_*`、`logging.request_client_info` | 请求元数据 JSONL，不含正文 / Authorization |
 | 冷却 | `cooldown.soft_rate`、`cooldown.soft_rate_max` | 软限流基数与指数退避封顶 |
-| 排程 | `schedule.*` | 六类 hourly 任务、余额刷新、补领清扫、账号级抖动 |
+| 排程 | `schedule.*` | 六类 hourly 任务、余额刷新、补领清扫、夜间静默窗口、账号级抖动 |
 | 上游 | `upstream.*` | 超时、身份模式、UA、设备 token、IP 透传 |
 | 功能开关 | `features.*` | 指纹清洗与 system→user 搬移兜底 |
 | 模型 | `models.hidden`、`models.id_style`、`models.realm_name_prefix` | 列表过滤、域前缀写法、显示名 |
@@ -72,6 +72,12 @@
 - 默认 `45`；显式 `0` 关闭。
 - 只影响定时排程，不影响面板手动“立即签到 / 上报 / 保活”。
 - 任务按服务端本地时区解释，裸机部署请显式设置 `TZ`。
+
+### `schedule.quiet_hours` / `balance_refresh_minutes` / `task_sweep_minutes`
+
+- `quiet_hours` 默认 `"00:00-08:00"`（按服务端本地时间），仅暂停高频周期轮询（`balance_refresh` 与 `task_sweep`），窗口结束时带 0–5 分钟随机偏移恢复；不影响整点签到 / 保活 / 成长队列与面板手动触发。填 `""` 或 `"off"` 关闭，热生效。
+- `balance_refresh_minutes` 与 `task_sweep_minutes` 默认均为 `60`，且运行期叠加 ±20% 周期抖动与连续 3 个账号 401 提前中止 + 保护性指数退避（间隔 <1h 从 1h 起跳、≥1h 按 2 倍递增至 2h → 4h → 6h，上限 6h）。
+- `schedule.include_disabled_in_tasks` 打开时仅覆盖人工禁用（`manual`）账号，`session_dead` 与 `banned` 终态账号始终跳过不打上游。
 
 ### `schedule.keepalive_renew_before`
 

@@ -47,9 +47,9 @@ func (s CatalogState) String() string {
 	}
 }
 
-// catalogTTL 名字快照有效期。取 2h（配合服务端 45m 周期后台刷新）：
-// 目录增删模型是小时级事件，在无 /v1/models 流量时靠后台周期刷新续期；超过 2h 未刷新才回落 Unknown。
-const catalogTTL = 2 * time.Hour
+// catalogTTL 名字快照有效期。取 6h（配合服务端 3h 周期后台刷新）：
+// 目录增删模型是小时级事件，在无 /v1/models 流量时靠后台周期刷新续期；超过 6h 未刷新才回落 Unknown。
+const catalogTTL = 6 * time.Hour
 
 // catalogEntry 单域名字快照。
 type catalogEntry struct {

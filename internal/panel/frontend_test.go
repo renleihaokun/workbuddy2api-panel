@@ -955,6 +955,7 @@ const cfgForm = { elements: {
   listen: mk(''),
   user_agent: mk(''),
   prompt_file: mk(''),
+  quiet_hours: mk(''),
   checkin_hours: mk(''),
 }};
 const ctx = {
@@ -969,6 +970,7 @@ const has = (o, k) => Object.prototype.hasOwnProperty.call(o || {}, k);
 process.stdout.write(JSON.stringify([
   has(out.upstream, 'user_agent'), (out.upstream || {}).user_agent,
   has(out.prompt, 'file'), (out.prompt || {}).file,
+  has(out.schedule, 'quiet_hours'), (out.schedule || {}).quiet_hours,
   has(out, 'listen'),
   has(out.schedule, 'checkin_hours'),
   has(out, 'api_key')
@@ -985,8 +987,8 @@ process.stdout.write(JSON.stringify([
 	if err != nil {
 		t.Fatalf("collectConfig node test failed: %v\n%s", err, out)
 	}
-	// [user_agent 已发, 其值, prompt.file 已发, 其值, listen 未发, checkin_hours 未发, 不含 api_key]
-	const want = `[true,"",true,"",false,false,false]`
+	// [user_agent 已发, 其值, prompt.file 已发, 其值, quiet_hours 已发, 其值, listen 未发, checkin_hours 未发, 不含 api_key]
+	const want = `[true,"",true,"",true,"",false,false,false]`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("collectConfig=%s want %s", strings.TrimSpace(string(out)), want)
 	}
@@ -2898,7 +2900,7 @@ process.stdout.write(JSON.stringify({long:ctx.shortUid('0ff3a47b-d495-48b7-9c1e-
 
 func TestBatchGateBannerAndHeartbeatTelemetry(t *testing.T) {
 	html := panelReadIndex(t)
-	for _, want := range []string{`id="batchGateBanner"`, `id="batchGateText"`, `id="btnResumeGate"`} {
+	for _, want := range []string{`id="batchGateBanner"`, `id="batchGateText"`, `id="btnResumeGate"`, `name="quiet_hours"`} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html 缺少 %s", want)
 		}
@@ -2908,7 +2910,7 @@ func TestBatchGateBannerAndHeartbeatTelemetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	js := string(b)
-	for _, want := range []string{`d.batch_dead_gate`, `pool/resume-gate`, `function bgHeartbeatInfo`, `['key', '按密钥']`} {
+	for _, want := range []string{`d.batch_dead_gate`, `pool/resume-gate`, `function bgHeartbeatInfo`, `['key', '按密钥']`, `quiet_hours: ['schedule', 'quiet_hours']`, `'quiet_hours'`} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("app.js 缺少 %q", want)
 		}

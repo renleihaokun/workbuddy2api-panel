@@ -803,3 +803,24 @@ func TestIsSystemMovedRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestIsHTTP401(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"plain", errors.New("boom"), false},
+		{"http401_client", &Error{Kind: ErrClient, Status: 401, Msg: "html 401"}, true},
+		{"wrapped_401", fmt.Errorf("wrap: %w", &Error{Kind: ErrClient, Status: 401}), true},
+		{"session_dead", &Error{Kind: ErrSessionDead, Status: 200, Msg: "12153"}, true},
+		{"http429", &Error{Kind: ErrSoftRate, Status: 429}, false},
+		{"http500", &Error{Kind: ErrServer, Status: 500}, false},
+	}
+	for _, c := range cases {
+		if got := IsHTTP401(c.err); got != c.want {
+			t.Errorf("%s: IsHTTP401=%v want %v", c.name, got, c.want)
+		}
+	}
+}

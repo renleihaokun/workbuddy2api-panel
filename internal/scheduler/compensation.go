@@ -64,6 +64,7 @@ type CompensationResult struct {
 	Skip     string                      `json:"skip,omitempty"`
 	SkipMsg  string                      `json:"skip_msg,omitempty"`
 	Error    string                      `json:"error,omitempty"`
+	got401   bool
 }
 
 // compTarget 一次遍历里某个账号的处理目标。
@@ -300,6 +301,7 @@ func (s *Scheduler) claimOne(a *auth.Auth) CompensationResult {
 		// 查状态失败是真问题（传输/鉴权/上游），必须显式记日志——
 		// 旧盲领写法会把这类失败静默吞成「无事发生」。
 		r.Error = err.Error()
+		r.got401 = upstream.IsHTTP401(err)
 		log.Printf("compensation %s: 查状态失败: %v", logfmt.Label(a.UID, a.Nickname), err)
 		return r
 	}
@@ -324,6 +326,7 @@ func (s *Scheduler) claimOne(a *auth.Auth) CompensationResult {
 	credit, err := s.cfg.Upstream.ClaimCompensation(a)
 	if err != nil {
 		r.Error = err.Error()
+		r.got401 = upstream.IsHTTP401(err)
 		log.Printf("compensation %s: 待领 %dc 但领取失败: %v",
 			logfmt.Label(a.UID, a.Nickname), st.CreditNum, err)
 		return r
@@ -370,9 +373,9 @@ func SummarizeCompensation(results []CompensationResult) CompensationSummary {
 }
 
 // claimCompensationQuiet 签到排程用：待领才领，无待领不记日志（避免每日刷屏），
-// 但**真实失败一律记日志**——这正是旧盲领实现丢掉的信息。
+// 但**真实失败一律记日志**——这正是旧盲领实现丢掉的信息。返回是否命中 401 以便调用方短路。
 //
 // 与面板手动按钮共用 claimOne，避免两条路径的分支/日志漂移。
-func (s *Scheduler) claimCompensationQuiet(a *auth.Auth) {
-	_ = s.claimOne(a)
+func (s *Scheduler) claimCompensationQuiet(a *auth.Auth) bool {
+	return s.claimOne(a).got401
 }

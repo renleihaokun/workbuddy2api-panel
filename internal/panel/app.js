@@ -3786,6 +3786,7 @@ const CFG_MAP = {
   keepalive_renew_before: ['schedule', 'keepalive_renew_before'],
   balance_refresh_enabled: ['schedule', 'balance_refresh_enabled'], balance_refresh_minutes: ['schedule', 'balance_refresh_minutes'],
   task_sweep_enabled: ['schedule', 'task_sweep_enabled'], task_sweep_minutes: ['schedule', 'task_sweep_minutes'],
+  quiet_hours: ['schedule', 'quiet_hours'],
   include_disabled_in_tasks: ['schedule', 'include_disabled_in_tasks'],
   max_in_flight: ['pool', 'max_in_flight'], max_in_flight_global: ['pool', 'max_in_flight_global'],
   batch_concurrency: ['pool', 'batch_concurrency'],
@@ -3829,7 +3830,7 @@ const CFG_MAP = {
  * 刻意不含 api_key：清空它 = 关闭整个鉴权，误触代价是网关变成无鉴权公开服务。
  * 该字段（以及提示文案"留空 = 不鉴权"与现状不符的问题）单独处理。
  */
-const CLEARABLE_CFG = new Set(['user_agent', 'client_version', 'cli_version', 'prompt_file']);
+const CLEARABLE_CFG = new Set(['user_agent', 'client_version', 'cli_version', 'prompt_file', 'quiet_hours']);
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
@@ -7011,7 +7012,7 @@ function renderExpiry(d) {
 }
 
 /* 快照版到期提醒：不查上游，直接用 /overview 里的 credits_expiry_buckets。
-   后端每次余额刷新（默认每 5 分钟）按自然日聚合并写入 state.json，口径与
+   后端每次余额刷新（默认每 60 分钟）按自然日聚合并写入 state.json，口径与
    「检查」的逐包按日汇总完全相同；这里把批次还原成 packages 形态后直接复用
    expiryRowsHtml，因此排序/今天明天/日均需耗/7 天内合计/随后批次全部一致。
 
@@ -7108,7 +7109,7 @@ function renderExpirySnapshot(d) {
 }
 
 // snapshotNoteText 快照卡片的数据新鲜度标注。界面本身 5 秒轮询一次，但卡片数据
-// 只随余额后台刷新更新（默认每 5 分钟）——不标出来的话，5 秒级的界面刷新会让人
+// 只随余额后台刷新更新（默认每 60 分钟）——不标出来的话，5 秒级的界面刷新会让人
 // 误以为数据也是 5 秒级新鲜。放在 renderExpirySnapshot 之后：前端 harness 按
 // 「renderExpirySnapshot 起」切片求值，函数声明提升让它在同一切片内可用。
 function snapshotNoteText(count, d) {

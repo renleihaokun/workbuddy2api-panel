@@ -94,6 +94,15 @@ type Config struct {
 	// ticker 到点跳过。见 issue #174：成长队列与「一键完成」都不负责这条补领链路。
 	TaskSweepHook func()
 
+	// TaskSweepScheduledHook 定时任务补领清扫回调（返回本轮是否因连续 401 而提前中止）。
+	// 挂载后由 StartTaskSweep 优先调用，用于触发保护性指数退避；未挂载时回落 TaskSweepHook。
+	TaskSweepScheduledHook func() bool
+
+	// QuietHours 夜间静默窗口（如 "00:00-08:00"，空串/"off"=关闭）。
+	// 仅暂停高频周期轮询（余额后台刷新与任务补领清扫）；不影响整点签到/保活/成长队列
+	// 以及面板手动触发。零值 Config 默认不开启，保持既有单测语义。
+	QuietHours string
+
 	// CreditTrendHook 积分走势采样回调（main 注入：读池快照 → creditline.Add）。
 	// 每轮余额刷新与每轮签到结束后各调一次——这两条路径都会把权威余额写回池，
 	// 采样点因此总是「刚刷新过的那份余额」。与 GrowthHook 同款延迟挂载；nil 时跳过。
@@ -166,7 +175,20 @@ type Scheduler struct {
 
 	// batchPaused 批量掉号风控闸门触发后暂停所有定时后台调度（手动按钮仍可用）。
 	batchPaused atomic.Bool
+
+	// quietWindow 夜间静默窗口（schedMu 保护，支持运行期热改）。
+	quietWindow QuietWindow
+	// slot401 按「排程小时+任务」记录 401 账号集合，用于抖动窗口内跨分钟保留熔断状态。
+	slot401 slot401Tracker
+	// balanceBackoffStreak / sweepBackoffStreak 周期任务遇到连续 401 中止后的保护性退避连击数。
+	balanceBackoffStreak atomic.Int32
+	sweepBackoffStreak   atomic.Int32
+	// nowFunc 时钟注入点（nil 时使用 time.Now，仅单测注入确定时间）。
+	nowFunc func() time.Time
 }
+
+// DefaultBatch401AbortThreshold 单轮/单槽位后台任务连续遇到 401 的提前中止阈值。
+const DefaultBatch401AbortThreshold = 3
 
 // TaskRunState 单个后台/全量任务的运行态与进度摘要（供面板轮询显示，不触发上游）。
 type TaskRunState struct {
@@ -212,7 +234,52 @@ func New(cfg Config) *Scheduler {
 	if cfg.BatchDelayMin > 0 || cfg.BatchDelayMax > 0 {
 		s.SetBatchDelay(cfg.BatchDelayMin, cfg.BatchDelayMax)
 	}
+	if qw, err := ParseQuietHours(cfg.QuietHours); err == nil {
+		s.quietWindow = qw
+	}
 	return s
+}
+
+func (s *Scheduler) now() time.Time {
+	if s.nowFunc != nil {
+		return s.nowFunc()
+	}
+	return time.Now()
+}
+
+func (s *Scheduler) quietWindowCopy() QuietWindow {
+	s.schedMu.Lock()
+	defer s.schedMu.Unlock()
+	return s.quietWindow
+}
+
+// SetQuietHours 热更新夜间静默窗口（空串/"off"=关闭），立即重算高频周期循环。
+func (s *Scheduler) SetQuietHours(spec string) error {
+	qw, err := ParseQuietHours(spec)
+	if err != nil {
+		return err
+	}
+	s.schedMu.Lock()
+	s.quietWindow = qw
+	s.schedMu.Unlock()
+	poke(s.rearmBalance)
+	poke(s.rearmSweep)
+	return nil
+}
+
+// shouldSkipDisabledInTask 判定账号是否应被「保号类」任务跳过：
+//   - 未禁用（含 paused 暂停选号账号）→ 永远执行；
+//   - session_dead（待重登）或 banned（封禁）→ 即使 includeDisabled=true 也始终跳过，
+//     避免用已吊销凭证全天候高频撞上游 401；
+//   - manual 人工禁用或旧未分型禁用 → 由 includeDisabled 决定。
+func shouldSkipDisabledInTask(st pool.Status, includeDisabled bool) bool {
+	if !st.Disabled {
+		return false
+	}
+	if st.DisabledKind == pool.DisableKindSessionDead || st.DisabledKind == pool.DisableKindBanned {
+		return true
+	}
+	return !includeDisabled
 }
 
 // ExpiringSoonWindow 返回当前快过期路由窗口（读取时与热配置写在 schedMu 下同步）。
@@ -419,6 +486,12 @@ func (s *Scheduler) TasksStatus() TasksStatusSnapshot {
 // 人工核查后经面板恢复置 false；不影响手动按钮触发）。
 func (s *Scheduler) SetBatchPaused(paused bool, reason string) {
 	prev := s.batchPaused.Swap(paused)
+	if !paused {
+		s.balanceBackoffStreak.Store(0)
+		s.sweepBackoffStreak.Store(0)
+		poke(s.rearmBalance)
+		poke(s.rearmSweep)
+	}
 	if paused && !prev {
 		log.Printf("WARN: [scheduler] 定时后台任务已暂停（%s）；手动触发仍可用，确认安全后请在面板恢复", reason)
 	} else if !paused && prev {
@@ -851,11 +924,15 @@ func (s *Scheduler) runCheckinAt(now time.Time, scheduled bool) {
 	// 抖动基准：本轮小时起点（如 09:00）。每个账号按 uid 散列到该小时内的
 	// 不同分钟，避免多号在同一时刻从同一个出口 IP 同时签到。
 	hourBase := now.Truncate(time.Hour)
+	slotKey := hourBase.Format("20060102T15") + "|checkin"
 	ranAny := false
 	first := true
 	for idx, st := range list {
+		if scheduled && s.slot401.isTripped(slotKey, DefaultBatch401AbortThreshold) {
+			break
+		}
 		s.stepTask("checkin", idx+1)
-		if st.Disabled && !includeDisabled {
+		if shouldSkipDisabledInTask(st, includeDisabled) {
 			continue
 		}
 		// 抖动判定：已到本账号分钟点 **且** 本轮尚未执行过（台账保证只跑一次）。
@@ -878,6 +955,16 @@ func (s *Scheduler) runCheckinAt(now time.Time, scheduled bool) {
 			}
 		}
 		first = false
+		recordCheckin401 := func() bool {
+			if !scheduled {
+				return false
+			}
+			if newly, cnt := s.slot401.record(slotKey, st.UID, now, DefaultBatch401AbortThreshold); newly {
+				log.Printf("WARN: [scheduler] checkin 本槽位累计 %d 个账号 401，提前中止本轮剩余账号", cnt)
+				return true
+			}
+			return false
+		}
 		// 企业版无签到体系：上游对 POST /v2/billing/meter/daily-checkin 直接
 		// 400 code 10001「企业账号不支持该操作」。跳过签到，但**不 continue**——
 		// 下方余额查询照常跑（企业额度走 get-enterprise-user-usage 口径，且是
@@ -891,6 +978,12 @@ func (s *Scheduler) runCheckinAt(now time.Time, scheduled bool) {
 				} else {
 					s.cfg.Pool.NoteCheckinResult(st.UID, "error")
 					log.Printf("checkin %s: %v", logfmt.Label(st.UID, st.Nickname), err)
+					if upstream.IsHTTP401(err) {
+						if recordCheckin401() {
+							break
+						}
+						continue
+					}
 				}
 				// 其余业务错误也继续走余额查询
 			} else {
@@ -905,6 +998,12 @@ func (s *Scheduler) runCheckinAt(now time.Time, scheduled bool) {
 		remain, total, expiring, earliestAt, earliestRemaining, buckets, err := s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
 		if err != nil {
 			log.Printf("user-resource %s: %v", logfmt.Label(st.UID, st.Nickname), err)
+			if upstream.IsHTTP401(err) {
+				if recordCheckin401() {
+					break
+				}
+				continue
+			}
 		} else {
 			ranAny = true
 			s.cfg.Pool.ReenableIfCredits(st.UID, remain, total)
@@ -923,7 +1022,9 @@ func (s *Scheduler) runCheckinAt(now time.Time, scheduled bool) {
 			if gap := s.subStepDelay(); gap > 0 {
 				time.Sleep(gap)
 			}
-			s.streakBonusAccount(a)
+			if s.streakBonusAccount(a) && recordCheckin401() {
+				break
+			}
 		}
 	}
 	// 签到也刷新了全部账号的余额（上面循环里的 UserResourceSnapshot）→ 同样落一个
@@ -980,9 +1081,13 @@ func (s *Scheduler) runActivityBody(ctx context.Context, scheduled bool) {
 	defer s.endTask("activity")
 	now := time.Now()
 	hourBase := now.Truncate(time.Hour)
+	slotKey := hourBase.Format("20060102T15") + "|activity"
 	for idx, st := range list {
+		if scheduled && s.slot401.isTripped(slotKey, DefaultBatch401AbortThreshold) {
+			break
+		}
 		s.stepTask("activity", idx+1)
-		if st.Disabled && !includeDisabled {
+		if shouldSkipDisabledInTask(st, includeDisabled) {
 			continue
 		}
 		// 抖动判定：与签到同口径，避免全部账号在同一分钟上报；台账保证只跑一次。
@@ -1017,6 +1122,12 @@ func (s *Scheduler) runActivityBody(ctx context.Context, scheduled bool) {
 		if err := s.cfg.Upstream.ReportChatActivity(a, cid, session.NewMessageID()); err != nil {
 			s.cfg.Pool.NoteBackgroundTask(a.UID, "活跃上报:失败")
 			log.Printf("activity %s: %v", logfmt.Label(a.UID, a.Nickname), err)
+			if scheduled && upstream.IsHTTP401(err) {
+				if newly, cnt := s.slot401.record(slotKey, st.UID, now, DefaultBatch401AbortThreshold); newly {
+					log.Printf("WARN: [scheduler] activity 本槽位累计 %d 个账号 401，提前中止本轮剩余账号", cnt)
+					break
+				}
+			}
 			continue
 		}
 		s.cfg.Pool.NoteBackgroundTask(a.UID, "活跃上报:成功")
@@ -1092,7 +1203,7 @@ func (s *Scheduler) runKeepalive(scheduled bool) {
 	first := true
 	for idx, st := range list {
 		s.stepTask("keepalive", idx+1)
-		if st.Disabled && !includeDisabled {
+		if shouldSkipDisabledInTask(st, includeDisabled) {
 			continue
 		}
 		// 抖动判定：多号同时刷新 token 会在上游形成明显的行为簇；
@@ -1236,6 +1347,14 @@ func (s *Scheduler) StartBalanceRefreshNow() bool {
 }
 
 func (s *Scheduler) RunBalanceRefreshNow() {
+	s.runBalanceRefresh(false)
+}
+
+func (s *Scheduler) runBalanceRefreshScheduled() (aborted401 bool) {
+	return s.runBalanceRefresh(true)
+}
+
+func (s *Scheduler) runBalanceRefresh(scheduled bool) (aborted401 bool) {
 	s.balanceRun.Do(func() {
 		expiringSoon := s.ExpiringSoonWindow()
 		includeDisabled := s.includeDisabledInTasks()
@@ -1245,7 +1364,7 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 		}
 		var targets []target
 		for _, st := range s.cfg.Pool.List() {
-			if st.Disabled && !includeDisabled {
+			if shouldSkipDisabledInTask(st, includeDisabled) {
 				continue
 			}
 			a := s.cfg.Pool.AuthByUID(st.UID)
@@ -1256,11 +1375,21 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 		}
 		s.beginTask("balance", len(targets))
 		defer s.endTask("balance")
+		var count401 atomic.Int32
+		var aborted atomic.Bool
 		s.cfg.Pool.BatchForEachProgress(len(targets), func(i int) {
+			if scheduled && aborted.Load() {
+				return
+			}
 			t := targets[i]
 			remain, total, expiring, earliestAt, earliestRemaining, buckets, err := s.cfg.Upstream.UserResourceSnapshot(t.a, expiringSoon)
 			if err != nil {
 				log.Printf("balance %s: %v", logfmt.Label(t.uid, t.a.Nickname), err)
+				if scheduled && upstream.IsHTTP401(err) {
+					if cnt := count401.Add(1); cnt >= DefaultBatch401AbortThreshold && aborted.CompareAndSwap(false, true) {
+						log.Printf("WARN: [scheduler] balance_refresh 本轮累计 %d 个账号 401，提前中止剩余账号并进入保护性退避", cnt)
+					}
+				}
 				return
 			}
 			s.cfg.Pool.ReenableIfCredits(t.uid, remain, total)
@@ -1275,10 +1404,72 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 		}, func(done, _ int) {
 			s.stepTask("balance", done)
 		})
+		aborted401 = aborted.Load()
+		if !aborted401 {
+			s.balanceBackoffStreak.Store(0)
+		}
 		s.lastBalanceRefresh.Store(time.Now().UnixNano())
 		// 余额走势采样：这一轮刚把权威余额写回池，是最有意义的采样时点。
 		s.noteCreditTrend()
 	})
+	return aborted401
+}
+
+// nextPeriodicWait 计算高频周期任务（balance_refresh / task_sweep）的下一次等待时长：
+// 1) 若连续遇到 401 提前中止（backoffStreak > 0），对间隔做保护性指数退避：
+//   - 基础间隔 < 1h 时从 1h 起跳并逐轮翻倍（1h→2h→4h→6h）；
+//   - 基础间隔 >= 1h 时从 2× 起跳并逐轮翻倍（如默认 60m 为 2h→4h→6h），上限 max(6h, base)；
+//
+// 2) 对分钟级间隔施加 ±20% 抖动；
+// 3) 若当前或预计唤醒时刻落在 quiet_hours 内，顺延至静默窗口结束并叠加 0~5m 随机偏移。
+func (s *Scheduler) nextPeriodicWait(base time.Duration, backoffStreak int32, now time.Time) time.Duration {
+	wait := base
+	if backoffStreak > 0 && wait > 0 {
+		if base < time.Minute {
+			shift := int(backoffStreak)
+			if shift > 2 {
+				shift = 2
+			}
+			wait = base << shift
+		} else {
+			capWait := 6 * time.Hour
+			if base > capWait {
+				capWait = base
+			}
+			var shift int
+			b := base
+			if base < time.Hour {
+				b = time.Hour
+				shift = int(backoffStreak) - 1
+			} else {
+				shift = int(backoffStreak)
+			}
+			if shift > 3 {
+				shift = 3
+			}
+			wait = b << shift
+			if wait > capWait {
+				wait = capWait
+			}
+		}
+	}
+	wait = jitterPeriodicInterval(wait)
+	qw := s.quietWindowCopy()
+	if !qw.Enabled() {
+		return wait
+	}
+	wake := quietWakeDelay
+	if base < time.Minute {
+		wake = func(rem time.Duration) time.Duration { return rem }
+	}
+	if qw.Contains(now) {
+		return wake(qw.Remaining(now))
+	}
+	target := now.Add(wait)
+	if qw.Contains(target) {
+		return wait + wake(qw.Remaining(target))
+	}
+	return wait
 }
 
 // StartBalanceRefresh 后台周期性余额刷新（独立 ticker goroutine，ctx 取消即停）。
@@ -1294,7 +1485,7 @@ func (s *Scheduler) StartBalanceRefresh(ctx context.Context, interval time.Durat
 		// 启动即刷一轮：进程重启（含升级到带按日批次的版本）后旧 state 可能没有
 		// credits_expiry_buckets；不等第一个 ticker，首页快照就能拿到与「检查」
 		// 同口径的完整数据，避免升级后前 5 分钟仍显示旧口径。
-		if interval > 0 {
+		if interval > 0 && !s.BatchPaused() {
 			s.RunBalanceRefreshNow()
 		}
 		var logged time.Duration
@@ -1310,19 +1501,30 @@ func (s *Scheduler) StartBalanceRefresh(ctx context.Context, interval time.Durat
 				case <-ctx.Done():
 					return
 				case <-s.rearmBalance:
+					s.balanceBackoffStreak.Store(0)
 					continue
 				}
 			}
-			timer := time.NewTimer(cur)
+			wait := s.nextPeriodicWait(cur, s.balanceBackoffStreak.Load(), s.now())
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
 				return
 			case <-s.rearmBalance:
-				timer.Stop() // 间隔已变：立刻按新值重算
+				timer.Stop() // 间隔/静默窗口/闸门已变：复位退避并立刻按新值重算
+				s.balanceBackoffStreak.Store(0)
 			case <-timer.C:
-				if !s.BatchPaused() {
-					s.RunBalanceRefreshNow()
+				if s.BatchPaused() {
+					continue
+				}
+				if qw := s.quietWindowCopy(); qw.Enabled() && qw.Contains(s.now()) {
+					continue
+				}
+				if s.runBalanceRefreshScheduled() {
+					s.balanceBackoffStreak.Add(1)
+				} else {
+					s.balanceBackoffStreak.Store(0)
 				}
 			}
 		}
@@ -1355,25 +1557,39 @@ func (s *Scheduler) StartTaskSweep(ctx context.Context, interval time.Duration) 
 				case <-ctx.Done():
 					return
 				case <-s.rearmSweep:
+					s.sweepBackoffStreak.Store(0)
 					continue
 				}
 			}
-			timer := time.NewTimer(cur)
+			wait := s.nextPeriodicWait(cur, s.sweepBackoffStreak.Load(), s.now())
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
 				return
 			case <-s.rearmSweep:
-				timer.Stop() // 间隔已变：立刻按新值重算
+				timer.Stop() // 间隔/静默窗口/闸门已变：复位退避并立刻按新值重算
+				s.sweepBackoffStreak.Store(0)
 			case <-timer.C:
 				if s.BatchPaused() {
 					continue
 				}
+				if qw := s.quietWindowCopy(); qw.Enabled() && qw.Contains(s.now()) {
+					continue
+				}
 				s.schedMu.Lock()
+				schedHook := s.cfg.TaskSweepScheduledHook
 				hook := s.cfg.TaskSweepHook
 				s.schedMu.Unlock()
-				if hook != nil {
+				if schedHook != nil {
+					if schedHook() {
+						s.sweepBackoffStreak.Add(1)
+					} else {
+						s.sweepBackoffStreak.Store(0)
+					}
+				} else if hook != nil {
 					hook()
+					s.sweepBackoffStreak.Store(0)
 				}
 			}
 		}
@@ -1382,6 +1598,7 @@ func (s *Scheduler) StartTaskSweep(ctx context.Context, interval time.Duration) 
 
 // RunTaskSweepNow 立刻跑一轮任务补领清扫（手动触发/测试用）。
 func (s *Scheduler) RunTaskSweepNow() {
+	s.sweepBackoffStreak.Store(0)
 	s.schedMu.Lock()
 	hook := s.cfg.TaskSweepHook
 	s.schedMu.Unlock()
@@ -1394,6 +1611,13 @@ func (s *Scheduler) RunTaskSweepNow() {
 func (s *Scheduler) SetTaskSweepHook(fn func()) {
 	s.schedMu.Lock()
 	s.cfg.TaskSweepHook = fn
+	s.schedMu.Unlock()
+}
+
+// SetTaskSweepScheduledHook 挂载/替换定时任务补领清扫回调（返回本轮是否因 401 中止）。
+func (s *Scheduler) SetTaskSweepScheduledHook(fn func() bool) {
+	s.schedMu.Lock()
+	s.cfg.TaskSweepScheduledHook = fn
 	s.schedMu.Unlock()
 }
 

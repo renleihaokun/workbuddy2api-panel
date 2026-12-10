@@ -147,3 +147,58 @@ func (s *Scheduler) shouldFire(now, hourBase time.Time, uid, task string, schedu
 	}
 	return s.ledger.claim(firedMarker(hourBase, task, uid), now)
 }
+
+// slot401State 记录某个「排程槽位（小时+任务）」内触发 401 的不同账号集合。
+// 用于在抖动窗口（多个独立分钟唤醒）内跨轮次保留 401 熔断状态：只要同小时内
+// 已有 ≥ threshold 个不同账号返回 401，后续抖动分钟直接跳过该任务。
+type slot401State struct {
+	uids    map[string]struct{}
+	tripped bool
+	at      time.Time
+}
+
+type slot401Tracker struct {
+	mu    sync.Mutex
+	slots map[string]*slot401State
+}
+
+func (t *slot401Tracker) record(slotKey, uid string, now time.Time, threshold int) (newlyTripped bool, count int) {
+	if threshold <= 0 || slotKey == "" || uid == "" {
+		return false, 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.slots == nil {
+		t.slots = make(map[string]*slot401State, 32)
+	}
+	st, ok := t.slots[slotKey]
+	if !ok {
+		st = &slot401State{uids: make(map[string]struct{}, 8), at: now}
+		t.slots[slotKey] = st
+	}
+	st.uids[uid] = struct{}{}
+	count = len(st.uids)
+	if count >= threshold && !st.tripped {
+		st.tripped = true
+		newlyTripped = true
+	}
+	if len(t.slots) > 1024 {
+		cutoff := now.Add(-48 * time.Hour)
+		for k, v := range t.slots {
+			if v.at.Before(cutoff) {
+				delete(t.slots, k)
+			}
+		}
+	}
+	return newlyTripped, count
+}
+
+func (t *slot401Tracker) isTripped(slotKey string, threshold int) bool {
+	if threshold <= 0 || slotKey == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.slots[slotKey]
+	return st != nil && st.tripped
+}

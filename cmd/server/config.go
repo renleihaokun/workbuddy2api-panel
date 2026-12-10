@@ -17,6 +17,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/panelauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/prompt"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/scheduler"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
@@ -134,14 +135,19 @@ type Config struct {
 		// 余额后台周期刷新：两次签到时点之间 credits 也能保持新鲜（面板/状态观测用）。
 		// 解冻语义同签到（余额 > 0 的冷却账号自动解冻），但不做签到不刷 token。
 		BalanceRefreshEnabled bool `json:"balance_refresh_enabled"` // 缺省 true；false = 关闭
-		BalanceRefreshMinutes int  `json:"balance_refresh_minutes"` // 缺省 5；<=0 回落 5
+		BalanceRefreshMinutes int  `json:"balance_refresh_minutes"` // 缺省 60；<=0 回落 60
 
 		// 任务补领清扫（issue #174）：周期把「已达标但未领奖」的成长任务领掉——
 		// 这条链路此前完全缺失（成长队列要求有自动动作、一键完成对达标任务直接跳过），
 		// 导致积分长期卡在 2000/2100/2300 上不去 4000。
-		// 只做 accept/claim 两条幂等请求，不跑任何行为链路；分钟级开销可忽略。
+		// 只做 accept/claim 两条幂等请求，不跑任何行为链路。
 		TaskSweepEnabled bool `json:"task_sweep_enabled"` // 缺省 true；false = 关闭
-		TaskSweepMinutes int  `json:"task_sweep_minutes"` // 缺省 15；<=0 回落 15
+		TaskSweepMinutes int  `json:"task_sweep_minutes"` // 缺省 60；<=0 回落 60
+
+		// QuietHours 高频周期轮询（余额后台刷新 / 任务补领清扫）的夜间静默窗口，
+		// 格式 "HH:MM-HH:MM"（如 "00:00-08:00"）。三态：nil（键缺席）→ 默认 "00:00-08:00"；
+		// "" 或 "off" → 关闭静默；不影响整点签到/保活/成长队列及面板手动触发。
+		QuietHours *string `json:"quiet_hours"`
 
 		// JitterMinutes 按账号的分钟级时刻抖动窗口（分钟）。
 		//
@@ -395,6 +401,9 @@ type Config struct {
 // 配置包反向耦合到调度实现上（两处都改才算改，单测会钉住）。
 const defaultJitterMinutes = 45
 
+// defaultQuietHours 高频周期后台任务的默认夜间静默窗口。
+const defaultQuietHours = scheduler.DefaultQuietHours
+
 // Default 默认配置。
 func Default() *Config {
 	c := &Config{
@@ -436,9 +445,11 @@ func Default() *Config {
 	c.Schedule.KeepaliveEnabled = true
 	c.Schedule.BlackcatEnabled = true
 	c.Schedule.BalanceRefreshEnabled = true
-	c.Schedule.BalanceRefreshMinutes = 5
+	c.Schedule.BalanceRefreshMinutes = 60
 	c.Schedule.TaskSweepEnabled = true
-	c.Schedule.TaskSweepMinutes = 15
+	c.Schedule.TaskSweepMinutes = 60
+	quietDef := defaultQuietHours
+	c.Schedule.QuietHours = &quietDef
 	// 账号时刻抖动默认 45 分钟：24 个号共用一个出口 IP，不抖动就会同刻同动作。
 	jitterDef := defaultJitterMinutes
 	c.Schedule.JitterMinutes = &jitterDef
@@ -832,19 +843,31 @@ func (c *Config) normalize() error {
 	if len(c.Schedule.GrowthHours) == 0 {
 		c.Schedule.GrowthHours = []int{1}
 	}
-	// 余额后台刷新：启用时 minutes<=0 回落默认 5；关闭时 interval 保持 0（不启动）。
+	// 余额后台刷新：启用时 minutes<=0 回落默认 60；关闭时 interval 保持 0（不启动）。
 	if c.Schedule.BalanceRefreshEnabled {
 		if c.Schedule.BalanceRefreshMinutes <= 0 {
-			c.Schedule.BalanceRefreshMinutes = 5
+			c.Schedule.BalanceRefreshMinutes = 60
 		}
 		c.BalanceRefreshInterval = time.Duration(c.Schedule.BalanceRefreshMinutes) * time.Minute
 	}
-	// 任务补领清扫：启用时 minutes<=0 回落默认 15；关闭时 interval 保持 0（不启动）。
+	// 任务补领清扫：启用时 minutes<=0 回落默认 60；关闭时 interval 保持 0（不启动）。
 	if c.Schedule.TaskSweepEnabled {
 		if c.Schedule.TaskSweepMinutes <= 0 {
-			c.Schedule.TaskSweepMinutes = 15
+			c.Schedule.TaskSweepMinutes = 60
 		}
 		c.TaskSweepInterval = time.Duration(c.Schedule.TaskSweepMinutes) * time.Minute
+	}
+	// 夜间静默窗口：nil（键缺席）→ 默认 "00:00-08:00"；"" / "off" → ""（关闭）；非法格式 fail fast。
+	if c.Schedule.QuietHours == nil {
+		def := defaultQuietHours
+		c.Schedule.QuietHours = &def
+	} else {
+		qw, err := scheduler.ParseQuietHours(*c.Schedule.QuietHours)
+		if err != nil {
+			return err
+		}
+		norm := qw.String()
+		c.Schedule.QuietHours = &norm
 	}
 	// 模型列表 ID 风格：空串回落 colon（老配置零影响）；非法值 fail fast，
 	// 不静默回落——拼错的配置静默生效会让用户以为切了风格其实没切。

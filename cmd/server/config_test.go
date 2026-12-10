@@ -677,12 +677,12 @@ func TestWriteDefault(t *testing.T) {
 }
 
 func TestBalanceRefreshDefaults(t *testing.T) {
-	// 缺省：启用 + 30 分钟
+	// 缺省：启用 + 60 分钟
 	c := Default()
 	if err := c.normalize(); err != nil {
 		t.Fatal(err)
 	}
-	if !c.Schedule.BalanceRefreshEnabled || c.BalanceRefreshInterval != 5*time.Minute {
+	if !c.Schedule.BalanceRefreshEnabled || c.BalanceRefreshInterval != 60*time.Minute {
 		t.Errorf("default balance refresh: enabled=%v interval=%v", c.Schedule.BalanceRefreshEnabled, c.BalanceRefreshInterval)
 	}
 	// 显式配置 10 分钟
@@ -705,14 +705,14 @@ func TestBalanceRefreshDefaults(t *testing.T) {
 	if c3.BalanceRefreshInterval != 0 {
 		t.Errorf("disabled interval=%v want 0", c3.BalanceRefreshInterval)
 	}
-	// 启用但 minutes<=0 → 回落默认 30
+	// 启用但 minutes<=0 → 回落默认 60
 	os.WriteFile(fp, []byte(`{"schedule":{"balance_refresh_minutes":-5}}`), 0o600)
 	c4, err := Load(fp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c4.BalanceRefreshInterval != 5*time.Minute {
-		t.Errorf("fallback interval=%v want 30m", c4.BalanceRefreshInterval)
+	if c4.BalanceRefreshInterval != 60*time.Minute {
+		t.Errorf("fallback interval=%v want 60m", c4.BalanceRefreshInterval)
 	}
 }
 
@@ -1020,5 +1020,55 @@ func TestKeepaliveRenewBeforeAndLegacyCatalogProbeAndBatchGate(t *testing.T) {
 	}
 	if _, err := ParseConfig([]byte(`{"pool":{"batch_dead_window":"0s"}}`)); err == nil {
 		t.Error("non-positive batch_dead_window should fail")
+	}
+}
+
+func TestTaskSweepDefaults(t *testing.T) {
+	c := Default()
+	if err := c.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Schedule.TaskSweepEnabled || c.TaskSweepInterval != 60*time.Minute {
+		t.Errorf("default task sweep: enabled=%v interval=%v", c.Schedule.TaskSweepEnabled, c.TaskSweepInterval)
+	}
+	c2, err := ParseConfig([]byte(`{"schedule":{"task_sweep_minutes":-1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2.TaskSweepInterval != 60*time.Minute {
+		t.Errorf("fallback task sweep interval=%v want 60m", c2.TaskSweepInterval)
+	}
+}
+
+func TestQuietHoursTriState(t *testing.T) {
+	// 键缺席 → 默认 00:00-08:00
+	c1, err := ParseConfig([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c1.Schedule.QuietHours == nil || *c1.Schedule.QuietHours != "00:00-08:00" {
+		t.Fatalf("default quiet_hours=%v want 00:00-08:00", c1.Schedule.QuietHours)
+	}
+	// 显式 "" / "off" → 关闭
+	for _, raw := range []string{`{"schedule":{"quiet_hours":""}}`, `{"schedule":{"quiet_hours":"off"}}`} {
+		c2, err := ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if c2.Schedule.QuietHours == nil || *c2.Schedule.QuietHours != "" {
+			t.Errorf("%s: quiet_hours=%v want empty", raw, c2.Schedule.QuietHours)
+		}
+	}
+	// 合法跨午夜窗口
+	c3, err := ParseConfig([]byte(`{"schedule":{"quiet_hours":"23:30-07:30"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *c3.Schedule.QuietHours != "23:30-07:30" {
+		t.Errorf("quiet_hours=%q want 23:30-07:30", *c3.Schedule.QuietHours)
+	}
+	// 非法格式 fail fast
+	if _, err := ParseConfig([]byte(`{"schedule":{"quiet_hours":"bad"}}`)); err == nil {
+		t.Error("invalid quiet_hours should fail")
 	}
 }
