@@ -994,6 +994,55 @@ process.stdout.write(JSON.stringify([
 	}
 }
 
+// TestAppJSCollectConfigQuietHoursString 回归：非空 quiet_hours（如 "00:00-08:00"）
+// 必须按字符串透传给后端，不能被 *_hours 整点数组分支拆成 [NaN]；整点字段仍正常转数字数组。
+func TestAppJSCollectConfigQuietHoursString(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; collectConfig quiet_hours test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('const CFG_MAP');
+const end = src.indexOf('/* Go 时长字段即时校验');
+if (start < 0 || end < 0 || end < start) throw new Error('collectConfig region not found');
+const mk = v => ({ type: 'text', value: v });
+const cfgForm = { elements: {
+  quiet_hours: mk('00:00-08:00'),
+  checkin_hours: mk('9, 21'),
+}};
+const ctx = {
+  Date, Number, String, Math, Map, Array, Object, isNaN, URLSearchParams, Set,
+  document: { getElementById: id => (id === 'cfgForm' ? cfgForm : null) },
+  $: id => (id === 'cfgForm' ? cfgForm : null),
+};
+vm.createContext(ctx);
+vm.runInContext(src.slice(start, end) + '\nthis.collectConfig = collectConfig;', ctx);
+const out = ctx.collectConfig();
+process.stdout.write(JSON.stringify({
+  quiet_type: typeof ((out.schedule || {}).quiet_hours),
+  quiet_val: (out.schedule || {}).quiet_hours,
+  checkin_hours: (out.schedule || {}).checkin_hours,
+}));`
+	f, err := os.CreateTemp(t.TempDir(), "cfgq-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("collectConfig quiet_hours node test failed: %v\n%s", err, out)
+	}
+	const want = `{"quiet_type":"string","quiet_val":"00:00-08:00","checkin_hours":[9,21]}`
+	if strings.TrimSpace(string(out)) != want {
+		t.Fatalf("collectConfig=%s want %s", strings.TrimSpace(string(out)), want)
+	}
+}
+
 // TestAppJSExpirySortedByExpiry 到期提醒按「最近到期」升序，且不分域（issue #125）。
 //
 // 后端 /panel/api/packages 是按**余额降序**返回的，恰好把 CN 账号都排在前面、

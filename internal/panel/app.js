@@ -3831,6 +3831,9 @@ const CFG_MAP = {
  * 该字段（以及提示文案"留空 = 不鉴权"与现状不符的问题）单独处理。
  */
 const CLEARABLE_CFG = new Set(['user_agent', 'client_version', 'cli_version', 'prompt_file', 'quiet_hours']);
+// HOUR_LIST_CFG 显式列出「整点小时数组」字段；不能用 endsWith('_hours') 泛匹配，
+// 否则 quiet_hours（字符串区间，如 "00:00-08:00"）在非空时会被误拆成 [NaN] 导致保存失败。
+const HOUR_LIST_CFG = new Set(['checkin_hours', 'growth_hours', 'travel_hours', 'activity_hours', 'keepalive_hours', 'blackcat_hours']);
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
@@ -3952,7 +3955,7 @@ function collectConfig() {
       // 覆盖型字段空串照发（见 CLEARABLE_CFG）；其余空 = 不下发。
       if (name.endsWith('_account_order')) v = raw.split(/[,，\s]+/).filter(Boolean);
       else if (raw === '') v = CLEARABLE_CFG.has(name) ? '' : undefined;
-      else if (name.endsWith('_hours')) v = raw.split(/[,，\s]+/).filter(Boolean).map(Number);
+      else if (HOUR_LIST_CFG.has(name)) v = raw.split(/[,，\s]+/).filter(Boolean).map(Number);
       else v = raw;
     }
     if (v !== undefined) put(out, path, v);

@@ -22,6 +22,13 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.43.1-panel（修复面板保存配置时 quiet_hours 被误序列化为数组）
+
+- **版本**：`appVersion = 1.43.1-panel`，tag `v1.43.1`。
+- **性质**：bugfix 补丁版本，**不是**重要迁移版本；不改 `config.json`、`auths/`、`state.json`、`usage.json` 格式或网关路由。
+- **修复**：`internal/panel/app.js` 的 `collectConfig()` 原先使用 `name.endsWith('_hours')` 泛匹配整点数组，导致非空字符串 `schedule.quiet_hours`（如 `"00:00-08:00"`）被拆成 `[NaN]`，引发保存配置报 `cannot unmarshal array into Go struct field Config.schedule.quiet_hours of type string`。现改为显式白名单 `HOUR_LIST_CFG`，并新增 `TestAppJSCollectConfigQuietHoursString` 回归测试。
+- **升级 / 回滚**：正常单文件替换二进制；回滚换回 `wb2api.bak-*` 或 `v1.43.0` 并重启。
+
 ## 1.43.0-panel（保号防风控降噪：夜间静默窗 / 401 短路熔断退避 / 终态死号跳过 / 目录保活降频）
 
 - **版本**：`appVersion = 1.43.0-panel`，tag `v1.43.0`。
