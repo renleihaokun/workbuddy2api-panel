@@ -285,3 +285,76 @@ func TestReadArchiveFilterByKey(t *testing.T) {
 		t.Fatalf("filter by key id got %+v", rows)
 	}
 }
+
+func TestArchiveFileInRangeAndReadArchivePage(t *testing.T) {
+	from := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
+	to := time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local)
+	if archiveFileInRange("requests-2026-12-05.jsonl", from, to) {
+		t.Fatal("expected 2026-12-05 file to be pruned")
+	}
+	if !archiveFileInRange("requests-2026-12-07.1.jsonl", from, to) {
+		t.Fatal("expected 2026-12-07 rotated file to stay within 24h margin")
+	}
+	if !archiveFileInRange("requests-2026-12-09.jsonl", from, to) {
+		t.Fatal("expected 2026-12-09 file to be included")
+	}
+	if archiveFileInRange("requests-2026-12-12.jsonl", from, to) {
+		t.Fatal("expected 2026-12-12 file to be pruned")
+	}
+	if !archiveFileInRange("requests-unknown.jsonl", from, to) {
+		t.Fatal("unparseable name should fall back to true")
+	}
+
+	dir := t.TempDir()
+	r := New(Config{Dir: dir, Enabled: true, RetentionDays: 7, MaxBytes: 1 << 20})
+	base := time.Now().Add(-10 * time.Minute)
+	for i := 0; i < 7; i++ {
+		r.Record(Event{
+			Time:      base.Add(time.Duration(i) * time.Second),
+			RequestID: "req-" + string(rune('a'+i)),
+			Realm:     map[bool]string{true: "cn", false: "global"}[i%2 == 0],
+			Model:     "glm-5.3",
+			Account:   "alice",
+			Status:    map[bool]int{true: 200, false: 429}[i < 5],
+			OK:        i < 5,
+			Outcome:   map[bool]string{true: OutcomeSuccess, false: OutcomeHTTPError}[i < 5],
+			ErrKind:   map[bool]string{true: "", false: "rate_limit"}[i < 5],
+		})
+	}
+	r.Close()
+
+	p1, err := r.ReadArchivePage(3, 0, Filter{Realm: "cn", Query: "alice glm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.Total != 4 || len(p1.Entries) != 3 || !p1.HasMore {
+		t.Fatalf("page1 = %+v", p1)
+	}
+	if p1.Entries[0].RequestID != "req-g" || p1.Entries[2].RequestID != "req-c" {
+		t.Fatalf("page1 order = %+v", p1.Entries)
+	}
+
+	p2, err := r.ReadArchivePage(3, 3, Filter{Realm: "cn", Query: "alice glm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.Total != 4 || len(p2.Entries) != 1 || p2.HasMore || p2.Entries[0].RequestID != "req-a" {
+		t.Fatalf("page2 = %+v", p2)
+	}
+
+	pErr, err := r.ReadArchivePage(10, 0, Filter{Status: 429, ErrKind: "rate_limit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pErr.Total != 2 || len(pErr.Entries) != 2 {
+		t.Fatalf("err filter = %+v", pErr)
+	}
+
+	pOut, err := r.ReadArchivePage(10, 99, Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pOut.Entries) != 0 || pOut.HasMore {
+		t.Fatalf("out-of-bounds offset = %+v", pOut)
+	}
+}

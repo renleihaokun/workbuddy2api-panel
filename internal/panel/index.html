@@ -326,10 +326,19 @@ html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *
 .qgroup + .qgroup { border-top: 1px solid var(--line-soft); }
 .qgroup header {
   display: flex; align-items: baseline; gap: 9px; padding: 11px 18px 6px;
-  background: none; border: none; box-shadow: none;
+  background: none; border: none; box-shadow: none; cursor: pointer; user-select: none;
 }
 .qgroup header .nm { font-weight: 600; font-size: var(--fs-emph); }
 .qgroup header .cnt { font-size: var(--fs-meta); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.qgroup header .fold-tag { margin-left: auto; font-size: var(--fs-label); color: var(--ink-3); }
+.qgroup.folded .qrow { display: none; }
+.qc-wrap { max-height: var(--tbl-max-h); overflow: auto; }
+.qc-err {
+  margin: 10px var(--pad-x) 0; padding: 10px 14px;
+  border: 1px solid var(--bad); border-radius: var(--r-md);
+  background: var(--bad-soft); color: var(--ink-2); font-size: var(--fs-meta); line-height: 1.45;
+}
+.qc-err[hidden] { display: none; }
 .qrow {
   display: grid; grid-template-columns: 118px 1fr 52px 84px minmax(120px, 240px);
   gap: 10px; align-items: center; padding: 8px 18px; font-size: var(--fs-table);
@@ -611,7 +620,9 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 .box > header .note { color: var(--ink-3); font-size: var(--fs-meta); white-space: normal; }
 /* 面板块头部的下拉/输入按内容取宽：全局 input/select 是 width:100%（配置表单要整行），
    在 header 里会把标题挤成两行、把"近 3 天"这类短选项拉成一整条。 */
-.box > header select, .box > header input { width: auto; height: var(--h-ctl); padding: 0 9px; font-size: var(--fs-ctl); border-radius: var(--r-sm); }
+.box > header select, .box > header input { width: auto; height: var(--h-ctl); font-size: var(--fs-ctl); border-radius: var(--r-sm); }
+.box > header input { padding: 0 9px; }
+.box > header select { padding: 0 28px 0 9px; }
 .box .pad { padding: 16px var(--pad-x); }
 /* 状态行：标题下、筛选栏上的一行小字（请求摘要 / 数据口径）。长文本不再挤在标题行里截断。 */
 .box-sub {
@@ -956,7 +967,46 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 .acct-pane-hd .grp-count { white-space: nowrap; }
 .acct-pane-hd .grp-stats { min-width: 0; }
 .acct-pane-hd .grp-credits { white-space: nowrap; }
-.acct-pane .tbl-wrap.acct-tall { --tbl-max-h: max(300px, calc(100vh - 500px)); border: 0; border-radius: 0; }
+.acct-pane .tbl-wrap.acct-tall { --tbl-max-h: max(360px, calc(100vh - 360px)); border: 0; border-radius: 0; }
+.acct-split.asym-cn { grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); }
+.acct-split.asym-gl { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); }
+.acct-fbar { background: transparent; }
+.acct-fbar > input[type=search] { min-width: 160px; flex: 1 1 200px; max-width: 280px; }
+.acct-fbar > select { max-width: 148px; }
+.acct-fbar button.xs.on {
+  background: var(--accent-soft); color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent); font-weight: 600;
+}
+.grp-match {
+  font-size: var(--fs-label); color: var(--accent); font-weight: 550;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.acct-dense .acc.pool.compact td { padding-top: 5px; padding-bottom: 5px; }
+.acct-dense .acc.pool.compact .who .id,
+.acct-dense .acc.pool.compact td:nth-child(3) .sub-note:last-child { display: none; }
+.pager {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+  padding: 9px 12px; border-top: 1px solid var(--line-soft);
+  font-size: var(--fs-label); color: var(--ink-3);
+}
+.pager-info { font-variant-numeric: tabular-nums; }
+.pager-btns { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.pager-num { font-variant-numeric: tabular-nums; padding: 0 4px; color: var(--ink-2); }
+.exp-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid var(--line-soft);
+  font-size: var(--fs-label); color: var(--ink-3);
+}
+.exp-bar .flab { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.exp-list-scroll { max-height: 280px; overflow: auto; }
+.comp-list-scroll { max-height: 260px; overflow: auto; }
+.ml-tall { --tbl-max-h: 320px; }
+.rm-tools {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.rm-tools input[type=search] { flex: 1 1 180px; height: var(--h-ctl); }
+.rm-tools .flab { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-label); color: var(--ink-2); white-space: nowrap; cursor: pointer; }
 .acct-pane .acc.pool.compact { table-layout: fixed; min-width: 0; }
 /* 列宽预算（v7）：状态列 17% → 19%，用量 23% → 22%，账号列只让 1%（28% → 27%）。
    状态格要装「标签 + 最近成功 + 冷却原因 + 限流芯片」四层；--fs-label 从 11.5 提到
@@ -971,9 +1021,9 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 /* table-layout:fixed 下 width 默认算内容盒，padding 会额外撑宽 -> 两栏纵向溢出。
    border-box 把百分比宽度和 padding 一起算，列宽才真正落在栏内。 */
 .acct-pane .acc.pool.compact th,
-.acct-pane .acc.pool.compact td { box-sizing: border-box; padding-left: 8px; padding-right: 8px; }
+.acct-pane .acc.pool.compact td { box-sizing: border-box; padding-left: 6px; padding-right: 6px; }
 .acct-pane .acc.pool.compact .who { width: auto; max-width: none; min-width: 0; }
-.acct-pane .acc.pool.compact .who .nm { min-width: 0; }
+.acct-pane .acc.pool.compact .who .nm { min-width: 0; flex-wrap: wrap; row-gap: 2px; }
 /* uid 副行：原来 white-space:normal 让「052d7be1-acaf-49…」在连字符处任意折行，
    折出来的第二行只剩两三个字符，像渲染坏了。改成按连字符成组折行 + 省略号兜底，
    窄栏下最多两行。 */
@@ -1010,7 +1060,7 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 2px 4px; font-size: var(--fs-kicker);
 }
-.acct-pane .acc.pool.compact .usage-item { min-width: 0; padding: 1px 3px; }
+.acct-pane .acc.pool.compact .usage-item { min-width: 0; padding: 1px 2px; }
 .acct-pane .acc.pool.compact .usage-item em { display: none; }
 .acct-pane .acc.pool.compact .usage-item b { font-size: var(--fs-label); }
 .acct-pane-empty { padding: 26px 14px; }
@@ -1019,7 +1069,7 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 .acct-pool-empty { padding: 8px 0 2px; }
 /* 1280 以下两栏会窄到账号名/操作按钮互相挤压：退回上下堆叠，单栏仍占满宽度。 */
 @media (max-width: 1280px) {
-  .acct-split { grid-template-columns: minmax(0, 1fr); }
+  .acct-split, .acct-split.asym-cn, .acct-split.asym-gl { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* 域空态 / 全池空态：跨列 td 同样会被账号表最后一列 sticky 规则命中，复位。 */
@@ -1055,18 +1105,13 @@ label.fld > .hint { display: block; font-size: var(--fs-label); color: var(--ink
 .empty.inline { padding: 22px var(--pad-x); }
 .empty.inline .big { margin-bottom: 0; }
 
-/* ── 日志（终端质感）────────────────────────────────────────────── */
-/* 手机/平板把三块日志拆成子标签，避免 100 条请求卡 + 500 行日志 + 100 条
-   积分历史同时堆在一页（实测 390 下文档 10.9k px）。桌面仍三块并排。 */
-#logTabs { display: none; margin: 0 0 12px; }
-@media (max-width: 1000px) {
-  #logTabs { display: inline-flex; }
-  .log-sec[hidden] { display: none !important; }
-}
+/* ── 日志（全端三子页签：请求记录 / 服务日志 / 积分历史）─────────────── */
+#logTabs { display: inline-flex; margin: 0 0 12px; }
+.log-sec[hidden] { display: none !important; }
 /* 日志区做成"终端面板"：底色退回页面色（v2 实现：--bg）向内凹，
    与外壳卡片形成一层内嵌关系；行高 1.7 保证长行可读。 */
 #logBox {
-  max-height: 420px; overflow: auto; margin: 0; padding: 14px var(--pad-x);
+  max-height: max(380px, calc(100vh - 280px)); overflow: auto; margin: 0; padding: 14px var(--pad-x);
   font: var(--fs-meta)/1.7 var(--mono); white-space: pre-wrap; word-break: normal;
   overflow-wrap: anywhere; color: var(--ink-2);
   background: var(--bg); box-shadow: inset 0 1px 0 var(--line);
@@ -1302,11 +1347,12 @@ body[data-view="config"] #toasts { bottom: 84px; }
     gap: 10px; padding: 16px var(--pad-x) 4px; align-items: start;
   }
   .kpis.k4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .kpis.k5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   /* k6：六张卡固定 3×2（通道健康的 ch-kpis 会再覆盖成 3 列），不靠 minmax 猜。 */
   .kpis.k6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   /* 断点：6 列在 1440+ 一排放得下（每张 ~180px），1280 档降到 3 列两排。
      降档位置按「卡片最小可读宽度 200px」反推，避免出现 5+1 这种孤儿排布。 */
-  @media (max-width: 1439px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 1439px) { .kpis, .kpis.k5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   @media (max-width: 1100px) { .kpis.k4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   /* 首屏骨架：KPI 网格在数据到达前是空的，给一条微光占位条，
      比"整块空白"更像"正在加载"。数据一到就自然消失（:empty 不再匹配）。 */
@@ -1316,7 +1362,7 @@ body[data-view="config"] #toasts { bottom: 84px; }
     background-size: 400% 100%; animation: sk 1.5s ease-in-out infinite;
   }
   @keyframes sk { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
-  @media (max-width: 700px) { .kpis, .kpis.k4, .kpis.k6 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 700px) { .kpis, .kpis.k4, .kpis.k5, .kpis.k6 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   /* 外观继承上方共享的 .stat/.kpi 规格，这里只保留入场动画 */
   .kpi {
     /* 六张卡依次浮起（每张 +35ms）：比整块一起出现更有"数据在落位"的感觉，
@@ -1711,7 +1757,7 @@ body[data-view="config"] #toasts { bottom: 84px; }
   @media (max-width: 1180px) {
     .pk-split { grid-template-columns: minmax(0, 1fr); }
     .pk-detail { border-left: 0; padding-left: 0; }
-    .pk-list { max-height: none; }
+    .pk-list { max-height: 360px; overflow: auto; }
   }
   .pk-card.on { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); box-shadow: var(--sh-2); }
   .pk-card[role="button"] { cursor: pointer; }
@@ -1779,12 +1825,13 @@ body[data-view="config"] #toasts { bottom: 84px; }
     background: color-mix(in srgb, var(--surface-2) 55%, transparent);
   }
   .fbar > input, .fbar > select {
-    width: auto; height: var(--h-ctl); padding: 0 10px; font-size: var(--fs-ctl); border-radius: var(--r-sm);
+    width: auto; height: var(--h-ctl); font-size: var(--fs-ctl); border-radius: var(--r-sm);
   }
+  .fbar > input { padding: 0 10px; }
   /* 搜索框与下拉都收一档：1440 宽下「命中 N / M」+ 重置按钮必须留在同一行，
      否则重置会孤零零掉到筛选栏第二行最左。 */
   .fbar > input[type=search] { min-width: 170px; flex: 0 1 250px; }
-  .fbar > select { max-width: 150px; }
+  .fbar > select { max-width: 150px; padding: 0 28px 0 10px; }
   .fbar > input[type=search]::-webkit-search-cancel-button { cursor: pointer; }
   .fbar .grow { flex: 1; }
   /* 计数与右侧动作作为一组靠右：不用 .grow 撑开（grow 会先吃掉剩余宽度，
@@ -1810,7 +1857,9 @@ body[data-view="config"] #toasts { bottom: 84px; }
   .trange { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .trange .tr-custom { display: inline-flex; align-items: center; gap: 6px; }
   .trange .tr-sep { color: var(--ink-3); font-size: var(--fs-meta); }
-  .trange select, .trange input { width: auto; height: var(--h-ctl); padding: 0 9px; font-size: var(--fs-ctl); border-radius: var(--r-sm); }
+  .trange select, .trange input { width: auto; height: var(--h-ctl); font-size: var(--fs-ctl); border-radius: var(--r-sm); }
+  .trange input { padding: 0 9px; }
+  .trange select { padding: 0 28px 0 9px; }
   .trange input[type=datetime-local] { font-family: var(--mono); font-size: var(--fs-meta); }
   /* 原生日期选择器跟随明暗：不再单独写死 light/dark，统一继承 :root 或
      [data-theme] 上的 color-scheme——否则"跟随系统"模式下会与页面主题打架。 */
@@ -1836,9 +1885,24 @@ body[data-view="config"] #toasts { bottom: 84px; }
   .acc.req tbody tr { cursor: default; }
   /* 请求记录最多可读 1000 条，不限高会把下面的「运行日志」推到很远的地方。
      限高 + 表头吸顶：滚动区域内始终能看到列名。 */
-  .req-wrap { max-height: 460px; overflow: auto; }
+  .req-wrap { max-height: max(380px, calc(100vh - 320px)); overflow: auto; }
   .req-more-wrap { display: none; }
   .req-wrap thead th { position: sticky; top: 0; background: var(--surface-2); z-index: 1; }
+  .acc.req tbody tr.req-row { cursor: pointer; }
+  .acc.req tbody tr.req-row.open { background: color-mix(in srgb, var(--accent) 9%, var(--surface-2)); }
+  .acc.req tbody tr.req-detail-row:hover { background: transparent; }
+  .acc.req tbody tr.req-detail-row > td {
+    background: var(--surface-2); padding: 12px var(--pad-x);
+    border-bottom: 1px solid var(--line);
+  }
+  .req-detail-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .req-detail-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 8px 16px;
+  }
+  .req-kv { min-width: 0; }
+  .req-kv .k { font-size: var(--fs-kicker); color: var(--ink-3); margin-bottom: 2px; }
+  .req-kv .v { font: var(--fs-label)/1.45 var(--mono); color: var(--ink); overflow-wrap: anywhere; word-break: normal; }
   .clip { display: block; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .clip.ip { max-width: 150px; font-family: var(--mono); font-size: var(--fs-ctl); }
   .clip.rid { max-width: 150px; font-family: var(--mono); font-size: var(--fs-label); color: var(--ink-3); }
@@ -2047,7 +2111,7 @@ button.ghost.danger:hover:not(:disabled) {
         <div class="stat"><div class="k">账号总数</div><div class="v" id="sTotal">-</div></div>
         <div class="stat good"><div class="k">可用</div><div class="v" id="sHealthy">-</div><div class="s" id="sHealthySub">可用率 —</div></div>
         <div class="stat warn"><div class="k">冷却中</div><div class="v" id="sCooling">-</div></div>
-        <div class="stat bad"><div class="k">已禁用</div><div class="v" id="sDisabled">-</div></div>
+        <div class="stat bad"><div class="k">已禁用</div><div class="v" id="sDisabled">-</div><div class="s" id="sDisabledSub"></div></div>
         <div class="stat warn"><div class="k">已暂停选号</div><div class="v" id="sPaused">-</div></div>
         <div class="stat"><div class="k">积分剩余 / 总额</div><div class="v" id="sCredits">-</div><div class="s" id="sCreditsSub">—</div></div>
         <div class="stat"><div class="k">粘性会话</div><div class="v" id="sSticky">-</div></div>
@@ -2064,7 +2128,13 @@ button.ghost.danger:hover:not(:disabled) {
           <button class="xs" id="btnExpFold" aria-expanded="true" aria-controls="expPad">收起明细</button>
           <button class="xs" id="btnExp">刷新明细</button>
         </header>
-        <div class="pad" id="expPad"><div id="expList"></div></div>
+        <div class="pad" id="expPad">
+          <div class="exp-bar" id="expBar">
+            <label class="flab"><input type="checkbox" id="expUrgentOnly"> 仅看 7 天内临期 / 异常</label>
+            <span class="note" id="expFilterNote"></span>
+          </div>
+          <div id="expList" class="exp-list-scroll"></div>
+        </div>
       </div>
 
       <!-- 官方补偿活动（issue #189）：「模型服务异常额外补偿 N 积分」这类限时补偿在账号侧
@@ -2077,10 +2147,17 @@ button.ghost.danger:hover:not(:disabled) {
           <h3>官方补偿<span class="hint">服务异常等限时补偿 · 查状态后按需领取 · 不占用每日签到</span></h3>
           <span class="grow"></span>
           <span class="note" id="compNote"></span>
+          <button class="xs" id="btnCompFold" aria-expanded="true" aria-controls="compPad">收起明细</button>
           <button class="xs" id="btnCompRefresh">检查</button>
           <button class="xs" id="btnCompClaimAll">全部领取</button>
         </header>
-        <div class="pad"><div id="compList"></div></div>
+        <div class="pad" id="compPad">
+          <div class="exp-bar" id="compBar">
+            <label class="flab"><input type="checkbox" id="compActionableOnly"> 仅看待领 / 失败</label>
+            <span class="note" id="compFilterNote"></span>
+          </div>
+          <div id="compList" class="comp-list-scroll"></div>
+        </div>
       </div>
 
       <div class="box">
@@ -2107,6 +2184,39 @@ button.ghost.danger:hover:not(:disabled) {
             <button class="xs" id="btnKeepaliveAll" title="全池 token 保活，含国际版（仅刷临期，串行）">全部保活</button>
           </div>
         </div>
+        <div class="fbar acct-fbar" id="accFilterBar">
+          <input id="accQ" type="search" placeholder="搜索昵称 / 备注 / UID / 原因" aria-label="搜索账号">
+          <select id="accStatus" aria-label="按状态筛选">
+            <option value="">全部状态</option>
+            <option value="available">可用</option>
+            <option value="abnormal">异常优先（非可用）</option>
+            <option value="cooling">冷却中</option>
+            <option value="disabled">已禁用</option>
+            <option value="relogin">待重登 / 死号</option>
+            <option value="paused">已暂停选号</option>
+            <option value="zero">零积分</option>
+            <option value="ratelimited">模型限流中</option>
+          </select>
+          <select id="accSort" aria-label="账号排序">
+            <option value="">默认顺序</option>
+            <option value="abnormal">异常优先</option>
+            <option value="cred_desc">剩余积分 高→低</option>
+            <option value="cred_asc">剩余积分 低→高</option>
+            <option value="usage_desc">窗口用量 高→低</option>
+            <option value="success_desc">最近成功 新→旧</option>
+          </select>
+          <select id="accPageSize" aria-label="每栏显示条数">
+            <option value="25">每栏 25 条</option>
+            <option value="50" selected>每栏 50 条</option>
+            <option value="100">每栏 100 条</option>
+            <option value="0">显示全部</option>
+          </select>
+          <span class="fbar-end">
+            <button type="button" class="xs ghost" id="accReset">重置</button>
+            <button type="button" class="xs" id="btnAccDense" aria-pressed="false" title="切换紧凑行高以同屏查看更多账号">紧凑</button>
+            <button type="button" class="xs" id="btnAccPause" aria-pressed="false" title="暂停/恢复 5 秒自动刷新，操作大批账号时防跳动">自动刷新：开</button>
+          </span>
+        </div>
         <!-- 账号池：CN / Global 各一栏，各自独立滚动。每栏 5 个数据列，
              「成功/失败、最近成功」收进账号副行，「在途」收进状态格，操作列只留
              一个主操作 + ⋯ 菜单，保证 1440 宽下两栏都不横向滚动。 -->
@@ -2119,7 +2229,7 @@ button.ghost.danger:hover:not(:disabled) {
           <span class="grow"></span>
           <span class="note" id="mlNote"></span>
         </header>
-        <div class="tbl-wrap">
+        <div class="tbl-wrap tall ml-tall">
         <table class="acc">
           <thead><tr>
             <th>模型</th><th>域</th><th>状态</th><th class="num">可选 / 总数</th>
@@ -2148,12 +2258,25 @@ button.ghost.danger:hover:not(:disabled) {
           <div class="qbar"><i id="qBarFill"></i></div>
           <span class="note" id="qProgText"></span>
         </div>
+        <div class="qc-err" id="qcErrBox" hidden></div>
+        <div class="fbar" id="qcFilterBar">
+          <input type="search" id="qcQ" placeholder="搜账号 / 任务码 / 名称 / 信息…">
+          <select id="qcStatus" aria-label="任务状态">
+            <option value="">全部状态</option>
+            <option value="scan">待执行</option>
+            <option value="pending">排队</option>
+            <option value="running">执行中</option>
+            <option value="done">完成</option>
+            <option value="error">失败</option>
+          </select>
+          <button type="button" class="xs ghost" id="btnQcFoldAll">全部折叠</button>
+        </div>
         <div class="empty" id="tcEmpty">
           <div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="2" width="8" height="12" rx="1.2"/><path d="M4.8 5.2h3.4M4.8 8h3.4M4.8 10.8h2"/><circle cx="11.4" cy="10.8" r="2.6"/><path d="m13.3 12.7 1.4 1.4"/></svg></div>
           <div class="big">还没有扫描过</div>
           <div class="d">扫描所有账号的成长任务与开学季待办，把没做的排成一列，一键执行。</div>
         </div>
-        <div id="qcList"></div>
+        <div class="qc-wrap"><div id="qcList"></div></div>
       </div>
     </section>
 
@@ -2278,6 +2401,21 @@ button.ghost.danger:hover:not(:disabled) {
           <button class="xs" id="btnPk">刷新</button>
         </header>
         <div class="pk-banner" id="pkBanner" hidden></div>
+        <div class="fbar" id="pkFilterBar">
+          <input type="search" id="pkQ" placeholder="搜账号 / 备注 / UID…">
+          <select id="pkRealm" aria-label="域筛选">
+            <option value="">全部域</option>
+            <option value="cn">CN</option>
+            <option value="global">Global</option>
+          </select>
+          <select id="pkAcctSort" aria-label="账号排序">
+            <option value="default">默认顺序</option>
+            <option value="remain_desc">余额高→低</option>
+            <option value="remain_asc">余额低→高</option>
+            <option value="expiry_asc">最快到期</option>
+            <option value="name_asc">名称 A→Z</option>
+          </select>
+        </div>
         <div class="pad">
           <div class="pk-split">
             <div class="pk-list" id="pkSummary" aria-label="账号对比列表"></div>
@@ -2386,12 +2524,27 @@ button.ghost.danger:hover:not(:disabled) {
             </select>
           </label>
         </header>
+        <div class="fbar" id="usDimFilterBar">
+          <input type="search" id="usDimQ" placeholder="搜账号 / 模型 / 密钥 / UID…">
+          <select id="usDimRealm" aria-label="域筛选">
+            <option value="">全部域</option>
+            <option value="cn">CN</option>
+            <option value="global">Global</option>
+          </select>
+          <select id="usDimPageSize" aria-label="每页条数">
+            <option value="25" selected>每页 25 条</option>
+            <option value="50">每页 50 条</option>
+            <option value="100">每页 100 条</option>
+            <option value="0">全部显示</option>
+          </select>
+        </div>
         <div class="tbl-wrap tall">
           <table class="acc zebra">
             <thead id="usDimHead"></thead>
             <tbody id="usDimBody"></tbody>
           </table>
         </div>
+        <div id="usDimPager"></div>
       </div>
 
       <div class="box">
@@ -2404,13 +2557,28 @@ button.ghost.danger:hover:not(:disabled) {
           <span class="grow"></span>
           <span class="note" id="usCreditNote">—</span>
         </header>
-        <div class="kpis k4" id="usCreditStats"></div>
+        <div class="kpis k5" id="usCreditStats"></div>
+        <div class="fbar" id="usCreditFilterBar">
+          <input type="search" id="usCreditQ" placeholder="搜账号 / 模型 / UID…">
+          <select id="usCreditRealm" aria-label="域筛选">
+            <option value="">全部域</option>
+            <option value="cn">CN</option>
+            <option value="global">Global</option>
+          </select>
+          <select id="usCreditPageSize" aria-label="每页条数">
+            <option value="25" selected>每页 25 条</option>
+            <option value="50">每页 50 条</option>
+            <option value="100">每页 100 条</option>
+            <option value="0">全部显示</option>
+          </select>
+        </div>
         <div class="tbl-wrap tall">
           <table class="acc zebra">
             <thead id="usCreditHead"></thead>
             <tbody id="usCreditBody"></tbody>
           </table>
         </div>
+        <div id="usCreditPager"></div>
       </div>
     </section>
 
@@ -2430,6 +2598,7 @@ button.ghost.danger:hover:not(:disabled) {
               <option value="300">5 分钟</option>
             </select>
           </label>
+          <button type="button" class="xs ghost" id="btnDgErrReqs">查看错误请求 →</button>
           <button class="xs" id="btnDg">刷新</button>
         </header>
         <div class="ch-cover" id="dgCover">—</div>
@@ -2469,13 +2638,14 @@ button.ghost.danger:hover:not(:disabled) {
         <header>
           <h3>上游模型与不一致<span class="hint" title="上游在 usage.quota.model 里报告的实际模型；与请求模型不一致时单独列出。">请求模型 → 实际应答</span></h3>
           <span class="grow"></span>
+          <input type="search" id="dgUpQ" class="xs" placeholder="筛选模型…" aria-label="筛选上游模型">
           <span class="seg" id="dgUpTabs" role="group" aria-label="上游模型视图">
             <button type="button" data-uptab="dist" class="on">上游分布</button>
             <button type="button" data-uptab="diff">请求 → 实际 <span class="cnt" id="dgUpDiffCnt"></span></button>
           </span>
           <span class="note" id="dgUpNote">—</span>
         </header>
-        <div class="tbl-wrap">
+        <div class="tbl-wrap tall">
           <table class="acc zebra">
             <thead id="dgUpHead"></thead>
             <tbody id="dgUpBody"></tbody>
@@ -2541,7 +2711,21 @@ button.ghost.danger:hover:not(:disabled) {
           <button type="button" class="xs" id="btnKeysRefresh">刷新</button>
           <button type="button" class="xs primary" id="btnKeyAdd">新建密钥</button>
         </header>
-        <div class="tbl-wrap">
+        <div class="fbar" id="keysFilterBar">
+          <input type="search" id="keysQ" placeholder="搜名称 / 备注 / 前缀 / ID…">
+          <select id="keysStatus" aria-label="密钥状态">
+            <option value="">全部状态</option>
+            <option value="enabled">启用中</option>
+            <option value="disabled">已停用</option>
+          </select>
+          <select id="keysSort" aria-label="排序方式">
+            <option value="default">默认顺序</option>
+            <option value="requests_desc">调用次数高→低</option>
+            <option value="last_used_desc">最近使用</option>
+            <option value="created_desc">创建时间</option>
+          </select>
+        </div>
+        <div class="tbl-wrap tall">
           <table class="acc">
             <thead><tr>
               <th>名称 / 备注</th><th>前缀</th><th>状态</th><th class="num">调用次数</th><th class="num">最近使用</th><th class="num">创建时间</th><th class="c-acts"><span class="sr-only">操作</span></th>
@@ -2896,14 +3080,15 @@ button.ghost.danger:hover:not(:disabled) {
     <!-- 日志 -->
     <section class="view" id="view-logs" hidden>
       <div class="vtabs log-tabs" id="logTabs" role="tablist" aria-label="日志分类">
-        <button type="button" data-logtab="req" class="on" aria-pressed="true">请求记录</button>
-        <button type="button" data-logtab="log" aria-pressed="false">服务日志</button>
-        <button type="button" data-logtab="credit" aria-pressed="false">积分历史</button>
+        <button type="button" data-logtab="req" class="on" aria-pressed="true">请求记录<span class="cnt" id="logTabCntReq"></span></button>
+        <button type="button" data-logtab="log" aria-pressed="false">服务日志<span class="cnt" id="logTabCntLog"></span></button>
+        <button type="button" data-logtab="credit" aria-pressed="false">积分历史<span class="cnt" id="logTabCntCredit"></span></button>
       </div>
       <div class="box log-sec" data-logsec="req">
         <header>
-          <h3>请求记录 <span class="hint" title="来源 IP 取 X-Forwarded-For 首段；无代理头时回落 TCP 对端。">来源 IP / User-Agent</span></h3>
+          <h3>请求记录 <span class="hint" title="来源 IP 取 X-Forwarded-For 首段；无代理头时回落 TCP 对端。点击任意行可展开完整取证详情。">来源 IP / User-Agent · 点击行看详情</span></h3>
           <span class="grow"></span>
+          <button type="button" class="xs" id="btnReqPause" aria-pressed="false" title="暂停/恢复 5 秒自动刷新（翻页、展开详情或选中文本时自动暂停）">自动刷新：开</button>
         </header>
         <div class="box-sub"><span id="reqSummary">—</span><span id="reqNote">—</span></div>
         <div class="fbar" id="reqFilter">
@@ -2918,12 +3103,17 @@ button.ghost.danger:hover:not(:disabled) {
             <option value="stream_error">流错误</option>
             <option value="interrupted">中断</option>
           </select>
+          <select id="reqRealm" aria-label="按域筛选">
+            <option value="">全部域</option>
+            <option value="cn">CN</option>
+            <option value="global">Global</option>
+          </select>
           <label class="flab"><input type="checkbox" id="reqMismatch"> 只看模型不一致 <span id="reqMismatchCount"></span></label>
           <span class="trange" id="reqRange"></span>
-          <select id="reqLimit" aria-label="读取条数">
-            <option value="100" selected>最近 100 条</option>
-            <option value="300">最近 300 条</option>
-            <option value="1000">最近 1000 条</option>
+          <select id="reqLimit" aria-label="每页条数">
+            <option value="50" selected>每页 50 条</option>
+            <option value="100">每页 100 条</option>
+            <option value="200">每页 200 条</option>
           </select>
           <span class="fbar-end"><span class="note" id="reqCount">—</span><button class="xs" id="btnReqReload">重新读取</button></span>
         </div>
@@ -2937,6 +3127,7 @@ button.ghost.danger:hover:not(:disabled) {
             <tbody id="reqBody"></tbody>
           </table>
         </div>
+        <div id="reqPager"></div>
         <div class="req-more-wrap"><button class="xs" id="btnReqMore" hidden>加载更多</button></div>
       </div>
 
@@ -2950,9 +3141,18 @@ button.ghost.danger:hover:not(:disabled) {
             <button class="xs chip" data-ch="chat" aria-pressed="false">对话</button>
             <button class="xs chip" data-ch="sys" aria-pressed="false">系统</button>
           </span>
-          <span class="note" id="logNote">最近 500 行</span>
+          <span class="note" id="logNote">每频道最近 500 行</span>
+          <button class="xs" id="btnLogPause" aria-pressed="false">自动刷新：开</button>
           <button class="xs" id="btnLogPin">自动滚动：开</button>
         </header>
+        <div class="fbar" id="logFilterBar">
+          <input id="logQ" type="search" placeholder="搜索日志关键词 / UID / 模型" aria-label="搜索服务日志">
+          <select id="logLevel" aria-label="按级别筛选">
+            <option value="">全部级别</option>
+            <option value="warn">告警与错误</option>
+            <option value="err">仅错误</option>
+          </select>
+        </div>
         <pre id="logBox"></pre>
       </div>
 
@@ -2962,15 +3162,21 @@ button.ghost.danger:hover:not(:disabled) {
           <span class="grow"></span>
           <span class="note" id="creditNote">—</span>
         </header>
-        <div class="fbar">
-          <select id="creditLimit" aria-label="读取条数">
-            <option value="100" selected>最近 100 条</option>
-            <option value="300">最近 300 条</option>
-            <option value="1000">最近 1000 条</option>
+        <div class="fbar" id="creditFilterBar">
+          <input id="creditQ" type="search" placeholder="搜索账号 / UID" aria-label="搜索积分历史">
+          <select id="creditDir" aria-label="按变动方向筛选">
+            <option value="">全部变动</option>
+            <option value="in">仅增加 (+)</option>
+            <option value="out">仅扣减 (−)</option>
+          </select>
+          <select id="creditLimit" aria-label="每页条数">
+            <option value="50" selected>每页 50 条</option>
+            <option value="100">每页 100 条</option>
+            <option value="200">每页 200 条</option>
           </select>
           <button class="xs" id="btnCreditReload">重新读取</button>
         </div>
-        <div class="tbl-wrap">
+        <div class="tbl-wrap tall">
           <table class="acc">
             <thead><tr>
               <th>时间</th><th>账号</th><th class="num">变动</th><th class="num">变动后余额</th><th>说明</th>
@@ -2978,6 +3184,7 @@ button.ghost.danger:hover:not(:disabled) {
             <tbody id="creditBody"></tbody>
           </table>
         </div>
+        <div id="creditPager"></div>
       </div>
     </section>
   </div>
@@ -3114,6 +3321,10 @@ button.ghost.danger:hover:not(:disabled) {
       <div class="hint">备注只存在本机浏览器（localStorage: wb2api.remarks.v1），不写回后端；账号池与用量页会同时显示「备注 + 原昵称」。留空即清除该账号备注。</div>
     </header>
     <div class="body">
+      <div class="rm-tools">
+        <input id="rmQ" type="search" placeholder="搜索昵称 / 备注 / UID" aria-label="搜索备注账号">
+        <label class="flab"><input type="checkbox" id="rmOnlySet"> 仅看已备注</label>
+      </div>
       <div class="rm-list" id="remarkBody"></div>
     </div>
     <footer>

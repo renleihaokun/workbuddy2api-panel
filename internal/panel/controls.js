@@ -38,17 +38,26 @@
     var out = [];
     for (var i = 0; i < sel.options.length; i++) {
       var o = sel.options[i];
-      out.push({ i: i, text: o.textContent || o.label || '', disabled: !!o.disabled });
+      out.push({ i: i, text: o.textContent || o.label || '', value: o.value || '', disabled: !!o.disabled });
     }
     return out;
+  }
+
+  function filteredItems() {
+    if (!active) return [];
+    var q = (active.query || '').trim().toLowerCase();
+    if (!q) return active.items;
+    return active.items.filter(function (it) {
+      return it.text.toLowerCase().indexOf(q) !== -1 || it.value.toLowerCase().indexOf(q) !== -1;
+    });
   }
 
   function positionPop() {
     if (!active || active.sheet) return;
     var r = active.sel.getBoundingClientRect();
     var pop = active.pop;
-    var w = Math.max(160, r.width);
-    pop.style.width = w + 'px';
+    var w = Math.max(active.items.length >= 12 ? 220 : 160, r.width);
+    pop.style.width = Math.min(w, window.innerWidth - 16) + 'px';
     pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
     var h = pop.offsetHeight || 0;
     var below = r.bottom + 4;
@@ -59,10 +68,20 @@
   function renderPop() {
     if (!active) return;
     var pop = active.pop;
-    // 只重建选项行，保留 sheet 的拖拽条/标题
-    var rows = pop.querySelectorAll('.sel-opt');
+    // 只重建选项行，保留 sheet 的拖拽条/标题与搜索框
+    var rows = pop.querySelectorAll('.sel-opt, .sel-empty');
     for (var i = 0; i < rows.length; i++) rows[i].remove();
-    active.items.forEach(function (it, k) {
+    var list = filteredItems();
+    active.filtered = list;
+    if (active.idx >= list.length) active.idx = Math.max(0, list.length - 1);
+    if (!list.length) {
+      var emp = document.createElement('div');
+      emp.className = 'sel-empty';
+      emp.textContent = '无匹配选项';
+      pop.appendChild(emp);
+      return;
+    }
+    list.forEach(function (it, k) {
       var d = document.createElement('div');
       d.className = 'sel-opt' + (it.i === active.sel.selectedIndex ? ' on' : '') + (k === active.idx ? ' act' : '');
       d.setAttribute('role', 'option');
@@ -96,11 +115,13 @@
 
   function move(delta) {
     if (!active) return;
-    var n = active.items.length;
+    var list = active.filtered || active.items;
+    var n = list.length;
+    if (!n) return;
     var k = active.idx;
     for (var step = 0; step < n; step++) {
       k = (k + delta + n) % n;
-      if (!active.items[k].disabled) { setActive(k, false); return; }
+      if (!list[k].disabled) { setActive(k, false); return; }
     }
   }
 
@@ -118,6 +139,11 @@
     try { sel.focus({ preventScroll: true }); } catch (e) { sel.focus(); }
   }
 
+  function onPopScroll(e) {
+    if (active && active.pop && e && e.target && active.pop.contains(e.target)) return;
+    closePop();
+  }
+
   function closePop() {
     if (!active) return;
     var sel = active.sel;
@@ -127,11 +153,14 @@
     if (sel) sel.removeAttribute('aria-expanded');
     document.removeEventListener('keydown', onPopKey, true);
     window.removeEventListener('resize', closePop, true);
-    window.removeEventListener('scroll', closePop, true);
+    window.removeEventListener('scroll', onPopScroll, true);
   }
 
   function onPopKey(e) {
     if (!active) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    var inSearch = active.search && document.activeElement === active.search;
+    var list = active.filtered || active.items;
     if (e.key === 'Escape') {
       e.preventDefault(); e.stopPropagation();
       var sel = active.sel;
@@ -144,18 +173,22 @@
       move(e.key === 'ArrowDown' ? 1 : -1);
       return;
     }
-    if (e.key === 'Home' || e.key === 'End') {
+    if ((e.key === 'Home' || e.key === 'End') && !inSearch) {
       e.preventDefault(); e.stopPropagation();
-      setActive(e.key === 'Home' ? 0 : active.items.length - 1, false);
+      setActive(e.key === 'Home' ? 0 : Math.max(0, list.length - 1), false);
       return;
     }
-    if (e.key === 'Enter' || e.key === ' ') {
+    if (e.key === 'Enter' || (e.key === ' ' && !inSearch)) {
       e.preventDefault(); e.stopPropagation();
-      var it = active.items[active.idx];
+      var it = list[active.idx];
       if (it && !it.disabled) choose(it.i);
       return;
     }
-    if (e.key === 'Tab') { closePop(); }
+    if (e.key === 'Tab') {
+      var tabSel = active.sel;
+      closePop();
+      if (tabSel && tabSel.focus) { try { tabSel.focus({ preventScroll: true }); } catch (err) { tabSel.focus(); } }
+    }
   }
 
   function openPop(sel) {
@@ -164,9 +197,11 @@
     if (!items.length) return;
     var sheet = isSheetMode();
     var pop = document.createElement('div');
-    pop.className = sheet ? 'sel-sheet' : 'sel-pop';
-    // 原生 select 负责语义，自绘层只是视觉镜像，避免读屏听到两份选项。
-    pop.setAttribute('aria-hidden', 'true');
+    pop.className = (sheet ? 'sel-sheet' : 'sel-pop') + (items.length >= 12 ? ' has-search' : '');
+    // 原生 select 负责语义，自绘层无 search 时仅作视觉镜像；若内置了可聚焦的搜索框，
+    // 不能把父容器标为 aria-hidden="true"，否则焦点落入隐藏子树会触发无障碍告警。
+    if (items.length < 12) pop.setAttribute('aria-hidden', 'true');
+    else pop.setAttribute('role', 'listbox');
     if (sheet) {
       var grab = document.createElement('div');
       grab.className = 'grab';
@@ -177,6 +212,18 @@
       title.textContent = fieldLabel(sel);
       pop.appendChild(title);
     }
+    var searchInp = null;
+    if (items.length >= 12) {
+      var sw = document.createElement('div');
+      sw.className = 'sel-search-wrap';
+      searchInp = document.createElement('input');
+      searchInp.type = 'search';
+      searchInp.className = 'sel-search';
+      searchInp.placeholder = '筛选选项…';
+      searchInp.setAttribute('aria-label', '筛选选项');
+      sw.appendChild(searchInp);
+      pop.appendChild(sw);
+    }
     document.body.appendChild(pop);
     var veil = null;
     if (sheet) {
@@ -186,13 +233,34 @@
       document.body.appendChild(veil);
     }
     var idx = Math.max(0, sel.selectedIndex);
-    active = { sel: sel, pop: pop, veil: veil, items: items, idx: idx, sheet: sheet };
+    active = { sel: sel, pop: pop, veil: veil, items: items, filtered: items, idx: idx, sheet: sheet, search: searchInp, query: '' };
+    if (searchInp) {
+      searchInp.addEventListener('input', function () {
+        if (!active) return;
+        active.query = searchInp.value || '';
+        var next = filteredItems();
+        var selPos = -1;
+        for (var k = 0; k < next.length; k++) {
+          if (next[k].i === active.sel.selectedIndex) { selPos = k; break; }
+        }
+        active.idx = selPos >= 0 ? selPos : 0;
+        renderPop();
+        if (!sheet) positionPop();
+      });
+    }
     renderPop();
     if (!sheet) positionPop();
     sel.setAttribute('aria-expanded', 'true');
     document.addEventListener('keydown', onPopKey, true);
     window.addEventListener('resize', closePop, true);
-    window.addEventListener('scroll', closePop, true);
+    window.addEventListener('scroll', onPopScroll, true);
+    if (searchInp && !sheet) {
+      setTimeout(function () {
+        if (active && active.search === searchInp) {
+          try { searchInp.focus({ preventScroll: true }); } catch (err) { searchInp.focus(); }
+        }
+      }, 0);
+    }
   }
 
   /* ── select 的点击接管 ───────────────────────────────────────────────
@@ -277,26 +345,55 @@
     if (tipEl) tipEl.classList.remove('on');
     tipFor = null;
   }
+  var mutatingTips = false;
   function upgradeTitles(root) {
-    var nodes = root && root.querySelectorAll ? root.querySelectorAll('[title]') : [];
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      var text = el.getAttribute('title');
-      if (!text) { el.removeAttribute('title'); continue; }
-      // 整行 title（账号行 / 请求行）只会挡住下面的数据，直接丢弃。
-      if (el.tagName === 'TR') { el.removeAttribute('title'); continue; }
-      if (!el.getAttribute('aria-label') && !(el.textContent || '').trim()) {
-        el.setAttribute('aria-label', text);
+    if (!root) return;
+    var nodes = [];
+    if (root.nodeType === 1 && root.hasAttribute && root.hasAttribute('title')) nodes.push(root);
+    if (root.querySelectorAll) {
+      var found = root.querySelectorAll('[title]');
+      for (var j = 0; j < found.length; j++) nodes.push(found[j]);
+    }
+    if (!nodes.length) return;
+    mutatingTips = true;
+    try {
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        var text = el.getAttribute('title');
+        if (!text) { el.removeAttribute('title'); continue; }
+        // 整行 title（账号行 / 请求行）只会挡住下面的数据，直接丢弃。
+        if (el.tagName === 'TR') { el.removeAttribute('title'); continue; }
+        if (!el.getAttribute('aria-label') && !(el.textContent || '').trim()) {
+          el.setAttribute('aria-label', text);
+        }
+        el.setAttribute('data-tip', text);
+        el.removeAttribute('title');
       }
-      el.setAttribute('data-tip', text);
-      el.removeAttribute('title');
+    } finally {
+      mutatingTips = false;
     }
   }
-  var tipPending = false;
-  function scheduleTipUpgrade() {
-    if (tipPending) return;
-    tipPending = true;
-    setTimeout(function () { tipPending = false; upgradeTitles(document); }, 60);
+  var pendingRoots = new Set();
+  var upgradePending = false;
+  function flushDOMUpgrades() {
+    upgradePending = false;
+    if (!pendingRoots.size) return;
+    var roots = Array.from(pendingRoots);
+    pendingRoots.clear();
+    for (var i = 0; i < roots.length; i++) {
+      var r = roots[i];
+      if (!r || !r.isConnected) continue;
+      upgradeTitles(r);
+      upgradeDateTimes(r);
+      labelFields(r);
+    }
+  }
+  function scheduleDOMUpgrade(node) {
+    if (!node || node.nodeType !== 1) return;
+    if (!pendingRoots.has(document.body)) pendingRoots.add(node);
+    if (upgradePending) return;
+    upgradePending = true;
+    setTimeout(flushDOMUpgrades, 60);
   }
   document.addEventListener('pointerover', function (e) {
     var el = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
@@ -321,8 +418,18 @@
   upgradeDateTimes(document);
   labelFields(document);
   new MutationObserver(function (muts) {
+    if (mutatingTips) return;
     for (var i = 0; i < muts.length; i++) {
-      if (muts[i].type === 'attributes' || (muts[i].addedNodes && muts[i].addedNodes.length)) { scheduleTipUpgrade(); scheduleDTUpgrade(); labelFields(document); return; }
+      var m = muts[i];
+      if (m.type === 'attributes') {
+        if (m.target && m.target.nodeType === 1 && m.target.hasAttribute('title')) {
+          scheduleDOMUpgrade(m.target);
+        }
+      } else if (m.addedNodes && m.addedNodes.length) {
+        for (var j = 0; j < m.addedNodes.length; j++) {
+          if (m.addedNodes[j].nodeType === 1) scheduleDOMUpgrade(m.addedNodes[j]);
+        }
+      }
     }
   }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['title'] });
 
@@ -330,6 +437,12 @@
      表格最后一列的空间很贵：把低频且危险的操作收进这里，行宽能少 80px。
      与候选层一样用 fixed 定位挂 body，避免被 .tbl-wrap 的 overflow 裁掉。 */
   var activeMenu = null;
+  var menuCloseCbs = [];
+
+  function onMenuScroll(e) {
+    if (activeMenu && activeMenu.pop && e && e.target && activeMenu.pop.contains(e.target)) return;
+    closeMenu();
+  }
 
   function closeMenu() {
     if (!activeMenu) return;
@@ -339,7 +452,14 @@
     document.removeEventListener('keydown', onMenuKey, true);
     document.removeEventListener('pointerdown', onMenuAway, true);
     window.removeEventListener('resize', closeMenu, true);
-    window.removeEventListener('scroll', closeMenu, true);
+    window.removeEventListener('scroll', onMenuScroll, true);
+    if (menuCloseCbs.length) {
+      var cbs = menuCloseCbs.slice();
+      menuCloseCbs.length = 0;
+      for (var i = 0; i < cbs.length; i++) {
+        try { cbs[i](); } catch (err) {}
+      }
+    }
   }
   function onMenuKey(e) {
     if (e.key !== 'Escape') return;
@@ -388,7 +508,7 @@
     document.addEventListener('keydown', onMenuKey, true);
     document.addEventListener('pointerdown', onMenuAway, true);
     window.addEventListener('resize', closeMenu, true);
-    window.addEventListener('scroll', closeMenu, true);
+    window.addEventListener('scroll', onMenuScroll, true);
   }
 
   /* ══ 自绘日期时间（datetime-local） ═════════════════════════════════ */
@@ -399,6 +519,10 @@
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' +
       pad2(d.getHours()) + ':' + pad2(d.getMinutes());
   }
+  function onDTScroll(e) {
+    if (activeDT && activeDT.pop && e && e.target && activeDT.pop.contains(e.target)) return;
+    closeDT();
+  }
   function closeDT() {
     if (!activeDT) return;
     var inp = activeDT.input;
@@ -407,7 +531,7 @@
     document.removeEventListener('keydown', onDTKey, true);
     document.removeEventListener('pointerdown', onDTAway, true);
     window.removeEventListener('resize', closeDT, true);
-    window.removeEventListener('scroll', closeDT, true);
+    window.removeEventListener('scroll', onDTScroll, true);
     if (inp) { try { inp.focus({ preventScroll: true }); } catch (e) { inp.focus(); } }
   }
   function onDTKey(e) { if (activeDT && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeDT(); } }
@@ -509,13 +633,19 @@
     document.addEventListener('keydown', onDTKey, true);
     document.addEventListener('pointerdown', onDTAway, true);
     window.addEventListener('resize', closeDT, true);
-    window.addEventListener('scroll', closeDT, true);
+    window.addEventListener('scroll', onDTScroll, true);
     var firstBtn = pop.querySelector('.dt-day.sel') || pop.querySelector('.dt-day');
     if (firstBtn) firstBtn.focus({ preventScroll: true });
   }
 
   function upgradeDateTimes(root) {
-    var list = root && root.querySelectorAll ? root.querySelectorAll('input[type=datetime-local]:not([data-dt])') : [];
+    if (!root) return;
+    var list = [];
+    if (root.nodeType === 1 && root.matches && root.matches('input[type=datetime-local]:not([data-dt])')) list.push(root);
+    if (root.querySelectorAll) {
+      var found = root.querySelectorAll('input[type=datetime-local]:not([data-dt])');
+      for (var j = 0; j < found.length; j++) list.push(found[j]);
+    }
     for (var i = 0; i < list.length; i++) {
       (function (inp) {
         inp.setAttribute('data-dt', '1');
@@ -526,18 +656,18 @@
       })(list[i]);
     }
   }
-  var dtPending = false;
-  function scheduleDTUpgrade() {
-    if (dtPending) return;
-    dtPending = true;
-    setTimeout(function () { dtPending = false; upgradeDateTimes(document); }, 60);
-  }
 
   /* ══ 表单可读名：把 .lb 文本补成 aria-label ═════════════════════════
      配置页用 <label class="fld"> 包裹整块（含 .hint 说明），读屏会把说明也念进
      控件名称里（「监听地址 改动需重启进程」）。aria-label 只取 .lb 一行。 */
   function labelFields(root) {
-    var labs = root && root.querySelectorAll ? root.querySelectorAll('label.fld, label.switch') : [];
+    if (!root) return;
+    var labs = [];
+    if (root.nodeType === 1 && root.matches && root.matches('label.fld, label.switch')) labs.push(root);
+    if (root.querySelectorAll) {
+      var found = root.querySelectorAll('label.fld, label.switch');
+      for (var k = 0; k < found.length; k++) labs.push(found[k]);
+    }
     for (var i = 0; i < labs.length; i++) {
       var lb = labs[i].querySelector('.lb');
       if (!lb) continue;
@@ -600,5 +730,15 @@
     });
   }
 
-  window.WBControls = { confirm: confirmBox, close: closePop, menu: openMenu };
+  function onMenuClose(fn) {
+    if (typeof fn === 'function' && menuCloseCbs.indexOf(fn) === -1) menuCloseCbs.push(fn);
+  }
+
+  window.WBControls = {
+    confirm: confirmBox,
+    close: closePop,
+    menu: openMenu,
+    hasOpenMenu: function () { return !!activeMenu; },
+    onMenuClose: onMenuClose,
+  };
 })();

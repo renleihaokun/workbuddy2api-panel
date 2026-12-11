@@ -61,6 +61,17 @@ const headline = hosts.ctNote.textContent;
 ctx.renderCreditTrend({ bucket: 'hour', points: [{ t: '2026-11-21T10', scope: 'hour', total: 5, cn: 5, global: 0 }], current: {} });
 const single = hosts.ctChart.innerHTML;
 
+const dense = [];
+const tStart = Date.parse('2026-11-20T00:00:00Z');
+for (let i = 0; i < 70; i++) {
+  const dt = new Date(tStart + i * 3600000);
+  const key = dt.toISOString().slice(0, 13);
+  dense.push({ t: key, scope: 'hour', total: 500 + i, cn: 400 + i, global: 100 });
+}
+ctx.renderCreditTrend({ bucket: 'hour', points: dense, current: { total: 569, cn: 469, global: 100, accounts: 1 } });
+const denseSvg = hosts.ctChart.innerHTML;
+const denseHits = [...denseSvg.matchAll(/<rect class="chhit"[^>]*width="([^"]+)"/g)].map(m => Number(m[1]));
+
 ctx.renderCreditTrend({ points: [], current: {}, refresh_sec: 300 });
 const empty = hosts.ctChart.innerHTML;
 
@@ -75,6 +86,8 @@ process.stdout.write(JSON.stringify({
   noteHasPoints: note.includes('3 个采样点'),
   headlineHasCurrent: headline.includes('当前合计'),
   singleNoLine: !single.includes('ctl-total') && (single.match(/class="ctdot"/g) || []).length === 1,
+  denseHits: denseHits.length === 70 && denseHits.every(w => w >= 4 && w < 1200),
+  denseNoDots: (denseSvg.match(/class="ctdot"/g) || []).length === 0,
   emptyState: empty.includes('us-empty') && empty.includes('余额后台刷新'),
 }));`
 	f, err := os.CreateTemp(t.TempDir(), "credit-trend-chart-*.cjs")
@@ -90,7 +103,7 @@ process.stdout.write(JSON.stringify({
 		t.Fatalf("credit trend chart node test failed: %v\n%s", err, out)
 	}
 	want := `{"total":1,"cn":1,"gl":1,"area":1,"dots":3,"titles":3,"hasGrid":true,` +
-		`"noteHasPoints":true,"headlineHasCurrent":true,"singleNoLine":true,"emptyState":true}`
+		`"noteHasPoints":true,"headlineHasCurrent":true,"singleNoLine":true,"denseHits":true,"denseNoDots":true,"emptyState":true}`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("credit trend chart=%s\nwant %s", out, want)
 	}
@@ -208,6 +221,8 @@ a.renderChannelTrend(d);
 const svg = hosts.dgTrendChart.innerHTML;
 out.bars = (svg.match(/class="dbar"/g) || []).length;
 out.hits = (svg.match(/class="chhit"/g) || []).length;
+const hitWidths = [...svg.matchAll(/<rect class="chhit"[^>]*x="([^"]+)"[^>]*width="([^"]+)"/g)].map(m => ({ x: Number(m[1]), w: Number(m[2]) }));
+out.hitPxSane = hitWidths.length === 3 && hitWidths.every(h => h.w >= 4 && h.w < 1200) && hitWidths[0].x < hitWidths[1].x && hitWidths[1].x < hitWidths[2].x;
 out.gap = svg.includes('class="chgap"') && svg.includes('数据起点');
 out.legend = hosts.dgTrendLegend.innerHTML.includes('通道拒绝');
 out.tip = svg.includes('请求 100') && svg.includes('另：出站改写 40 条');
@@ -271,7 +286,7 @@ process.stdout.write(JSON.stringify(out));`
 	}
 	want := `{"total":6,"refusal":3,"stateNull":true,"stateOk":true,"stateNoZeroTime":true,` +
 		`"stateWarn":true,"kindRow":true,"kindWorkDash":true,"kindEmpty":true,` +
-		`"realmRows":true,"realmEmpty":true,"bars":3,"hits":3,"gap":true,"legend":true,"tip":true,` +
+		`"realmRows":true,"realmEmpty":true,"bars":3,"hits":3,"hitPxSane":true,"gap":true,"legend":true,"tip":true,` +
 		`"per1k":true,"per1kSmall":true,"rewrite":true,"rateHits":2,"rateDots":2,"rateNote":true,` +
 		`"trendEmpty":true,"rateEmpty":true,"sort":true}`
 	if strings.TrimSpace(string(out)) != want {

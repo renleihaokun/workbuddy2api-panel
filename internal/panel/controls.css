@@ -118,6 +118,34 @@ textarea:-webkit-autofill {
   box-shadow: var(--sh-3);
   animation: selIn var(--dur-1) var(--ease);
 }
+.sel-pop.has-search, .sel-sheet.has-search {
+  scroll-padding-top: 40px;
+}
+.sel-search-wrap {
+  position: sticky;
+  top: -5px;
+  z-index: 2;
+  padding: 2px 2px 6px;
+  margin: -2px -2px 4px;
+  background: var(--glass-strong);
+  border-bottom: 1px solid var(--line-soft);
+}
+.sel-search {
+  width: 100%;
+  height: 28px;
+  padding: 0 9px;
+  font-size: var(--fs-ctl);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.sel-empty {
+  padding: 10px 9px;
+  font-size: var(--fs-label);
+  color: var(--ink-3);
+  text-align: center;
+}
 @keyframes selIn {
   from { opacity: 0; transform: translateY(-4px) scale(.99); }
   to { opacity: 1; transform: none; }

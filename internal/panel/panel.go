@@ -605,9 +605,54 @@ func (p *Panel) balanceRefreshedAt() time.Time {
 	return p.cfg.Scheduler.BalanceRefreshedAt()
 }
 
-// logsHandler 返回日志环形缓冲快照（时间升序，含频道标记 chat/task/sys）。
+// logsHandler 返回日志环形缓冲快照（时间升序，含频道标记 chat/task/sys 与分频道计数）。
+// 支持可选查询参数 ch (all|chat|task|sys)、q (关键词包含匹配)、level (all|warn|err)。
 func (p *Panel) logsHandler(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"entries": p.logs.Snapshot()})
+	q := r.URL.Query()
+	ch := strings.TrimSpace(q.Get("ch"))
+	if ch == "" {
+		ch = "all"
+	}
+	needle := strings.ToLower(strings.TrimSpace(q.Get("q")))
+	level := strings.TrimSpace(q.Get("level"))
+	raw := p.logs.SnapshotChannel(ch)
+	out := make([]LogEntry, 0, len(raw))
+	for _, e := range raw {
+		if needle != "" && !strings.Contains(strings.ToLower(e.Text), needle) {
+			continue
+		}
+		if level == "err" && !isLogErr(e.Text) {
+			continue
+		}
+		if level == "warn" && !isLogErr(e.Text) && !isLogWarn(e.Text) {
+			continue
+		}
+		out = append(out, e)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries": out,
+		"counts":  p.logs.Counts(),
+	})
+}
+
+func isLogErr(text string) bool {
+	low := strings.ToLower(text)
+	for _, kw := range []string{"error", "failed", "失败", "错误", "panic", "fatal"} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLogWarn(text string) bool {
+	low := strings.ToLower(text)
+	for _, kw := range []string{"warn", "冷却", "熔断", "限流", "429", "timeout", "超时"} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // requestMetrics 返回进程内请求指标、最近 100 条与归档状态。
@@ -619,17 +664,17 @@ func (p *Panel) requestMetrics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p.cfg.RequestLog.Snapshot())
 }
 
-// requestLogs 从 JSONL 归档读取最近请求；limit 默认 200、最大 1000。
-// 支持按 outcome/account/model/client_ip/user_agent 过滤（字符串字段为包含匹配）
-// 与 from/to 时间区间（闭区间，unix 秒或 RFC3339）——面板「运行日志」的筛选框、
-// 来源查询与「今天 / 自定义区间」都走这里。
+// requestLogs 从 JSONL 归档分页读取最近请求；limit 默认 200、最大 1000。
+// 支持按 outcome/account/model/client_ip/user_agent/key/q/realm/err_kind/status 过滤
+// 与 from/to 时间区间（闭区间，unix 秒或 RFC3339）及 offset 分页。
 func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.RequestLog == nil {
 		writeErr(w, http.StatusNotImplemented, "request logger not available")
 		return
 	}
+	q := r.URL.Query()
 	limit := 200
-	if v := r.URL.Query().Get("limit"); v != "" {
+	if v := q.Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			limit = n
 		}
@@ -637,8 +682,19 @@ func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 	if limit > 1000 {
 		limit = 1000
 	}
-	q := r.URL.Query()
-	rows, err := p.cfg.RequestLog.ReadArchive(limit, reqlog.Filter{
+	offset := 0
+	if v := q.Get("offset"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			offset = n
+		}
+	}
+	status := 0
+	if v := q.Get("status"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			status = n
+		}
+	}
+	res, err := p.cfg.RequestLog.ReadArchivePage(limit, offset, reqlog.Filter{
 		Outcome:           q.Get("outcome"),
 		Account:           q.Get("account"),
 		Model:             q.Get("model"),
@@ -647,6 +703,10 @@ func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 		ClientIP:          q.Get("client_ip"),
 		UserAgent:         q.Get("user_agent"),
 		Key:               q.Get("key"),
+		Query:             q.Get("q"),
+		Realm:             q.Get("realm"),
+		ErrKind:           q.Get("err_kind"),
+		Status:            status,
 		From:              parseTimeParam(q.Get("from")),
 		To:                parseTimeParam(q.Get("to")),
 	})
@@ -654,25 +714,32 @@ func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	rows := res.Entries
 	// 空结果回 []（而不是 JSON null）：前端把 null 与"归档关闭"混在一起会走错分支，
 	// 显示成不满足筛选条件的最近请求。
 	if rows == nil {
 		rows = []reqlog.Event{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": rows, "limit": limit})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries":  rows,
+		"limit":    res.Limit,
+		"offset":   res.Offset,
+		"total":    res.Total,
+		"has_more": res.HasMore,
+	})
 }
 
 // creditHistory 返回积分变动流水（新的在前），供「运行日志 → 积分历史」展示。
-// limit 默认 200、上限 1000（与 requestLogs 同口径）；可带 uid 精确过滤。
-// 账号昵称在读取时用池快照填充——账本只存 uid，上游改名后旧流水也跟着更新，
-// 且留痕路径不必碰 auth 的昵称锁。
+// limit 默认 200、上限 1000（与 requestLogs 同口径）；支持 uid 精确过滤、q 模糊搜索、
+// dir (in/out) 方向过滤与 offset 分页。
 func (p *Panel) creditHistory(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.CreditHistory == nil {
 		writeErr(w, http.StatusNotImplemented, "credit history not available")
 		return
 	}
+	qp := r.URL.Query()
 	limit := 200
-	if v := r.URL.Query().Get("limit"); v != "" {
+	if v := qp.Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			limit = n
 		}
@@ -680,33 +747,61 @@ func (p *Panel) creditHistory(w http.ResponseWriter, r *http.Request) {
 	if limit > 1000 {
 		limit = 1000
 	}
-	uid := r.URL.Query().Get("uid")
-	nicks := p.nicknames()
-	// 有 uid 过滤时必须先全量取回（账本上限默认 2000 条）：先截断再过滤会让
-	// 筛选后的条数看起来像历史缺失。无过滤时只取 limit 条，不为一次展示拷贝整个账本。
-	readLimit := limit
-	if uid != "" {
-		readLimit = 0
+	offset := 0
+	if v := qp.Get("offset"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			offset = n
+		}
 	}
-	all := p.cfg.CreditHistory.Read(readLimit)
-	out := make([]map[string]any, 0, limit)
+	uid := qp.Get("uid")
+	needle := strings.ToLower(strings.TrimSpace(qp.Get("q")))
+	dir := strings.TrimSpace(qp.Get("dir"))
+	nicks := p.nicknames()
+	all := p.cfg.CreditHistory.Read(0)
+	matched := make([]map[string]any, 0, len(all))
 	for _, e := range all {
 		if uid != "" && e.UID != uid {
 			continue
 		}
-		out = append(out, map[string]any{
+		if dir == "in" && e.Delta <= 0 {
+			continue
+		}
+		if dir == "out" && e.Delta >= 0 {
+			continue
+		}
+		nick := nicks[e.UID]
+		if needle != "" &&
+			!strings.Contains(strings.ToLower(e.UID), needle) &&
+			!strings.Contains(strings.ToLower(nick), needle) {
+			continue
+		}
+		matched = append(matched, map[string]any{
 			"time":    e.Time,
 			"uid":     e.UID,
-			"account": nicks[e.UID],
+			"account": nick,
 			"delta":   e.Delta,
 			"before":  e.Before,
 			"after":   e.After,
 		})
-		if len(out) >= limit {
-			break
-		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": out, "limit": limit})
+	total := len(matched)
+	out := []map[string]any{}
+	hasMore := false
+	if offset < total {
+		end := offset + limit
+		if end > total {
+			end = total
+		}
+		out = matched[offset:end]
+		hasMore = end < total
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries":  out,
+		"limit":    limit,
+		"offset":   offset,
+		"total":    total,
+		"has_more": hasMore,
+	})
 }
 
 // nicknames 池内 uid → 昵称映射（仅展示用，不含任何凭证）。
@@ -1593,6 +1688,7 @@ func parseUsageWindow(r *http.Request) usage.Window {
 			win.Hours = 1440
 		}
 	}
+	win.FoldHoursOver72h = q.Get("series_granularity") == "auto"
 	return win
 }
 

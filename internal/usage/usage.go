@@ -444,6 +444,29 @@ func (g *aggAcc) add(b *bucket) {
 	g.tpsSamples += b.TPSN
 }
 
+func (g *aggAcc) merge(o *aggAcc) {
+	if o == nil {
+		return
+	}
+	g.Requests += o.Requests
+	g.Errors += o.Errors
+	g.PromptTokens += o.PromptTokens
+	g.CompletionTok += o.CompletionTok
+	g.TotalTokens += o.TotalTokens
+	g.Credits += o.Credits
+	g.CreditSamples += o.CreditSamples
+	g.CreditTokens += o.CreditTokens
+	g.CacheHitTokens += o.CacheHitTokens
+	g.CacheMissTokens += o.CacheMissTokens
+	g.SavedYuan += o.SavedYuan
+	g.PricedTokens += o.PricedTokens
+	g.UnpricedTokens += o.UnpricedTokens
+	g.latSum += o.latSum
+	g.latSamples += o.latSamples
+	g.tpsSum += o.tpsSum
+	g.tpsSamples += o.tpsSamples
+}
+
 // addCost 累计一次桶的官方价折算：有牌价 → 金额 + 已定价 token；无牌价 → token
 // 记进 UnpricedTokens（金额不加，绝不按猜测的价算）。
 func (g *aggAcc) addCost(yuan float64, priced bool, tokens int64) {
@@ -591,9 +614,10 @@ type Snapshot struct {
 // 就是一小时，用户选到 14:00 时把 14:00 这一小时的桶算进来符合直觉；同时这也
 // 让 Hours 口径与历史行为逐位一致（原实现就是 ts.Before(from) 即跳过）。
 type Window struct {
-	Hours int
-	From  time.Time
-	To    time.Time
+	Hours            int
+	From             time.Time
+	To               time.Time
+	FoldHoursOver72h bool
 }
 
 // Bounds 导出窗口边界，供面板其它接口（如实测积分价格）复用同一套口径。
@@ -927,6 +951,22 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 		}
 	}
 
+	// 若请求开启了长窗按天聚合（>72h 或小时点数 >96 或已混有历史日桶），把 hourSeries 归并进 daySeries，
+	// 避免 7 天 / 30 天 / 全部历史返回上千根小时柱把前端图表挤成实墙。
+	if w.FoldHoursOver72h && len(hourSeries) > 0 && shouldFoldHoursToDays(from, to, hourSeries, daySeries, w.Hours) {
+		for hKey, acc := range hourSeries {
+			dKey := hKey
+			if len(hKey) >= len(dayLayout) {
+				dKey = hKey[:len(dayLayout)]
+			}
+			if daySeries[dKey] == nil {
+				daySeries[dKey] = &aggAcc{}
+			}
+			daySeries[dKey].merge(acc)
+		}
+		hourSeries = map[string]*aggAcc{}
+	}
+
 	// 日点（升序）+ 小时点（升序）拼成一条连续时序。
 	dayKeys := make([]string, 0, len(daySeries))
 	for k := range daySeries {
@@ -964,6 +1004,49 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 		}
 	}
 	return snap
+}
+
+// shouldFoldHoursToDays 判断当前窗口的时序是否需要从小时点归并为天点。
+// hours 用于识别滚动窗口：Hours=72 的 from 按整点回推，若用 time.Now() 再算差值，
+// 整点后几分钟就会被误判成 >72h；滚动窗口应直接按声明的小时数判断。
+func shouldFoldHoursToDays(from, to time.Time, hourSeries, daySeries map[string]*aggAcc, hours int) bool {
+	if len(daySeries) > 0 || len(hourSeries) > 96 {
+		return true
+	}
+	if hours > 72 {
+		return true
+	}
+	const limit = 72*time.Hour + time.Minute
+	if !from.IsZero() {
+		end := to
+		if end.IsZero() {
+			// Hours 是滚动窗口的权威口径；Hours<=72 时不要用当前分钟数把窗口撑大。
+			if hours > 0 {
+				return false
+			}
+			end = time.Now()
+		}
+		if end.Sub(from) > limit {
+			return true
+		}
+	}
+	var minK, maxK string
+	for k := range hourSeries {
+		if minK == "" || k < minK {
+			minK = k
+		}
+		if maxK == "" || k > maxK {
+			maxK = k
+		}
+	}
+	if minK != "" && maxK != "" && minK != maxK {
+		t0, err0 := time.ParseInLocation(hourLayout, minK, time.Local)
+		t1, err1 := time.ParseInLocation(hourLayout, maxK, time.Local)
+		if err0 == nil && err1 == nil && t1.Sub(t0) > limit {
+			return true
+		}
+	}
+	return false
 }
 
 // canonicalUsageModel 把「模型 ID 的各种客户端写法」归并为裸模型名，供快照按

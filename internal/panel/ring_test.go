@@ -48,3 +48,30 @@ func TestRingWriteStripsTimestamp(t *testing.T) {
 		t.Errorf("stale ts: %v", es[0].TS)
 	}
 }
+
+func TestRingPerChannelIsolationAndOrder(t *testing.T) {
+	r := NewRing(3)
+	_, _ = r.Write([]byte("school u1: task-1\n"))
+	_, _ = r.Write([]byte("scheduler: sys-1\n"))
+	for i := 0; i < 10; i++ {
+		_, _ = r.Write([]byte("| #001 | glm | stream | 200 | chat-" + string(rune('0'+i)) + " |\n"))
+	}
+	_, _ = r.Write([]byte("school u2: task-2\n"))
+
+	counts := r.Counts()
+	if counts[ChChat] != 3 || counts[ChTask] != 2 || counts[ChSys] != 1 {
+		t.Fatalf("counts = %+v, want chat=3 task=2 sys=1", counts)
+	}
+	tasks := r.SnapshotChannel(ChTask)
+	if len(tasks) != 2 || !strings.Contains(tasks[0].Text, "task-1") || !strings.Contains(tasks[1].Text, "task-2") {
+		t.Fatalf("task channel corrupted: %+v", tasks)
+	}
+	all := r.Snapshot()
+	if len(all) != 6 {
+		t.Fatalf("all snapshot len=%d want 6", len(all))
+	}
+	// Chronological order preserved: task-1, sys-1, last 3 chats, task-2
+	if !strings.Contains(all[0].Text, "task-1") || !strings.Contains(all[1].Text, "sys-1") || !strings.Contains(all[5].Text, "task-2") {
+		t.Fatalf("chronological merge broken: %+v", all)
+	}
+}

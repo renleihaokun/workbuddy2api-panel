@@ -74,10 +74,11 @@ if (navVeil) navVeil.addEventListener('click', drawerClose);         // 点遮�
 if (navDrawer) navDrawer.addEventListener('click', ev => { if (ev.target.closest('a')) drawerClose(); });
 addEventListener('keydown', ev => { if (ev.key === 'Escape') drawerClose(); }); // ESC 关
 // 转回 >1000px 自动复位：matchMedia 的 change 在跨过断点时触发，resize 兜底
+let drawerResizeTimer = null;
 function drawerResetIfWide() { if (!MOBILE_MQ.matches) drawerClose(); else drawerSet(navDrawer && navDrawer.classList.contains('open')); }
 if (MOBILE_MQ.addEventListener) MOBILE_MQ.addEventListener('change', drawerResetIfWide);
 else if (MOBILE_MQ.addListener) MOBILE_MQ.addListener(drawerResetIfWide); // 旧 Safari
-addEventListener('resize', drawerResetIfWide);
+addEventListener('resize', () => { clearTimeout(drawerResizeTimer); drawerResizeTimer = setTimeout(drawerResetIfWide, 100); });
 // 首屏按当前断点同步一次：手机端抽屉关闭 → 导航 inert；桌面端清掉。
 drawerSet(false);
 
@@ -136,31 +137,69 @@ function labelTable(table) {
   }
 }
 function labelTables() {
+  if (!MOBILE_MQ.matches) return;
   document.querySelectorAll('table').forEach(labelTable);
 }
 /* 账号卡底部的操作按钮要在一行里平分宽度（设计要求：全部按钮单行）。上游按钮文案会变长
    （v1.12.0 起多了「暂停选号」）：320px 下 6 个按钮一行每个只有 ~40px，4 个字放不下、
    文字被硬裁。这里把超过 3 个字的文案压到 2 个字，完整文案挂到 title，保持单行不裁字。 */
 const ACT_SHORT = { '暂停选号': '暂停', '恢复选号': '恢复' };
-function shortenActLabels() {
+function shortenActLabels(root) {
   if (!MOBILE_MQ.matches) return;
-  for (const b of document.querySelectorAll('.acc .acts button')) {
+  const scope = root && root.querySelectorAll ? root : document;
+  for (const b of scope.querySelectorAll('.acc .acts button')) {
     const t = (b.textContent || '').trim();
     if (t.length <= 3) continue;
     if (!b.title) b.title = t;
     b.textContent = ACT_SHORT[t] || t.slice(0, 2);
   }
 }
-/* 一次重渲染会连发多条 mutation（整段 tbody 换掉），合并成一次批处理。 */
+/* 一次重渲染会连发多条 mutation（整段 tbody 换掉），合并成一次局部批处理；
+   桌面端（>1000px）不展示 data-l 且不用短按钮，直接零开销跳过。 */
+const pendingTables = new Set();
 let labelPending = false;
-function queueLabels() {
-  if (labelPending) return;
-  labelPending = true;
-  setTimeout(() => { labelPending = false; labelTables(); shortenActLabels(); }, 0);
+function flushLabels() {
+  labelPending = false;
+  if (!MOBILE_MQ.matches) { pendingTables.clear(); return; }
+  const tables = Array.from(pendingTables);
+  pendingTables.clear();
+  for (const t of tables) {
+    if (!t || !t.isConnected) continue;
+    labelTable(t);
+    shortenActLabels(t);
+  }
 }
-labelTables(); // 首屏：把已存在的行先标好
-shortenActLabels();
-new MutationObserver(queueLabels).observe(document.body, { childList: true, subtree: true });
+function collectMutatedTables(muts) {
+  if (!MOBILE_MQ.matches) return;
+  let added = false;
+  for (const m of muts) {
+    if (m.target && m.target.nodeType === 1) {
+      const own = m.target.closest && m.target.closest('table');
+      if (own) { pendingTables.add(own); added = true; }
+    }
+    if (!m.addedNodes) continue;
+    for (const n of m.addedNodes) {
+      if (n.nodeType !== 1) continue;
+      if (n.tagName === 'TABLE') { pendingTables.add(n); added = true; continue; }
+      const own = n.closest && n.closest('table');
+      if (own) { pendingTables.add(own); added = true; }
+      if (n.querySelectorAll) {
+        n.querySelectorAll('table').forEach(t => { pendingTables.add(t); added = true; });
+      }
+    }
+  }
+  if (!added || labelPending) return;
+  labelPending = true;
+  setTimeout(flushLabels, 0);
+}
+if (MOBILE_MQ.matches) {
+  labelTables(); // 首屏（仅手机端）：把已存在的行先标好
+  shortenActLabels();
+}
+const onMobileEnter = () => { if (MOBILE_MQ.matches) { labelTables(); shortenActLabels(); } };
+if (MOBILE_MQ.addEventListener) MOBILE_MQ.addEventListener('change', onMobileEnter);
+else if (MOBILE_MQ.addListener) MOBILE_MQ.addListener(onMobileEnter);
+new MutationObserver(collectMutatedTables).observe(document.body, { childList: true, subtree: true });
 
 /* ── 用量「Token 时序」：窄屏另画一张 ─────────────────────────────────
    上游那张图是固定 viewBox 1200×200 的 SVG，靠 width:100% 整体缩放：360px 宽的手机上
@@ -182,13 +221,33 @@ function mobileUsageChart(series) {
 function drawMobileUsageChart(series) {
   const host = $('usChart');
   if (!host) return;
-  const pts = [];
+  let pts = [];
   for (const p of series || []) {
     const t = parsePointTime(p);
     if (t === null) continue;
     const pt = Number(p.prompt_tokens || 0), ct = Number(p.completion_tokens || 0);
     pts.push({ t: t, raw: p.t, scope: p.scope, pt: pt, ct: ct,
                tt: Number(p.total_tokens || 0) || (pt + ct), req: p.requests || 0 });
+  }
+  let foldedDays = false;
+  if (pts.length > 180 && pts.some(p => p.scope !== 'day')) {
+    const p2 = n => String(n).padStart(2, '0');
+    const days = new Map();
+    for (const p of pts) {
+      const d = new Date(p.t);
+      const dayKey = d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+      let acc = days.get(dayKey);
+      if (!acc) {
+        acc = { t: new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), scope: 'day', raw: dayKey, pt: 0, ct: 0, tt: 0, req: 0 };
+        days.set(dayKey, acc);
+      }
+      acc.pt += p.pt;
+      acc.ct += p.ct;
+      acc.tt += p.tt;
+      acc.req += p.req;
+    }
+    pts = Array.from(days.values()).sort((a, b) => a.t - b.t);
+    foldedDays = true;
   }
   if (!pts.length) {
     host.innerHTML = '<div class="us-empty">暂无用量数据。发起一次对话后再刷新。</div>';
@@ -204,7 +263,8 @@ function drawMobileUsageChart(series) {
   const peak = pts.reduce((a, b) => (b.tt > a.tt ? b : a), pts[0]);
   const avg = pts.reduce((s, p) => s + p.tt, 0) / pts.length;
   const chartNote = pts.length + ' 个点 · 峰值 ' + fmtTok(peak.tt) + ' @ ' +
-    fmtAxisTimeLabel(peak.t, t0, t1, peak.scope) + ' · 均值 ' + fmtTok(avg);
+    fmtAxisTimeLabel(peak.t, t0, t1, peak.scope) + ' · 均值 ' + fmtTok(avg) +
+    (foldedDays ? ' · 已按日折叠' : '');
   $('usChartNote').textContent = chartNote;
 
   let minGap = Infinity;
@@ -275,20 +335,23 @@ function drawMobileUsageChart(series) {
 
 renderUsageChart = mobileUsageChart;
 
-/* ── 通道健康两张图：跨断点/转屏重画 ─────────────────────────────────
-   app.js 的 channel 图表在渲染时用 matchMedia 选 440/1200 宽 viewBox，但只在
-   加载/切视图时渲染——手机先横屏进页再转竖屏，图会停在 1200 宽缩放到 360px
-   的状态（刻度字约 3px）。这里监听断点变化 + resize，用最近一次数据重渲染；
-   只在本视图可见时动，避免无谓重排。 */
-if (typeof renderChannelHealth === 'function') {
-  let chRedrawTimer = null;
-  const redrawChannel = () => {
-    if (view !== 'channel' || !channelData) return;
-    clearTimeout(chRedrawTimer);
-    chRedrawTimer = setTimeout(() => {
-      if (view === 'channel' && channelData) renderChannelHealth(channelData);
-    }, 120);
-  };
-  MOBILE_MQ.addEventListener('change', redrawChannel);
-  addEventListener('resize', redrawChannel);
+/* ── 图表跨断点/转屏重画 ────────────────────────────────────────────
+   通道健康只重画两张图表（不再重建整页 KPI 与三张表格），并补齐用量/积分走势图的
+   激活态防抖重画。 */
+let chartRedrawTimer = null;
+function redrawActiveCharts() {
+  clearTimeout(chartRedrawTimer);
+  chartRedrawTimer = setTimeout(() => {
+    if (view === 'channel' && typeof channelData !== 'undefined' && channelData) {
+      if (typeof renderChannelTrend === 'function') renderChannelTrend(channelData);
+      if (typeof renderChannelRateChart === 'function') renderChannelRateChart(channelData);
+    } else if (view === 'usage' && typeof usageData !== 'undefined' && usageData && usageData.series) {
+      if (typeof renderUsageChart === 'function') renderUsageChart(usageData.series);
+    } else if (view === 'packages' && typeof creditTrendData !== 'undefined' && creditTrendData) {
+      if (typeof renderCreditTrend === 'function') renderCreditTrend(creditTrendData);
+    }
+  }, 150);
 }
+if (MOBILE_MQ.addEventListener) MOBILE_MQ.addEventListener('change', redrawActiveCharts);
+else if (MOBILE_MQ.addListener) MOBILE_MQ.addListener(redrawActiveCharts);
+if (typeof addEventListener === 'function') addEventListener('resize', redrawActiveCharts);

@@ -372,7 +372,7 @@ func TestHTMLAccountRealmMarkup(t *testing.T) {
 		`.acct-split {`, `.acct-pane {`, `.acct-pane-hd {`, `.acct-pane-empty {`,
 		`.grp-badge {`, `.gstat {`, `.grp-credits {`,
 		`@media (max-width: 1280px)`,
-		`--tbl-max-h: max(300px, calc(100vh - 500px))`,
+		`--tbl-max-h: max(360px, calc(100vh - 360px))`,
 		// 8 列收缩规则不能把紧凑表的第 6 列（操作）一起隐藏。
 		`.acc.pool.compact th:nth-child(6)`,
 		// 操作列放大约 20%：双栏 1281–1440 时主操作 + ⋯ 才能排成一行。
@@ -441,5 +441,101 @@ func TestHTMLAccountRealmMarkup(t *testing.T) {
 		if !strings.Contains(string(mobile), want) {
 			t.Errorf("mobile.css 缺少 %q", want)
 		}
+	}
+}
+
+func TestAppJSAccountPoolFilterSortPaginationAndScroll(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; account pool scale test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf("const LS_ACCT_REALM");
+const end = src.indexOf("function renderModelLocks");
+const slice = src.slice(start, end);
+const box = { innerHTML: '', className: '' };
+const cnWrap = { scrollTop: 188 };
+const glWrap = { scrollTop: 12 };
+const cnPane = { dataset: { realm: 'cn' }, querySelector: sel => sel === '.tbl-wrap.acct-tall' ? cnWrap : null };
+const glPane = { dataset: { realm: 'global' }, querySelector: sel => sel === '.tbl-wrap.acct-tall' ? glWrap : null };
+const ctx = {
+  Date, Math, String, Number, Array, JSON, RegExp, Map, Set, Object, Boolean,
+  localStorage: { getItem: () => null, setItem: () => {} },
+  document: {
+    querySelectorAll: sel => {
+      if (String(sel).includes('.acct-pane[data-realm]')) return [cnPane, glPane];
+      return [];
+    },
+    querySelector: () => null,
+  },
+  $: id => (id === 'accBody' ? box : undefined),
+  esc: s => String(s == null ? '' : s),
+  remarkName: (u, n) => n,
+  remarkOf: u => (u === 'cn-07' ? '主力号' : ''),
+  rateLimitRowsHtml: () => '',
+  dur: () => '-',
+  ago: () => '-',
+  creditNum: n => String(n),
+  fmtTok: v => String(v == null ? 0 : v),
+  fmtMs: () => '-',
+  fmtRate: () => '-',
+  parseAPITime: () => 0,
+  matchMedia: () => ({ matches: false }),
+  pagerHtml: opts => '<div class="pager" data-total="' + opts.total + '" data-page="' + opts.page + '"></div>',
+};
+vm.createContext(ctx);
+vm.runInContext(slice + '\nthis.renderAccounts=renderAccounts; this.acctView=acctView; this.acctPages=acctPages;', ctx);
+
+const list = [];
+for (let i = 0; i < 60; i++) {
+  list.push({
+    uid: 'cn-' + String(i).padStart(2, '0'),
+    nickname: 'user-' + i,
+    realm: 'cn',
+    credits: (60 - i) * 10,
+    credits_total: 1000,
+    disabled: i === 55,
+    needs_relogin: i === 55,
+    token_usage: { total_tokens: i * 10 },
+  });
+}
+list.push({ uid: 'gl-1', nickname: 'gl-user', realm: 'global', credits: 50, credits_total: 100, token_usage: {} });
+
+ctx.renderAccounts(list);
+const asymCn = box.className.includes('asym-cn');
+const preservedScroll = cnWrap.scrollTop === 188 && glWrap.scrollTop === 12;
+const page1Rows = (box.innerHTML.match(/<tr class="/g) || []).length; // 50 CN + 1 Global = 51
+
+ctx.acctView.q = '主力号';
+ctx.renderAccounts(list);
+const remarkSearchOk = box.innerHTML.includes('cn-07') && box.innerHTML.includes('命中 1 / 60') && box.innerHTML.includes('60 个账号');
+
+ctx.acctView.q = '';
+ctx.acctView.status = 'relogin';
+ctx.renderAccounts(list);
+const statusFilterOk = box.innerHTML.includes('cn-55') && !box.innerHTML.includes('cn-07');
+
+process.stdout.write(JSON.stringify({ asymCn, preservedScroll, page1Rows, remarkSearchOk, statusFilterOk }));`
+	f, err := os.CreateTemp(t.TempDir(), "acct-scale-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("account scale node test failed: %v\n%s", err, out)
+	}
+	got := decodeAccountsRealmJSON(t, string(out))
+	if !boolField(t, got, "asymCn") || !boolField(t, got, "preservedScroll") ||
+		!boolField(t, got, "remarkSearchOk") || !boolField(t, got, "statusFilterOk") {
+		t.Fatalf("account scale assertions failed: %v", got)
+	}
+	if got["page1Rows"] != float64(51) {
+		t.Fatalf("page1Rows = %v, want 51 (50 CN + 1 Global)", got["page1Rows"])
 	}
 }

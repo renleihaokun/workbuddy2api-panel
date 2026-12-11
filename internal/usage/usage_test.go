@@ -713,3 +713,48 @@ func TestKeyBucketsPersistAndRollupWithoutTouchingAccountBuckets(t *testing.T) {
 		t.Fatalf("by_key=%+v", snap.ByKey)
 	}
 }
+
+func TestFoldHoursOver72h(t *testing.T) {
+	r := New("")
+	now := time.Now().Truncate(time.Hour)
+	for d := 0; d < 5; d++ {
+		for h := 0; h < 2; h++ {
+			ts := now.Add(-time.Duration(d*24+h) * time.Hour)
+			r.Add(ts, "cn", "u1", "glm-5.2", Delta{PromptTokens: 10, HasPromptTokens: true, TotalTokens: 10, HasTotal: true}, true)
+		}
+	}
+
+	raw := r.SnapshotWindowPricing(Window{Hours: 24 * 7, FoldHoursOver72h: false}, nil, nil, nil)
+	if len(raw.Series) != 10 {
+		t.Fatalf("raw series len=%d want 10", len(raw.Series))
+	}
+	folded := r.SnapshotWindowPricing(Window{Hours: 24 * 7, FoldHoursOver72h: true}, nil, nil, nil)
+	for _, p := range folded.Series {
+		if p.Scope != "day" {
+			t.Fatalf("expected all daily points when FoldHoursOver72h=true, got %+v", p)
+		}
+	}
+	var sumTok int64
+	for _, p := range folded.Series {
+		sumTok += p.TotalTokens
+	}
+	if sumTok != 100 {
+		t.Fatalf("folded token sum=%d want 100", sumTok)
+	}
+
+	short := r.SnapshotWindowPricing(Window{Hours: 24, FoldHoursOver72h: true}, nil, nil, nil)
+	for _, p := range short.Series {
+		if p.Scope != "hour" {
+			t.Fatalf("expected <=72h window to retain hourly points, got %+v", p)
+		}
+	}
+	// Hours=72 是滚动窗口，from 按整点回推；整点后几分钟不能被误判成 >72h。
+	now72 := time.Now().Truncate(time.Hour)
+	from72 := now72.Add(-71 * time.Hour)
+	if shouldFoldHoursToDays(from72, time.Time{}, map[string]*aggAcc{"x": {}}, nil, 72) {
+		t.Fatal("72h rolling window must keep hourly points")
+	}
+	if !shouldFoldHoursToDays(from72, time.Time{}, map[string]*aggAcc{"x": {}}, nil, 73) {
+		t.Fatal("73h rolling window must fold to daily points")
+	}
+}

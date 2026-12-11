@@ -8,6 +8,7 @@ package panel
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ type LogEntry struct {
 	TS   time.Time `json:"ts"`
 	Ch   string    `json:"ch"`
 	Text string    `json:"text"`
+	seq  uint64
 }
 
 // taskPrefixes 任务动作日志的行首标识（scheduler 与 panel 的既有口径）。
@@ -51,44 +53,87 @@ func classifyLine(line string) string {
 	return ChSys
 }
 
-// Ring 日志环形缓冲。
+// Ring 日志环形缓冲：三个频道（chat/task/sys）各自独立保有 cap 容量，
+// 避免高并发对话流量把任务结果与系统告警冲出窗口；合并快照时按 seq 保序。
 type Ring struct {
 	mu      sync.Mutex
-	entries []LogEntry
+	ch      map[string][]LogEntry
 	cap     int
+	nextSeq uint64
 }
 
-// NewRing 构建容量为 capacity 的日志环（非正值回退 500）。
+// NewRing 构建每频道容量为 capacity 的日志环（非正值回退 500）。
 func NewRing(capacity int) *Ring {
 	if capacity <= 0 {
 		capacity = 500
 	}
-	return &Ring{cap: capacity}
+	return &Ring{
+		cap: capacity,
+		ch: map[string][]LogEntry{
+			ChChat: nil,
+			ChTask: nil,
+			ChSys:  nil,
+		},
+	}
 }
 
-// Write 按 \n 切分入环（实现 io.Writer）。空行丢弃；超容量淘汰最旧行。
+// Write 按 \n 切分入环（实现 io.Writer）。空行丢弃；单频道超容量淘汰该频道最旧行。
 func (r *Ring) Write(p []byte) (int, error) {
 	now := time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.ch == nil {
+		r.ch = map[string][]LogEntry{ChChat: nil, ChTask: nil, ChSys: nil}
+	}
 	for _, line := range strings.Split(strings.TrimRight(string(p), "\r\n"), "\n") {
 		if line == "" {
 			continue
 		}
 		text := tsPrefixRe.ReplaceAllString(line, "")
-		r.entries = append(r.entries, LogEntry{TS: now, Ch: classifyLine(text), Text: text})
-		if overflow := len(r.entries) - r.cap; overflow > 0 {
-			r.entries = r.entries[overflow:]
+		ch := classifyLine(text)
+		r.nextSeq++
+		buf := append(r.ch[ch], LogEntry{TS: now, Ch: ch, Text: text, seq: r.nextSeq})
+		if overflow := len(buf) - r.cap; overflow > 0 {
+			buf = buf[overflow:]
 		}
+		r.ch[ch] = buf
 	}
 	return len(p), nil
 }
 
-// Snapshot 按写入顺序返回缓冲内全部条目（拷贝，调用方可安全持有）。
+// Snapshot 按写入先后返回全部频道合并后的快照（拷贝，调用方可安全持有）。
 func (r *Ring) Snapshot() []LogEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]LogEntry, len(r.entries))
-	copy(out, r.entries)
+	total := len(r.ch[ChChat]) + len(r.ch[ChTask]) + len(r.ch[ChSys])
+	out := make([]LogEntry, 0, total)
+	for _, k := range []string{ChChat, ChTask, ChSys} {
+		out = append(out, r.ch[k]...)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
 	return out
+}
+
+// SnapshotChannel 返回指定频道的快照（"" 或 "all" 返回全频道合并）。
+func (r *Ring) SnapshotChannel(channel string) []LogEntry {
+	if channel == "" || channel == "all" {
+		return r.Snapshot()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	src := r.ch[channel]
+	out := make([]LogEntry, len(src))
+	copy(out, src)
+	return out
+}
+
+// Counts 返回各频道当前缓存行数。
+func (r *Ring) Counts() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return map[string]int{
+		ChChat: len(r.ch[ChChat]),
+		ChTask: len(r.ch[ChTask]),
+		ChSys:  len(r.ch[ChSys]),
+	}
 }

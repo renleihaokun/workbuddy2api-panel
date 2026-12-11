@@ -126,6 +126,12 @@
     display: flex; align-items: center; flex-wrap: wrap; min-width: 0; padding: 0; border: 0;
     font-size: 11.5px; line-height: 1.3; overflow-wrap: anywhere;
   }
+  .acc th:not(.mark):first-child, .acc td:not(.mark):first-child,
+  .acc td.mark + td, .acc td:last-child,
+  .acc.md th, .acc.md td, .acc.md td.who,
+  .acc.req th, .acc.req td,
+  .acct-pane .acc.pool.compact td, .acct-pane .acc.pool.compact td.mark + td,
+  .acct-pane .acc.pool.compact td:last-child { padding: 0; }
   /* 字段名 = 表头该列纯文本（app.js 从 <th> 的文本节点抄进 data-l）。
      没有标签的单元格（行首色条、跨列提示、账号/模型名）保持干净。 */
   .acc td::before {
@@ -196,12 +202,12 @@
   .acct-pane .tbl-wrap.acct-tall { max-height: none; overflow: visible; }
 
   /* 模型锁池（v1.12.0 新增，8 列）：模型 / 域 / 状态 / 可选·总数 / 锁定账号 / 最早解锁 / 全池解锁 / 原因 */
-  #mlBody tr > td:nth-child(1) { grid-column: 1 / 9; }
-  #mlBody tr > td:nth-child(2) { grid-column: 9 / 13; justify-content: flex-end; }
-  #mlBody tr > td:nth-child(3) { grid-column: 1 / 7; }
-  #mlBody tr > td:nth-child(4), #mlBody tr > td:nth-child(5) { grid-column: span 3; }
-  #mlBody tr > td:nth-child(6), #mlBody tr > td:nth-child(7) { grid-column: span 6; }
-  #mlBody tr > td:nth-child(8) { grid-column: 1 / 13; }
+  #mlBody tr > td:nth-child(1):not([colspan]) { grid-column: 1 / 9; }
+  #mlBody tr > td:nth-child(2):not([colspan]) { grid-column: 9 / 13; justify-content: flex-end; }
+  #mlBody tr > td:nth-child(3):not([colspan]) { grid-column: 1 / 7; }
+  #mlBody tr > td:nth-child(4):not([colspan]), #mlBody tr > td:nth-child(5):not([colspan]) { grid-column: span 3; }
+  #mlBody tr > td:nth-child(6):not([colspan]), #mlBody tr > td:nth-child(7):not([colspan]) { grid-column: span 6; }
+  #mlBody tr > td:nth-child(8):not([colspan]) { grid-column: 1 / 13; }
 
   /* 用量明细 / 积分扣除（.acc.zebra）：列由 JS 按维度动态生成（账号/模型/域列数不同），
      不能写死 nth-child。第一个可见列（名称）整行，其余指标每格 3/12 自动流式排布。
@@ -248,8 +254,44 @@
      下面的运行日志（实测卡片 bottom 1897 vs box bottom 904）。 */
   /* 卡片模式下请求记录不再做 70vh 内嵌滚动：20 条先渲染，底部「加载更多」，
      页面自然滚动，避免在手机里套第二个滚动容器。 */
-  .req-wrap { max-height: none; overflow: visible; }
-  .req-more-wrap { display: block; padding: 10px 12px 2px; text-align: center; }
+  /* 手机端不取消 .req-wrap 限高反而用服务端分页（每页 50/100/200 条），避免 1000 条同时撑破页面。 */
+  .req-wrap { max-height: 68vh; overflow: auto; }
+  .req-more-wrap { display: none; }
+  #reqBody tr.req-detail-row { display: block; padding: 8px 10px; }
+  #reqBody tr.req-detail-row > td { display: block; grid-column: 1 / -1; }
+  #reqBody tr.req-detail-row > td::before { content: none; }
+
+  /* API 密钥与积分历史移动端卡片布局 */
+  #keysBody tr > td:nth-child(1):not([colspan]) { grid-column: 1 / 9; grid-row: 1; flex-direction: column; align-items: flex-start; gap: 2px; }
+  #keysBody tr > td:nth-child(1):not([colspan])::before { content: none; }
+  #keysBody tr > td:nth-child(3):not([colspan]) { grid-column: 9 / 13; grid-row: 1; justify-content: flex-end; }
+  #keysBody tr > td:nth-child(3):not([colspan])::before { content: none; }
+  #keysBody tr > td:nth-child(2):not([colspan]) { grid-column: 1 / 13; }
+  #keysBody tr > td:nth-child(4):not([colspan]),
+  #keysBody tr > td:nth-child(5):not([colspan]),
+  #keysBody tr > td:nth-child(6):not([colspan]) { grid-column: span 4; }
+  #keysBody tr > td:nth-child(7):not([colspan]) { grid-column: 1 / 13; }
+  #keysBody tr > td:nth-child(7):not([colspan])::before { content: none; }
+
+  #creditBody tr > td:nth-child(1):not([colspan]) { grid-column: 1 / 8; grid-row: 1; }
+  #creditBody tr > td:nth-child(3):not([colspan]) { grid-column: 8 / 13; grid-row: 1; justify-content: flex-end; font-weight: 600; }
+  #creditBody tr > td:nth-child(2):not([colspan]) { grid-column: 1 / 13; gap: 2px 6px; }
+  #creditBody tr > td:nth-child(4):not([colspan]) { grid-column: 1 / 6; }
+  #creditBody tr > td:nth-child(5):not([colspan]) { grid-column: 6 / 13; }
+  .acc.req td:not([colspan]) { column-gap: 6px; row-gap: 2px; }
+  #mlBody tr > td[colspan],
+  #keysBody tr > td[colspan],
+  #creditBody tr > td[colspan],
+  #reqBody tr > td[colspan] { grid-column: 1 / -1; justify-content: center; }
+
+  /* 分页栏与子页签在手机端紧凑换行 */
+  .pager { padding: 10px 4px; gap: 6px; justify-content: space-between; }
+  .pager .pager-info { flex: 1 1 100%; }
+  .pager button.xs { min-height: 36px; }
+  #logTabs { width: 100%; }
+  #logTabs button { flex: 1 1 0; min-width: 0; height: 38px; padding: 0 6px; }
+  .acct-fbar > input[type=search] { flex: 1 1 100%; }
+  .acct-fbar > select { flex: 1 1 calc(33% - 6px); min-width: 96px; max-width: none; }
 
   /* 上游新增的筛选栏 / 时间范围 / 维度切换 / KPI 卡：同密度口径收紧 */
   .fbar { padding: 8px 10px; gap: 6px; }
@@ -258,7 +300,9 @@
   .fbar > input[type=search] { padding-right: 8px; }
   .fbar > input[type=search] { min-width: 0; flex: 1 1 140px; }
   .trange { gap: 4px; }
-  .trange select, .trange input { padding: 4px 7px; font-size: 12px; }
+  .trange select, .trange input { font-size: 12px; }
+  .trange input { padding: 4px 7px; }
+  .trange select { padding: 4px 26px 4px 7px; }
   .vtabs { padding: 2px; flex-wrap: wrap; }
   .vtabs button { padding: 3px 9px; font-size: 12px; }
   .kpis { gap: 8px; padding: 12px 12px 0; }
@@ -326,6 +370,7 @@
   label.fld > .lb { font-size: 11.5px; margin-bottom: 3px; }
   label.fld > .hint, .hint { font-size: 11px; margin-top: 2px; }
   input, select { height: 32px; min-height: 40px; padding: 0 9px; font-size: 12.5px; border-radius: 8px; }
+  select { padding-right: 26px; }
   button { height: 30px; padding: 0 10px; font-size: 12.5px; border-radius: 8px; }
   .switch input[type=checkbox] { height: 22px; width: 40px; }
   .switch { padding: 6px 0; }
@@ -386,7 +431,7 @@
      明细表继续走 #pkDetail 的 7 列卡片映射。 */
   .pk-split { gap: 12px; }
   .pk-detail { border-left: 0; padding-left: 0; }
-  .pk-list { max-height: none; padding-right: 0; }
+  .pk-list { max-height: 360px; overflow: auto; padding-right: 0; }
   .pk-card { padding: 9px 11px; border-radius: 12px; }
   .pk-card .big { font-size: 19px; }
   .pk-card .sub { font-size: 11px; }

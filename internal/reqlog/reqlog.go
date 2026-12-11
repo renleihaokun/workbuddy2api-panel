@@ -125,8 +125,21 @@ type Filter struct {
 	ClientIP          string
 	UserAgent         string
 	Key               string
+	Query             string
+	Realm             string
+	ErrKind           string
+	Status            int
 	From              time.Time
 	To                time.Time
+}
+
+// PageResult 分页读取请求归档的返回结构。
+type PageResult struct {
+	Entries []Event `json:"entries"`
+	Total   int     `json:"total"`
+	HasMore bool    `json:"has_more"`
+	Limit   int     `json:"limit"`
+	Offset  int     `json:"offset"`
 }
 
 // ArchiveStats 归档存储状态。
@@ -258,6 +271,23 @@ func (r *Recorder) ReadArchive(limit int, filter Filter) ([]Event, error) {
 		return nil, nil
 	}
 	return r.archive.read(limit, filter)
+}
+
+// ReadArchivePage 按分页读取归档事件（按时间倒序），返回总匹配数与 has_more。
+func (r *Recorder) ReadArchivePage(limit, offset int, filter Filter) (PageResult, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > defaultReadMax {
+		limit = defaultReadMax
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if r == nil || r.archive == nil {
+		return PageResult{Entries: []Event{}, Limit: limit, Offset: offset}, nil
+	}
+	return r.archive.readPage(limit, offset, filter)
 }
 
 // ScanArchive 流式扫描 [from,to] 内的归档事件，供一次性回填使用。
@@ -578,41 +608,62 @@ func (w *archiveWriter) prune() {
 }
 
 func (w *archiveWriter) read(limit int, filter Filter) ([]Event, error) {
-	if !w.enabled() {
-		return nil, nil
-	}
+	res, err := w.readPage(limit, 0, filter)
+	return res.Entries, err
+}
+
+func (w *archiveWriter) readPage(limit, offset int, filter Filter) (PageResult, error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	if limit > defaultReadMax {
 		limit = defaultReadMax
 	}
+	if offset < 0 {
+		offset = 0
+	}
+	res := PageResult{Entries: []Event{}, Limit: limit, Offset: offset}
+	if !w.enabled() {
+		return res, nil
+	}
 	entries, err := os.ReadDir(w.cfg.Dir)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	// 文件读取顺序无关紧要：结果一律按事件时间排序。不能依赖归档文件的 mtime 还原时间
 	// 顺序——同一秒内连续轮转写出的多个文件 mtime 经常完全相同（Linux 文件时间戳粒度粗），
 	// os.ReadDir 的字典序又会把装着最早事件的基准文件 requests-<day>.jsonl 排在
 	// requests-<day>.N.jsonl 之后；目录被整体拷贝 / 恢复备份后 mtime 更不可信。
-	var out []Event
+	// 按文件名日期先剪枝：留 ±24h 时区余量，跳过明显不在区间内的历史日文件。
+	out := []Event{}
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasPrefix(name, "requests-") || !strings.HasSuffix(name, ".jsonl") {
 			continue
 		}
+		if !fileMightMatchRange(filepath.Join(w.cfg.Dir, name), name, filter.From, filter.To) {
+			continue
+		}
 		rows, err := readFile(filepath.Join(w.cfg.Dir, name), filter)
 		if err != nil {
-			return out, err
+			res.Entries = out
+			return res, err
 		}
 		out = append(out, rows...)
 	}
-	// 契约：按事件时间倒序返回最近 limit 条（同一时刻用 Stable 保留落盘先后）。
+	// 契约：按事件时间倒序返回（同一时刻用 Stable 保留落盘先后）。
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
-	if len(out) > limit {
-		out = out[:limit]
+	res.Total = len(out)
+	if offset >= res.Total {
+		return res, nil
 	}
-	return out, nil
+	end := offset + limit
+	if end > res.Total {
+		end = res.Total
+	}
+	res.Entries = out[offset:end]
+	res.HasMore = end < res.Total
+	return res, nil
 }
 
 func readFile(path string, filter Filter) ([]Event, error) {
@@ -661,6 +712,18 @@ func (f Filter) match(e Event) bool {
 	if f.Key != "" && !containsFold(e.KeyName, f.Key) && !containsFold(e.KeyID, f.Key) {
 		return false
 	}
+	if f.Realm != "" && !strings.EqualFold(e.Realm, f.Realm) {
+		return false
+	}
+	if !containsFold(e.ErrKind, f.ErrKind) {
+		return false
+	}
+	if f.Status > 0 && e.Status != f.Status {
+		return false
+	}
+	if f.Query != "" && !matchQuery(e, f.Query) {
+		return false
+	}
 	if !f.From.IsZero() && e.Time.Before(f.From) {
 		return false
 	}
@@ -668,6 +731,104 @@ func (f Filter) match(e Event) bool {
 		return false
 	}
 	return true
+}
+
+func matchQuery(e Event, query string) bool {
+	tokens := strings.Fields(strings.ToLower(query))
+	if len(tokens) == 0 {
+		return true
+	}
+	fields := [...]string{
+		strings.ToLower(e.ClientIP),
+		strings.ToLower(e.UserAgent),
+		strings.ToLower(e.Model),
+		strings.ToLower(e.UpstreamModel),
+		strings.ToLower(e.Account),
+		strings.ToLower(e.KeyName),
+		strings.ToLower(e.KeyID),
+		strings.ToLower(e.RequestID),
+		strings.ToLower(e.ErrKind),
+	}
+	for _, tok := range tokens {
+		hit := false
+		for _, fld := range fields {
+			if fld != "" && strings.Contains(fld, tok) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			return false
+		}
+	}
+	return true
+}
+
+// archiveFileInRange 判断归档文件名中的日期是否可能落在 [from, to] 内。
+// 留 ±24h 时区余量，避免 UTC/+08 跨日切分导致边界漏读；解析失败一律返回 true。
+func archiveFileInRange(name string, from, to time.Time) bool {
+	if from.IsZero() && to.IsZero() {
+		return true
+	}
+	dayStart, ok := parseArchiveFileDay(name)
+	if !ok {
+		return true
+	}
+	dayEnd := dayStart.Add(24 * time.Hour)
+	if !from.IsZero() && dayEnd.Before(from.Add(-24*time.Hour)) {
+		return false
+	}
+	if !to.IsZero() && dayStart.After(to.Add(24*time.Hour)) {
+		return false
+	}
+	return true
+}
+
+func parseArchiveFileDay(name string) (time.Time, bool) {
+	rest := strings.TrimPrefix(name, "requests-")
+	if len(rest) < 11 || rest[10] != '.' {
+		return time.Time{}, false
+	}
+	dayStart, err := time.ParseInLocation("2006-01-02", rest[:10], time.Local)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return dayStart, true
+}
+
+// fileMightMatchRange 先按文件名日期剪枝；若文件名落在区间外，再抽样首条有效事件
+// 确认文件内容确实属于该日期（防止手工合并或测试构造的异日文件名被误跳过）。
+func fileMightMatchRange(path, name string, from, to time.Time) bool {
+	if archiveFileInRange(name, from, to) {
+		return true
+	}
+	dayStart, ok := parseArchiveFileDay(name)
+	if !ok {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 8<<10), 1<<20)
+	checked := 0
+	for checked < 5 && scanner.Scan() {
+		var e Event
+		if json.Unmarshal(scanner.Bytes(), &e) != nil || e.Time.IsZero() {
+			continue
+		}
+		checked++
+		// 抽样前 5 条有效事件；只要有任何事件超出文件名日期 ±24h，就放行整文件由过滤逻辑精确判定。
+		if e.Time.Before(dayStart.Add(-24*time.Hour)) || e.Time.After(dayStart.Add(48*time.Hour)) {
+			return true
+		}
+	}
+	if scanner.Err() != nil || checked == 0 {
+		return true
+	}
+	return false
 }
 
 // containsFold 大小写不敏感的子串匹配；needle 为空视为命中（不筛该字段）。
@@ -954,6 +1115,9 @@ func (r *Recorder) Aggregate(from, to time.Time, bucket time.Duration) (Aggregat
 	// firstSeen/lastSeen 用于「不设界」时回显真实数据区间（面板右上角的口径说明）。
 	var firstSeen, lastSeen time.Time
 	for _, path := range paths {
+		if !fileMightMatchRange(path, filepath.Base(path), from, to) {
+			continue
+		}
 		if err := scanFile(path, from, to, func(e Event) {
 			if firstSeen.IsZero() || e.Time.Before(firstSeen) {
 				firstSeen = e.Time
