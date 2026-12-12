@@ -233,9 +233,8 @@ func TestLoadDirBackfillWriteFailureDoesNotBlock(t *testing.T) {
 	}
 }
 
-// TestLoadDirDuplicateUIDWarning 同 UID 双 realm auth 文件（概率近零的 EDGE）：LoadDir
-// 检测到重复 UID 时打 WARN（含两文件路径），且不改变加载行为——后载入者胜出（返回 1 个、
-// 不 panic、realm 为后载入者值）。LoadDir 现在有额外 seenUID 副作用，逐字验证 WARN。
+// TestLoadDirDuplicateUIDWarning 同 UID 双 realm auth 文件（概率近零的 EDGE）：
+// LoadDir 检测到重复 UID 时打 WARN（含两文件路径）并跳过该 UID，避免随机选中旧 RT。
 func TestLoadDirDuplicateUIDWarning(t *testing.T) {
 	dir := t.TempDir()
 	// 同一 UID u9 的两个文件：cn realm 文件按文件名排序在前（workbuddy-a-...），
@@ -265,10 +264,9 @@ func TestLoadDirDuplicateUIDWarning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load err=%v", err)
 	}
-	// 行为稳定（不改加载结果）：LoadDir 返回全部可解析文件（去重发生在 pool.SyncToDir
-	// 的 UID 键 upsert），不 panic。
-	if len(list) != 2 {
-		t.Fatalf("want 2 accounts loaded (dedup later in pool), got %d", len(list))
+	// 重复 UID 全部不加载，要求人工清理；这样不会让文件名排序决定谁胜出。
+	if len(list) != 0 {
+		t.Fatalf("want duplicate UID skipped, got %d accounts", len(list))
 	}
 	// WARN 已触发且含两文件路径。
 	if !strings.Contains(string(raw), "WARN: uid") ||

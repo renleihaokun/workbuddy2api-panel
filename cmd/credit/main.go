@@ -18,12 +18,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/outbound"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 const billingBaseCN = "https://www.codebuddy.cn"
@@ -140,10 +144,17 @@ func fetchUserResource(af *authFile) (remain, used, size int64, packs int, err e
 		req.Header.Set("X-Enterprise-Id", af.Account.EnterpriseID)
 		req.Header.Set("X-Tenant-Id", af.Account.EnterpriseID)
 	}
-	if af.Auth.Domain != "" {
-		req.Header.Set("X-Domain", af.Auth.Domain)
+	if d := upstream.OfficialXDomain(af.Auth.Domain, ""); d != "" {
+		req.Header.Set("X-Domain", d)
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
+	baseTransport, ok := http.DefaultTransport.(*http.Transport)
+	if ok {
+		baseTransport = baseTransport.Clone()
+	} else {
+		baseTransport = &http.Transport{}
+	}
+	baseTransport.Proxy = nil // 默认直连，避免环境代理链携带反代头
+	client := &http.Client{Timeout: 20 * time.Second, Transport: outbound.NewGuardTransport(baseTransport), CheckRedirect: outbound.CheckRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, 0, 0, 0, err
@@ -164,7 +175,7 @@ func fetchUserResource(af *authFile) (remain, used, size int64, packs int, err e
 			} `json:"Response"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&env); err != nil {
 		return 0, 0, 0, 0, err
 	}
 	if env.Code != 0 {

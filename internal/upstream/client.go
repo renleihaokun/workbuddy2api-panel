@@ -11,7 +11,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -26,6 +25,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/outbound"
 )
 
 // ErrKind 错误分类，pool 据此决定冷却时长。
@@ -913,6 +913,10 @@ type Client struct {
 	// 消除面板热保存与并发出站/登录读取之间的 Go -race 数据竞争。
 	identityHot atomic.Pointer[identityOverrides]
 
+	// envProxy 是否允许 Transport 读取 HTTP(S)_PROXY。Transport 的 Proxy 函数
+	// 每次请求前 atomic 读取，避免面板热保存时原地改 *http.Transport.Proxy 的竞态。
+	envProxy atomic.Bool
+
 	// UserAgent 出站 User-Agent 显式覆盖（非空时全路径生效，优先于三族默认 UA）。
 	UserAgent string
 
@@ -927,10 +931,6 @@ type Client struct {
 	// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
 	// 空 = 旧行为：X-Product="SaaS"，不设 X-IDE-*（向后兼容，不突变归因）。
 	ClientName string
-
-	// PassthroughIP 是否透传客户端 IP 给上游（X-Forwarded-For/X-Real-IP 首段）。
-	// 缺省 false（反代安全边界）；handler 在 chat 路径按请求把 clientIP 传入 ChatStream。
-	PassthroughIP bool
 
 	// DeviceToken 设备风控 Token（X-Device-Token 头）全局兜底来源：config upstream.device_token。
 	// 解析优先级：auth.Auth.DeviceToken > DeviceToken（config）> DeviceTokenFile（文件）。
@@ -967,6 +967,10 @@ type Client struct {
 	// refreshPauseUntil refresh 端点触发 429 后的全局保护性暂停截止时刻（UnixNano）。
 	// 期间不再继续打刷新端点，避免触发更严厉的 idsvc 风控（借鉴 workbuddy-manager）。
 	refreshPauseUntil atomic.Int64
+
+	// shuttingDown 在进程收到 SIGTERM 后置位。已经在等跨进程锁的 refresh
+	// 拿到锁后不再发起新的网络轮换，缩短优雅停机的最坏等待时间。
+	shuttingDown atomic.Bool
 
 	// verifyMu/verifyLast 是「401 求证」的节流表：同一账号 sessionVerifyInterval
 	// 内只向上游发一次 refresh 求证，窗口内后来者直接复用上次结论（见 verify.go）。
@@ -1005,10 +1009,9 @@ type CreditObserver func(uid string, credits int64)
 // TLS 握手超时 / 短 keepalive 探测 / 失败清池，参数见 transport.go——吸收上游
 // kongjianguan 4 连击实测经验）。
 func New() *Client {
-	tr := newTransport()
+	// GuardTransport 是所有出站请求的最后一道反代信息边界：即使某条路径误带了
+	// X-Forwarded-* / X-Real-IP，也会在真正发出前被剥掉。
 	c := &Client{
-		HTTP:          &http.Client{Timeout: 120 * time.Second, Transport: tr},
-		ChatHTTP:      &http.Client{Timeout: 0, Transport: tr}, // 无总时长；首字节由 ResponseHeaderTimeout 管
 		ChatBaseCN:    "https://copilot.tencent.com",
 		BillingBaseCN: "https://www.codebuddy.cn",
 		WebBaseCN:     "https://www.workbuddy.cn",
@@ -1016,9 +1019,44 @@ func New() *Client {
 		// CN 账号恒判 cn，global base 只在 realm=global 的账号上被使用）。
 		GlobalEnabled: true,
 	}
+	tr := outbound.NewGuardTransport(newTransport(&c.envProxy))
+	c.HTTP = &http.Client{Timeout: 120 * time.Second, Transport: tr, CheckRedirect: outbound.CheckRedirect}
+	c.ChatHTTP = &http.Client{Timeout: 0, Transport: tr, CheckRedirect: outbound.CheckRedirect} // 无总时长；首字节由 ResponseHeaderTimeout 管
 	c.SanitizeFingerprints.Store(true)
 	c.probeGapEnabled.Store(true)
 	return c
+}
+
+// SetShuttingDown 在优雅停机开始时置位，让尚未发网络请求的 refresh 直接退出。
+func (c *Client) SetShuttingDown(v bool) {
+	if c != nil {
+		c.shuttingDown.Store(v)
+	}
+}
+
+// SetEnvProxy 显式切换是否读取 HTTP(S)_PROXY。默认 false，避免环境里的反向代理
+// 或本地代理链把额外代理头带到上游；开启时只应指向可信正向代理。
+func (c *Client) SetEnvProxy(enabled bool) {
+	if c == nil {
+		return
+	}
+	c.envProxy.Store(enabled)
+}
+
+// SetResponseHeaderTimeout 更新聊天首字节超时。ChatHTTP.Transport 现在是
+// GuardTransport，直接断言 *http.Transport 会静默失败；这里穿过安全包装找到
+// 底层连接池，保证配置真的生效。
+func (c *Client) SetResponseHeaderTimeout(d time.Duration) {
+	if c == nil {
+		return
+	}
+	c.HeaderTimeout = d
+	if c.ChatHTTP == nil {
+		return
+	}
+	if tr := unwrapHTTPTransport(c.ChatHTTP.Transport); tr != nil {
+		tr.ResponseHeaderTimeout = d
+	}
 }
 
 // probeGap 在同一账号连续探测多个模型目录端点之间插入微短随机停顿（150~350ms），
@@ -1144,7 +1182,7 @@ func (c *Client) chatBase(a *auth.Auth) string {
 
 // prepareBody 组装出站请求体（脱敏开关由 Client.SanitizeFingerprints 控制）。
 // realm 为账号 Realm()（cn/global），供 efforts 缓存分桶（跨域 effort 集合不互相污染）。
-func (c *Client) prepareBody(body []byte, realm, uid, conversationID string) []byte {
+func (c *Client) prepareBody(body []byte, realm, uid, conversationID string) ([]byte, error) {
 	efforts, defs := c.effortsSnapshot(realm), c.defaultEffortsSnapshot(realm)
 	if realmKey(realm) == "global" {
 		// global 域降级源 = 远端探测桶（权威）∪ 产品静态兜底表（如 deepseek-v4.1-flash
@@ -1162,8 +1200,7 @@ func (c *Client) prepareBody(body []byte, realm, uid, conversationID string) []b
 	}
 	// prompt_cache_key 注入（P0 费用优化，费用降 ~17×）：按账号隔离的稳定缓存键，
 	// 让同一客户端对同一账号的连续请求命中上游前缀缓存。
-	body = InjectPromptCacheKey(body, uid, conversationID)
-	return body
+	return InjectPromptCacheKey(body, uid, conversationID)
 }
 
 // SetChannelEvents 注入通道事件回调（main 装配期接线到 internal/channelstat）。
@@ -1284,11 +1321,21 @@ func (c *Client) doJSON(req *http.Request) (json.RawMessage, error) {
 // refreshIOTimeout 刷新端点网络 I/O 上限（两段式锁外执行，防上游 hang 长占锁）。
 const refreshIOTimeout = 30 * time.Second
 
+// refreshRetryIOTimeout 是 12153 后“采纳磁盘新票再试一次”的较短上限。
+// 首次 30s + 二次 7s + 落盘重试必须留在停机预算内；二次超时只失败，
+// 不会继续消费 RT。
+const refreshRetryIOTimeout = 7 * time.Second
+
 const (
 	defaultRefresh429Pause = 5 * time.Minute
 	minRefresh429Pause     = 60 * time.Second
 	maxRefresh429Pause     = 30 * time.Minute
 )
+
+// refreshCrossProcessLockWait 只用于短暂等前一笔跨进程 refresh。等不到就安全
+// 失败、绝不发第二笔 RT；不覆盖完整 30s 网络 + 16s 落盘，保证 SIGTERM 时
+// handler 最坏等待仍落在 HTTP Shutdown 的 75s 预算内。
+const refreshCrossProcessLockWait = 20 * time.Second
 
 // RefreshPausedUntil 返回 refresh 429 保护性暂停的截止时刻（未暂停或已过期返回零值）。
 func (c *Client) RefreshPausedUntil() time.Time {
@@ -1370,10 +1417,59 @@ func (c *Client) refresh(a *auth.Auth, timeout time.Duration) error {
 	c.refreshInFlight[key] = f
 	c.refreshMu.Unlock()
 
-	err := c.refreshTokenOnce(a, timeout)
-	if err != nil && isSessionDead(err) && adoptNewerTokensFromDisk(a) {
-		// 跨进程竞态：磁盘 RT 已被别的进程 rotate 过，用新 RT 再试一次。
+	var err error
+	fileLocked := false
+	if a != nil && a.FilePath != "" {
+		unlock, lockErr := auth.AcquireFileLockWait(a.FilePath, refreshCrossProcessLockWait)
+		if lockErr != nil {
+			err = fmt.Errorf("refresh lock: %w", lockErr)
+		} else {
+			defer unlock()
+			fileLocked = true
+			if c.shuttingDown.Load() {
+				err = fmt.Errorf("refresh skipped during shutdown")
+			} else if a.Removing() {
+				err = fmt.Errorf("auth account is being removed")
+			} else if recoverErr := auth.RecoverPendingLocked(a.FilePath); recoverErr != nil {
+				// 上次已经拿到新 RT 但主文件没写成功：先把 pending 补回磁盘，
+				// 再判断是否有其他进程写入了更新凭证。
+				err = fmt.Errorf("refresh recover pending: %w", recoverErr)
+			} else {
+				// 锁内再看一次磁盘：上一个进程可能已经完成 refresh 并写回新 RT。
+				_ = adoptNewerTokensFromDisk(a)
+				if a.Removing() {
+					err = fmt.Errorf("auth account is being removed")
+				} else {
+					err = c.refreshTokenOnce(a, timeout)
+					if err == nil {
+						// 网络成功必须在同一跨进程锁内落盘，不能把新 RT 只留在内存里。
+						if saveErr := a.SaveAtomicLocked(); saveErr != nil {
+							err = fmt.Errorf("refresh saved but persist failed: %w", saveErr)
+						}
+					}
+				}
+			}
+		}
+	} else {
 		err = c.refreshTokenOnce(a, timeout)
+	}
+	if err != nil && isSessionDead(err) && adoptNewerTokensFromDisk(a) {
+		// 兼容无文件锁路径：磁盘 RT 已被别的进程 rotate 过，用新 RT 再试一次。
+		retryTimeout := timeout
+		if retryTimeout > refreshRetryIOTimeout {
+			retryTimeout = refreshRetryIOTimeout
+		}
+		err = c.refreshTokenOnce(a, retryTimeout)
+		if err == nil && a.FilePath != "" {
+			if fileLocked {
+				err = a.SaveAtomicLocked()
+			} else {
+				err = a.SaveAtomic()
+			}
+			if err != nil {
+				err = fmt.Errorf("refresh saved but persist failed: %w", err)
+			}
+		}
 	}
 
 	// 先写结果再关 channel：等待者 <-f.done 之后读到的一定是最终 err。
@@ -1420,9 +1516,25 @@ func adoptNewerTokensFromDisk(a *auth.Auth) bool {
 	if err != nil || strings.TrimSpace(disk.RefreshToken) == "" {
 		return false
 	}
+	// 磁盘仍是本实例上次已知的基线，说明不是“别处写入了更新凭证”，而是
+	// 本实例刚完成轮换却落盘失败。此时内存的新 RT 领先旧盘，不能反向覆盖。
+	if a.FileBaselineMatches(raw) {
+		return false
+	}
+	baselineRT := a.BaselineRefreshToken()
 	a.Lock()
-	defer a.Unlock()
 	if disk.RefreshToken == a.RefreshToken {
+		a.Unlock()
+		a.MarkFileBaseline(raw)
+		return false
+	}
+	// metadata-only 并发写：文件 hash 变了，但磁盘 RT 仍是本实例上次确认的
+	// 旧票。内存里的新 RT 是已轮换但未落盘的领先值，不能被旧盘回滚。
+	if baselineRT != "" && disk.RefreshToken == baselineRT {
+		a.Unlock()
+		// metadata-only 并发写：把 CAS 基线推进到当前文件，但保留内存里的
+		// 新 RT，避免下一次 refresh 因旧 baseHash 不匹配而拒绝落盘。
+		a.MarkFileBaseline(raw)
 		return false
 	}
 	a.AccessToken = disk.AccessToken
@@ -1430,6 +1542,8 @@ func adoptNewerTokensFromDisk(a *auth.Auth) bool {
 	if disk.ExpiresAt > 0 {
 		a.ExpiresAt = disk.ExpiresAt
 	}
+	a.Unlock()
+	a.MarkFileBaseline(raw)
 	return true
 }
 
@@ -1437,6 +1551,9 @@ func adoptNewerTokensFromDisk(a *auth.Auth) bool {
 // timeout 由调用方给：公共 RefreshToken 用 refreshIOTimeout（30s），401 求证用更短的
 // verifyIOTimeout——取证不该把失败请求拖到 30 秒。
 func (c *Client) refreshTokenOnce(a *auth.Auth, timeout time.Duration) error {
+	if a.Removing() {
+		return fmt.Errorf("auth account is being removed")
+	}
 	// 第 1 段（锁内）：读快照。
 	a.Lock()
 	rtSnapshot := a.RefreshToken
@@ -1534,7 +1651,8 @@ func (c *Client) refreshTokenOnce(a *auth.Auth, timeout time.Duration) error {
 	// 实测 JWT exp-iat 与 expiresIn 严格自洽（R-F），超量级值只会是上游脏数据，
 	// 照写会把 ExpiresAt 推到荒谬未来 → NeedsRefresh 永假 → token 永不刷新
 	// 反而真过期失效。
-	if tok.ExpiresIn > 0 && time.Duration(tok.ExpiresIn)*time.Second < refreshTokenExpiresInMax {
+	const maxExpiresInSeconds = int64(refreshTokenExpiresInMax / time.Second)
+	if tok.ExpiresIn > 0 && tok.ExpiresIn < maxExpiresInSeconds {
 		a.ExpiresAt = time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second).Unix()
 	}
 	// 刷新成功 = 会话未死的实证：清掉 401 求证缓存，避免窗口内残留的 Dead 结论
@@ -1549,8 +1667,8 @@ func (c *Client) refreshTokenOnce(a *auth.Auth, timeout time.Duration) error {
 //
 // global realm：先打 /console/chat/completions，404/405 时同一 base 二次换 /v2/chat/completions
 // （上游新旧路径分叉，PLAN R9 fallback 顺序）。cn：/v2/chat/completions 现状不变。
-func (c *Client) ChatStream(a *auth.Auth, body []byte, clientIP string, meta ChatMeta) (rc io.ReadCloser, status int, respBody []byte, err error) {
-	return c.ChatStreamContext(context.Background(), a, body, clientIP, meta)
+func (c *Client) ChatStream(a *auth.Auth, body []byte, meta ChatMeta) (rc io.ReadCloser, status int, respBody []byte, err error) {
+	return c.ChatStreamContext(context.Background(), a, body, meta)
 }
 
 // ChatStreamContext 同 ChatStream，但从 ctx 派生请求 context：调用方（handler）传入
@@ -1570,11 +1688,14 @@ func (c *Client) ChatStream(a *auth.Auth, body []byte, clientIP string, meta Cha
 // 全局脚本：首条消息非 system 时前置兜底 system（防 console 域上游 code 11-128；
 // #119 后 global 出站固定 /v2，该兜底保留——上游对 /v2 是否需要 system 无实测
 // 反证，删了无回滚路径）。
-func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byte, clientIP string, meta ChatMeta) (rc io.ReadCloser, status int, respBody []byte, err error) {
+func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byte, meta ChatMeta) (rc io.ReadCloser, status int, respBody []byte, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	prepared := c.prepareBody(body, a.Realm(), a.UID, meta.ConversationID)
+	prepared, err := c.prepareBody(body, a.Realm(), a.UID, meta.ConversationID)
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("invalid chat body: %w", err)
+	}
 	if c.globalOn(a) {
 		prepared = ensureConsoleSystem(prepared)
 	}
@@ -1587,7 +1708,7 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		c.ChatHeaders(req, a, clientIP, meta)
+		c.ChatHeaders(req, a, meta)
 		// 从调用方 ctx 派生：保留取消传播（父 ctx 取消 → 本 ctx 取消），
 		// 同时 monitorBody.Close 仍能独立 cancel 本分支（空闲掐流）。
 		reqCtx, cancel := context.WithCancel(ctx)
@@ -2304,16 +2425,11 @@ func (c *Client) GlobalEffortSnapshot() (efforts map[string][]string, defaults m
 func v3ConfigDomain(a *auth.Auth, chatBase string) string {
 	if a != nil {
 		// Domain 加锁快照（见 auth.DomainValue：keepalive 刷新在 a.mu 内改写）。
-		if d := strings.TrimSpace(a.DomainValue()); d != "" {
-			d = strings.TrimPrefix(d, "https://")
-			d = strings.TrimPrefix(d, "http://")
-			return strings.TrimSuffix(d, "/")
+		if d := officialXDomain(a.DomainValue(), ""); d != "" {
+			return d
 		}
 	}
-	if u, err := url.Parse(chatBase); err == nil && u.Host != "" {
-		return u.Host
-	}
-	return "copilot.tencent.com"
+	return officialXDomain(chatBase, "copilot.tencent.com")
 }
 
 // getV3ConfigRaw GET /v3/config 取原始响应体（仅 200 返回值；非 200 归一成带状态码的错误）。

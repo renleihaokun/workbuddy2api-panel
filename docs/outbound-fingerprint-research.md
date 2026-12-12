@@ -189,7 +189,7 @@ def derive_id(uid, salt):
 
 只有 hub 有。README「核心特性」：`每账号独立出口代理槽绑定、设备指纹隔离`；支持 HTTP/SOCKS5 + 账号密码认证，`账号身份请求与出站调用均自动走该代理`。`usage.jsonl` 失败行记 `proxy_slot` / `proxy_exit`。另有 `WB_TLS_FINGERPRINT=auto|node|python` 的 Go/uTLS ClientHello 桥。
 
-panel 与 CangShui **都没有 per-account 代理**：panel 是 `transport.go:88` 的 `Proxy: http.ProxyFromEnvironment`（全局 env），CangShui 配置里也没有代理字段。
+panel 与 CangShui **都没有 per-account 代理**：panel 历史上是 `transport.go` 的 `Proxy: http.ProxyFromEnvironment`（全局 env）；2026-12-11 起默认直连，只有显式 `upstream.env_proxy=true` 才读取环境代理。CangShui 配置里也没有代理字段。
 
 ---
 
@@ -220,7 +220,7 @@ panel 与 CangShui **都没有 per-account 代理**：panel 是 `transport.go:88
 
 ```json
 "user_agent": "", "client_version": "", "cli_version": "", "client_name": "",
-"device_token": "", "device_token_file": "", "passthrough_ip": false
+"device_token": "", "device_token_file": "", "env_proxy": false
 ```
 
 `client_name` 空 = 默认 `WorkBuddy`（发 `X-IDE-*` 四头）；配 `"SaaS"` 还原旧行为（只发 `X-Product: SaaS`，不设 `X-IDE-*`）。
@@ -241,6 +241,6 @@ panel 与 CangShui **都没有 per-account 代理**：panel 是 `transport.go:88
 6. **补 CangShui 抓到但你可能缺的：`X-Agent-Intent: craft`、`X-Agent-Type: main`、`X-Private-Data: true`、`X-Agent-Purpose: conversation`**。注意 `X-Product` 两家取值相反（`SaaS` vs `WorkBuddy`），说明它不敏感，跟随 `client_name` 配置即可。
 7. **清理 `X-No-*` 头**。CangShui 在 official 模式下显式删除 `X-No-Authorization` / `X-No-User-Id` / `X-No-Enterprise-Id` / `X-No-Department-Info`；panel 仍在发。
 8. **`x-stainless-*` 只在自称 CLI 身份时发**（hub 明确 WB/VSC 身份不发）。别把 CLI 的 `x-stainless-os: Windows` 混进桌面身份。
-9. **per-account 出口代理槽**（可选，成本最高）：hub 是唯一实现的，且要求「身份请求与出站调用都走代理」才谈得上指纹隔离。你现在的 `ProxyFromEnvironment` 会让整池共享一个出口 IP——这是比任何 header 都强的关联键。
+9. **per-account 出口代理槽**（可选，成本最高）：hub 是唯一实现的，且要求「身份请求与出站调用都走代理」才谈得上指纹隔离。显式开启 `upstream.env_proxy` 后整池共享一个出口 IP——这是比任何 header 都强的关联键；默认直连。
 
 **未能验证**：`ithtelab/workbuddy-manager`、`HanHan666666/codebuddy2openai`、`hawklithm/workbuddy2api`、`DistPub/workbuddy2api` 四仓库一行代码都没读；hub 的 `wb_identity.py` 现已 404（我只看到搜索快照，未读到原文），其中 WB/VSC/CLI 三身份的具体头差异按**未验证**处理；`X-Device-Token` 对成功率的实际影响，没有任何项目给出量化证据。

@@ -3086,7 +3086,7 @@ button.ghost.danger:hover:not(:disabled) {
       </div>
       <div class="box log-sec" data-logsec="req">
         <header>
-          <h3>请求记录 <span class="hint" title="来源 IP 取 X-Forwarded-For 首段；无代理头时回落 TCP 对端。点击任意行可展开完整取证详情。">来源 IP / User-Agent · 点击行看详情</span></h3>
+          <h3>请求记录 <span class="hint" title="回环反代时来源 IP 取 X-Real-IP / X-Forwarded-For 首段；非回环直连回落 TCP 对端。该 IP 只进本地日志，不会传给上游。点击任意行可展开完整取证详情。">来源 IP / User-Agent · 点击行看详情</span></h3>
           <span class="grow"></span>
           <button type="button" class="xs" id="btnReqPause" aria-pressed="false" title="暂停/恢复 5 秒自动刷新（翻页、展开详情或选中文本时自动暂停）">自动刷新：开</button>
         </header>

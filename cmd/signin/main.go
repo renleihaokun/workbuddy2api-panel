@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
@@ -29,33 +28,17 @@ func main() {
 	if len(os.Args) > 1 {
 		dir = os.Args[1]
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "workbuddy-*.json"))
-	if err != nil || len(files) == 0 {
-		fmt.Fprintf(os.Stderr, "no auth files in %s\n", dir)
+	accounts, err := auth.LoadDir(dir)
+	if err != nil || len(accounts) == 0 {
+		fmt.Fprintf(os.Stderr, "no loadable auth files in %s (check duplicate/malformed auth files)\n", dir)
 		os.Exit(1)
 	}
-	sort.Strings(files)
 	up := upstream.New()
 
 	var rows []row
 	okN, alreadyN, failN := 0, 0, 0
-	for _, f := range files {
-		r := row{file: filepath.Base(f)}
-		raw, err := os.ReadFile(f)
-		if err != nil {
-			r.status, r.detail = "LOAD_ERR", err.Error()
-			rows = append(rows, r)
-			failN++
-			continue
-		}
-		a, err := auth.Parse(raw)
-		if err != nil {
-			r.status, r.detail = "LOAD_ERR", err.Error()
-			rows = append(rows, r)
-			failN++
-			continue
-		}
-		a.FilePath = f
+	for _, a := range accounts {
+		r := row{file: filepath.Base(a.FilePath)}
 		r.uid, r.nick = a.UID, a.Nickname
 
 		// refresh 过期 token

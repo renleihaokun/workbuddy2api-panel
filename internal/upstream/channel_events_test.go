@@ -55,7 +55,9 @@ func TestClientChannelEventsHook(t *testing.T) {
 	body := `{"model":"glm-5.2","messages":[` +
 		`{"role":"developer","content":"` + fp + `"},` +
 		`{"role":"user","content":"hi"}]}`
-	c.prepareBody([]byte(body), "cn", "u1", "")
+	if _, err := c.prepareBody([]byte(body), "cn", "u1", ""); err != nil {
+		t.Fatal(err)
+	}
 	if got["role_normalized"] != 1 {
 		t.Errorf("role_normalized=%d want 1", got["role_normalized"])
 	}
@@ -68,7 +70,11 @@ func TestClientChannelEventsHook(t *testing.T) {
 func TestClientChannelEventsNilHook(t *testing.T) {
 	c := &Client{}
 	body := `{"model":"glm-5.2","messages":[{"role":"developer","content":"x"}]}`
-	if out := c.prepareBody([]byte(body), "cn", "u1", ""); len(out) == 0 {
+	out, err := c.prepareBody([]byte(body), "cn", "u1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) == 0 {
 		t.Fatal("prepareBody 不应返回空")
 	}
 }

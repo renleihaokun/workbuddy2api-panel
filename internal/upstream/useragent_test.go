@@ -37,7 +37,7 @@ func TestUserAgentPerPathFamilies(t *testing.T) {
 		{
 			name: "chat",
 			call: func(c *Client, a *auth.Auth) error {
-				rc, status, _, err := c.ChatStream(a, []byte(`{"model":"glm-5.2","messages":[]}`), "", ChatMeta{})
+				rc, status, _, err := c.ChatStream(a, []byte(`{"model":"glm-5.2","messages":[]}`), ChatMeta{})
 				if status != 200 {
 					t.Fatalf("chat status=%d", status)
 				}
@@ -103,7 +103,7 @@ func TestUserAgentNeverGoDefaultUA(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1", RefreshToken: "rt"}
 
 	// chat
-	if rc, _, _, err := c.ChatStream(a, []byte(`{"model":"m","messages":[]}`), "", ChatMeta{}); err == nil && rc != nil {
+	if rc, _, _, err := c.ChatStream(a, []byte(`{"model":"m","messages":[]}`), ChatMeta{}); err == nil && rc != nil {
 		rc.Close()
 	}
 	check(t, "chat", lastUA)
@@ -146,7 +146,7 @@ func TestUserAgentExplicitOverrideAllPaths(t *testing.T) {
 		UserAgent:     ua,
 	}
 
-	if rc, _, _, err := c.ChatStream(a, []byte(`{"model":"m","messages":[]}`), "", ChatMeta{}); err == nil && rc != nil {
+	if rc, _, _, err := c.ChatStream(a, []byte(`{"model":"m","messages":[]}`), ChatMeta{}); err == nil && rc != nil {
 		rc.Close()
 	}
 	if lastUA != ua {

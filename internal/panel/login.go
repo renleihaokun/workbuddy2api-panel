@@ -16,13 +16,16 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/outbound"
 )
 
 type loginSite = loginsite.Site
@@ -57,12 +60,21 @@ func (e *loginEnvelopeError) Error() string {
 	return fmt.Sprintf("code=%d msg=%s", e.Code, e.Msg)
 }
 
+var loginEnvProxy atomic.Bool
+
 // loginHTTP 设备授权专用 client（保留包级 var 供 relogin_test.go 替换 stub）：
-// 禁用 ALPN h2（防半死连接拖死 auth/state 或轮询）、保留环境代理（ProxyFromEnvironment）与分段超时。
+// 禁用 ALPN h2（防半死连接拖死 auth/state 或轮询）；默认直连，环境代理由
+// SetLoginEnvProxy 显式开启。
 var loginHTTP = &http.Client{
-	Timeout: 30 * time.Second,
-	Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+	Timeout:       30 * time.Second,
+	CheckRedirect: outbound.CheckRedirect,
+	Transport: outbound.NewGuardTransport(&http.Transport{
+		Proxy: func(req *http.Request) (*url.URL, error) {
+			if loginEnvProxy.Load() {
+				return http.ProxyFromEnvironment(req)
+			}
+			return nil, nil
+		},
 		DialContext: (&net.Dialer{
 			Timeout:   8 * time.Second,
 			KeepAlive: 15 * time.Second,
@@ -73,7 +85,13 @@ var loginHTTP = &http.Client{
 		MaxIdleConns:          16,
 		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       60 * time.Second,
-	},
+	}),
+}
+
+// SetLoginEnvProxy 控制登录链路是否读取 HTTP(S)_PROXY。默认关闭，避免环境里的
+// 反向代理参与登录请求；只有可信正向代理才可显式开启。
+func SetLoginEnvProxy(enabled bool) {
+	loginEnvProxy.Store(enabled)
 }
 
 func (p *Panel) effectiveLoginSite(site loginSite) loginSite {
@@ -221,8 +239,19 @@ func (p *Panel) accountReloginStart(w http.ResponseWriter, r *http.Request) {
 
 // startLogin 设备授权流程本体。targetUID 非空 = 给该账号重登。
 func (p *Panel) startLogin(w http.ResponseWriter, r *http.Request, targetUID string) {
+	// 记录请求开始时刻，而不是 auth/state 返回后才记。慢速 OAuth 请求期间
+	// 若账号被删除，登录完成时也必须被 accountDeletedAt 拦住。
+	started := time.Now()
+	p.accountMu.Lock()
+	expectedByUID, snapErr := auth.SnapshotRefreshTokens(p.cfg.AuthDir)
+	p.accountMu.Unlock()
+	if snapErr != nil {
+		writeErr(w, http.StatusInternalServerError, "snapshot auth tokens: "+snapErr.Error())
+		return
+	}
 	site := siteOrDefault("")
 	var targetAuth *auth.Auth
+	expectedRT := ""
 	if targetUID != "" {
 		if p.cfg.Pool == nil {
 			writeErr(w, http.StatusNotFound, "account not found")
@@ -235,6 +264,10 @@ func (p *Panel) startLogin(w http.ResponseWriter, r *http.Request, targetUID str
 		}
 		// realm 与站点必须跟原账号走（含 codebuddy.ai vs workbuddy.ai）。
 		site = siteForAccount(targetAuth)
+		expectedRT = targetAuth.RefreshTokenValue()
+		if expectedRT == "" {
+			expectedRT = expectedByUID[targetUID]
+		}
 	} else if r.Body != nil {
 		var reqBody struct {
 			Realm string `json:"realm"`
@@ -272,10 +305,12 @@ func (p *Panel) startLogin(w http.ResponseWriter, r *http.Request, targetUID str
 
 	p.loginMu.Lock()
 	p.registerLoginSessionLocked(st.State, loginSession{
-		created:   time.Now(),
-		realm:     site.Realm,
-		site:      site.ID,
-		targetUID: targetUID,
+		created:       started,
+		realm:         site.Realm,
+		site:          site.ID,
+		targetUID:     targetUID,
+		expectedByUID: expectedByUID,
+		expectedRT:    expectedRT,
 	}, time.Now())
 	p.loginMu.Unlock()
 
@@ -442,6 +477,11 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	if domain == "" && pollSite.Realm == loginsite.RealmGlobal {
 		domain = pollSite.Domain
 	}
+	const maxLoginExpiresInSeconds = int64(10 * 365 * 24 * time.Hour / time.Second)
+	if tok.ExpiresIn <= 0 || tok.ExpiresIn > maxLoginExpiresInSeconds {
+		writeErr(w, http.StatusBadGateway, "invalid expires_in from upstream")
+		return
+	}
 	a := &auth.Auth{
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,
@@ -460,7 +500,39 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	} else {
 		_, _ = a.BackfillRealm()
 	}
+	p.accountMu.Lock()
+	if p.accountDeletedAfterLocked(acct.UID, sess.created) {
+		p.accountMu.Unlock()
+		p.loginMu.Lock()
+		delete(p.logins, state)
+		p.loginMu.Unlock()
+		writeErr(w, http.StatusConflict, "account was removed while login was in progress; please start a new login")
+		return
+	}
+	files, findErr := auth.FindFilesByUID(p.cfg.AuthDir, acct.UID)
+	if findErr != nil {
+		p.accountMu.Unlock()
+		writeErr(w, http.StatusInternalServerError, "scan auth files: "+findErr.Error())
+		return
+	}
+	if len(files) > 1 {
+		p.accountMu.Unlock()
+		writeErr(w, http.StatusConflict, "multiple auth files exist for this uid; clean up duplicates before login")
+		return
+	}
+	expectedRT := sess.expectedByUID[acct.UID]
+	if sess.targetUID == acct.UID && sess.expectedRT != "" {
+		expectedRT = sess.expectedRT
+	}
+	if len(files) == 1 && expectedRT == "" {
+		p.accountMu.Unlock()
+		writeErr(w, http.StatusConflict, "auth file appeared during login; please retry")
+		return
+	}
+	a.SetExpectedDiskRefreshToken(expectedRT)
+	a.SetRequireExistingFile(expectedRT != "")
 	if err := a.SaveAtomicMerged(); err != nil {
+		p.accountMu.Unlock()
 		writeErr(w, http.StatusInternalServerError, "save auth: "+err.Error())
 		return
 	}
@@ -469,6 +541,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		p.cfg.Pool.Revive(acct.UID)
 		p.cfg.Pool.ClearRefreshTokenDead(acct.UID)
 	}
+	p.accountMu.Unlock()
 
 	checkinMsg := ""
 	remain := int64(-1)
@@ -532,27 +605,8 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 // （workbuddy-cn-1.json 之类）。按默认名新建会在 auths 里留下同 uid 的两份，
 // 而 LoadDir 用文件名排序决定谁覆盖谁——加载结果变成运气问题。
 func (p *Panel) authFileForUID(uid string) string {
-	files, err := filepath.Glob(filepath.Join(p.cfg.AuthDir, "workbuddy*.json"))
-	if err == nil {
-		for _, f := range files {
-			raw, err := os.ReadFile(f)
-			if err != nil {
-				continue
-			}
-			// 两种形态都认：嵌套形 account.uid / 扁平形顶层 uid。
-			var probe struct {
-				Account struct {
-					UID string `json:"uid"`
-				} `json:"account"`
-				UID string `json:"uid"`
-			}
-			if json.Unmarshal(raw, &probe) != nil {
-				continue
-			}
-			if probe.Account.UID == uid || probe.UID == uid {
-				return f
-			}
-		}
+	if files, err := auth.FindFilesByUID(p.cfg.AuthDir, uid); err == nil && len(files) > 0 {
+		return files[0]
 	}
 	return filepath.Join(p.cfg.AuthDir, fmt.Sprintf("workbuddy-%s.json", uid))
 }

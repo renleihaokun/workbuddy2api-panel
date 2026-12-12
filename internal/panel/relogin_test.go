@@ -280,6 +280,55 @@ func TestRemoveRequiresForceForHealthyAccount(t *testing.T) {
 	}
 }
 
+func TestRemoveDeletesAllDuplicateUIDFiles(t *testing.T) {
+	dir := t.TempDir()
+	fp := writeAuthFile(t, dir, "workbuddy-u1.json", "u1")
+	duplicate := writeAuthFile(t, dir, "workbuddy-u1-copy.json", "u1")
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt",
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), FilePath: fp})
+	pn := New(Config{Pool: p, Upstream: billingStub(), AuthDir: dir})
+
+	rec := httptest.NewRecorder()
+	pn.ServeHTTP(rec, httptest.NewRequest("POST", "/panel/api/accounts/u1/remove?force=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remove: code=%d body=%s", rec.Code, rec.Body)
+	}
+	for _, path := range []string{fp, duplicate} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("duplicate auth file still exists: %s (%v)", path, err)
+		}
+	}
+}
+
+// TestLoginPollCannotResurrectRemovedAccount 覆盖删号与重登并发的关键顺序：
+// 登录会话先开始、账号随后删除，登录完成时必须被拒绝，不能再写回文件/入池。
+func TestLoginPollCannotResurrectRemovedAccount(t *testing.T) {
+	dir := t.TempDir()
+	fp := writeAuthFile(t, dir, "workbuddy-u1.json", "u1")
+	pn, _ := newReloginPanel(t, "u1", fp)
+	loginStub(t, "u1")
+
+	rec := httptest.NewRecorder()
+	pn.ServeHTTP(rec, httptest.NewRequest("POST", "/panel/api/accounts/u1/relogin/start", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start relogin: code=%d body=%s", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	pn.ServeHTTP(rec, httptest.NewRequest("POST", "/panel/api/accounts/u1/remove?force=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remove: code=%d body=%s", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	pn.ServeHTTP(rec, httptest.NewRequest("GET", "/panel/api/login/poll?state=s1", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("poll after remove: code=%d body=%s", rec.Code, rec.Body)
+	}
+	if _, err := os.Stat(fp); !os.IsNotExist(err) {
+		t.Fatalf("removed auth file was resurrected: %v", err)
+	}
+}
+
 // cockpitForm 构造 cockpit 导入的 multipart 请求体；overwrite 非空时带上该字段。
 func cockpitForm(t *testing.T, accounts []map[string]any, overwrite string) (*bytes.Buffer, string) {
 	t.Helper()

@@ -57,3 +57,31 @@ func TestScanArchiveDisabled(t *testing.T) {
 		t.Fatalf("disabled scan n=%d err=%v, want 0/nil", n, err)
 	}
 }
+
+// TestScanArchiveNewestFirstWithinSameDay 同一天轮转出的 base/.1 文件和文件内
+// 多事件都必须按“最新优先”截断；旧实现会先返回 base 里的最旧事件。
+func TestScanArchiveNewestFirstWithinSameDay(t *testing.T) {
+	dir := t.TempDir()
+	day := time.Date(2026, 12, 5, 10, 0, 0, 0, time.Local)
+	writeArchive(t, dir, "requests-2026-12-05.jsonl", []Event{
+		{Time: day, RequestID: "base-old"},
+		{Time: day.Add(time.Minute), RequestID: "base-new"},
+	})
+	writeArchive(t, dir, "requests-2026-12-05.1.jsonl", []Event{
+		{Time: day.Add(2 * time.Minute), RequestID: "rot-old"},
+		{Time: day.Add(3 * time.Minute), RequestID: "rot-new"},
+	})
+
+	r := New(Config{Dir: dir, Enabled: true, RetentionDays: 7})
+	defer r.Close()
+	var got []Event
+	n, err := r.ScanArchive(day.Add(-time.Hour), day.Add(time.Hour), 1, func(e Event) {
+		got = append(got, e)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || len(got) != 1 || got[0].RequestID != "rot-new" {
+		t.Fatalf("scan n=%d events=%+v, want newest rot-new", n, got)
+	}
+}

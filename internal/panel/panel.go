@@ -12,11 +12,13 @@
 package panel
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -124,6 +126,12 @@ type Panel struct {
 	sessions  *panelauth.SessionStore
 	limiter   *panelauth.Limiter
 	limiterID string
+
+	// accountMu 串行化账号文件的删除、登录落盘和导入落盘。accountDeletedAt
+	// 记录本次进程内最后一次删号时刻，用来拦住删号前启动、删号后才完成的
+	// 登录/导入，避免接口返回删号成功后又被旧会话重建。
+	accountMu        sync.Mutex
+	accountDeletedAt map[string]time.Time
 
 	// taskMu/taskLocks 一键完成任务的 per-account 互斥：同一账号的任务动作
 	// （单任务 / 全量）同时只允许一条在跑。重复点击直接返回 409"仍在执行"，
@@ -349,12 +357,14 @@ func (p *Panel) registerLoginSessionLocked(state string, entry loginSession, now
 //   - 扫回来的 uid 必须与它一致（否则等于又加了一个号，目标号纹丝未动）；
 //   - 落盘走「就地合并」而不是重建（保留 device_token / proxy / weight 等手写键）。
 type loginSession struct {
-	created    time.Time
-	realm      string // "cn" / "global"，缺省 cn
-	site       string // "cn" / "intl" / "workbuddy"
-	targetUID  string // 非空 = 重登目标账号
-	processing bool   // 防同 state 并发 poll 竞态
-	lastMsg    string // 上游状态文案变化才落日志
+	created       time.Time
+	realm         string            // "cn" / "global"，缺省 cn
+	site          string            // "cn" / "intl" / "workbuddy"
+	targetUID     string            // 非空 = 重登目标账号
+	expectedByUID map[string]string // 登录开始时的磁盘 RT 快照
+	expectedRT    string            // 重登目标的旧 RT
+	processing    bool              // 防同 state 并发 poll 竞态
+	lastMsg       string            // 上游状态文案变化才落日志
 }
 
 // New 构建面板。
@@ -367,14 +377,15 @@ func New(cfg Config) *Panel {
 	}
 	cfg.Auth = panelauth.NormalizeConfig(cfg.Auth)
 	p := &Panel{
-		cfg:       cfg,
-		mux:       http.NewServeMux(),
-		started:   time.Now(),
-		logs:      NewRing(500),
-		logins:    map[string]loginSession{},
-		sessions:  panelauth.NewPersistentSessionStore(cfg.SessionFile, 128),
-		limiter:   panelauth.NewLimiter(cfg.Auth.LoginMaxFails, cfg.Auth.LoginLockout),
-		limiterID: limiterKey(cfg.Auth),
+		cfg:              cfg,
+		mux:              http.NewServeMux(),
+		started:          time.Now(),
+		logs:             NewRing(500),
+		logins:           map[string]loginSession{},
+		accountDeletedAt: map[string]time.Time{},
+		sessions:         panelauth.NewPersistentSessionStore(cfg.SessionFile, 128),
+		limiter:          panelauth.NewLimiter(cfg.Auth.LoginMaxFails, cfg.Auth.LoginLockout),
+		limiterID:        limiterKey(cfg.Auth),
 	}
 	p.routes()
 	return p
@@ -390,6 +401,19 @@ func (p *Panel) FlushSessions() {
 	p.authMu.Unlock()
 	if s != nil {
 		s.Flush()
+	}
+}
+
+// StartRetry 启动控制台会话持久化失败后的后台重试。
+func (p *Panel) StartRetry(ctx context.Context, interval time.Duration) {
+	if p == nil {
+		return
+	}
+	p.authMu.Lock()
+	s := p.sessions
+	p.authMu.Unlock()
+	if s != nil {
+		s.StartRetry(ctx, interval)
 	}
 }
 
@@ -687,6 +711,10 @@ func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			offset = n
 		}
+	}
+	if offset > reqlog.MaxArchiveOffset {
+		writeErr(w, http.StatusBadRequest, "offset exceeds maximum")
+		return
 	}
 	status := 0
 	if v := q.Get("status"); v != "" {
@@ -1281,11 +1309,18 @@ func (p *Panel) accountBalance(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "credits": remain, "credits_total": total})
 }
 
-// accountRemove 移除账号：先出池（立即落盘 state），再删 auth 文件。
+// accountRemove 移除账号：先在跨进程锁内删 auth 文件，再出池。
+// 顺序不能反：若先出池而文件删除等待 refresh 超时，接口会返回假成功，
+// 重启后该账号又会从残留文件复活。
 func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
+	// 与登录/导入落盘共用同一把锁：删号先完成文件删除并登记删除时刻，
+	// 之后拿到锁的旧登录/导入会看到“删除发生在操作开始之后”而放弃重建。
+	p.accountMu.Lock()
+	defer p.accountMu.Unlock()
+	a := p.cfg.Pool.AuthByUID(uid)
 	st, ok := p.cfg.Pool.Status(uid)
-	if !ok {
+	if !ok || a == nil {
 		writeErr(w, http.StatusNotFound, "account not found")
 		return
 	}
@@ -1297,24 +1332,49 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 			"该账号凭证看起来仍有效：移除会永久删除 auth 文件（不可逆）。确需移除请带 force=1")
 		return
 	}
-	a := p.cfg.Pool.Remove(uid)
-	if a == nil {
-		writeErr(w, http.StatusNotFound, "account not found")
+	// 标记删除后，新的 refresh 会在消费 RT 前退出；已经在跑的 refresh 由
+	// RemoveFileWithLock 等它释放跨进程锁并要求其完成后落盘。
+	authDir := p.cfg.AuthDir
+	if authDir == "" && a.FilePath != "" {
+		authDir = filepath.Dir(a.FilePath)
+	}
+	files, err := auth.FindFilesByUID(authDir, uid)
+	if err != nil {
+		a.SetRemoving(false)
+		writeErr(w, http.StatusInternalServerError, "scan auth files: "+err.Error())
 		return
 	}
-	fileMsg := ""
+	if len(files) == 0 && a.FilePath != "" {
+		files = []string{a.FilePath}
+	}
 	if a.FilePath != "" {
-		if err := os.Remove(a.FilePath); err != nil && !os.IsNotExist(err) {
-			fileMsg = err.Error()
-		}
+		a.SetRemoving(true)
 	}
-	if fileMsg != "" {
-		log.Printf("panel: remove uid=%s（auth 文件删除失败: %s）", uid, fileMsg)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "file_error": fileMsg})
+	if err := auth.RemoveFilesWithLock(files); err != nil {
+		a.SetRemoving(false)
+		log.Printf("panel: remove uid=%s（auth 文件删除失败，账号保留在池中: %v）", uid, err)
+		writeErr(w, http.StatusInternalServerError, "remove auth file: "+err.Error())
 		return
+	}
+	// 文件已删后才登记。此时任何 created 早于本时刻的登录/导入都不得再
+	// 用内存里的新凭证把同一 uid 写回来；删号失败则不会走到这里。
+	if p.accountDeletedAt == nil {
+		p.accountDeletedAt = map[string]time.Time{}
+	}
+	p.accountDeletedAt[uid] = time.Now()
+	if removed := p.cfg.Pool.Remove(uid); removed != nil {
+		// 文件已删，保持 removing=true：在途请求持有的旧对象也不得再刷新/复活文件。
+		removed.SetRemoving(true)
 	}
 	log.Printf("panel: remove uid=%s（已出池并删除凭证文件）", uid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// accountDeletedAfterLocked 判断 uid 是否在 since 之后被成功删除。
+// 调用方必须持有 accountMu。
+func (p *Panel) accountDeletedAfterLocked(uid string, since time.Time) bool {
+	t, ok := p.accountDeletedAt[uid]
+	return ok && t.After(since)
 }
 
 // ---------------------------------------------------------------------------

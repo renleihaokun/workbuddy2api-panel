@@ -10,6 +10,22 @@ scripts/__pycache__/
 /credit
 /wb2api
 /signin_bin
+/server.exe
+*.exe
+# Local build/probe artifacts and agent metadata
+/build-dist/
+/notes/
+/cmd/rtexp/
+/.go-path/
+/.go-cache/
+/.agents/
+/.aws/
+/.codex/
+*.bak-*
+deploy-*.log
+deploy-last-status
+*.data-backup-*.tar.gz
+backups/
 # 真实配置不进镜像（镜像默认用 config.example.json，生产以挂载卷覆盖）
 config.json
 PLAN.md

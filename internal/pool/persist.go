@@ -297,6 +297,7 @@ func (p *Pool) saveLocked() {
 	raw, err := json.MarshalIndent(sf, "", "  ")
 	if err != nil {
 		p.notePersistFail(err)
+		p.dirty.Store(true)
 		return
 	}
 	if dir := filepath.Dir(p.stateFp); dir != "" {
@@ -304,6 +305,7 @@ func (p *Pool) saveLocked() {
 	}
 	if err := atomicfile.Write(p.stateFp, raw, 0o600); err != nil {
 		p.notePersistFail(err)
+		p.dirty.Store(true)
 		return
 	}
 	if p.persistFails > 0 {

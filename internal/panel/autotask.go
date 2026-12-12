@@ -393,6 +393,10 @@ func (p *Panel) runMPMiniChatTask(a *auth.Auth, code string, withActivityId bool
 	// 判据上报：按差额补 mini chat 事件。每条前 sleep mpChatEventGap+抖动——
 	// 连发会被上游反作弊判无效（见 mpChatEventGap 注释），宁可慢不可白报。
 	need := target - t.Current
+	const maxAutomatedMPEvents = int64(100)
+	if need > maxAutomatedMPEvents {
+		return fmt.Sprintf("任务差额异常（need=%d），拒绝执行以防长期占用账号锁", need), nil
+	}
 	for i := int64(0); i < need; i++ {
 		time.Sleep(mpChatEventGap + time.Duration(rand.Int64N(int64(10*time.Second))))
 		conv := session.NewTimeOrderedID()
@@ -660,7 +664,7 @@ func (p *Panel) accountTaskAuto(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TaskCode string `json:"task_code"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.TaskCode == "" {
+	if !decodeJSONBody(w, r, &body, 16<<10) || body.TaskCode == "" || len(body.TaskCode) > 256 {
 		writeErr(w, http.StatusBadRequest, "task_code required")
 		return
 	}
@@ -842,7 +846,7 @@ func runModelChat(p *Panel, a *auth.Auth) (string, error) {
 		},
 		"stream": true,
 	})
-	rc, status, respBody, err := p.cfg.Upstream.ChatStream(a, body, "", upstream.ChatMeta{})
+	rc, status, respBody, err := p.cfg.Upstream.ChatStream(a, body, upstream.ChatMeta{})
 	if err != nil {
 		return "", fmt.Errorf("对话请求: %w", err)
 	}

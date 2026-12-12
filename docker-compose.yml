@@ -14,7 +14,9 @@ services:
     environment:
       - TZ=Asia/Shanghai
     ports:
-      - "7863:7863"
+      # 默认只绑定本机回环：示例配置的 api_key 为空，直接暴露到公网等于敞开门户。
+      # 需要外部访问时，先用反向代理 + 控制台密码/API Key 做好鉴权，再显式改绑定地址。
+      - "127.0.0.1:7863:7863"
     volumes:
       - ./auths:/app/auths
       - ./data:/app/data

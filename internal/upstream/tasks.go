@@ -256,7 +256,7 @@ func (c *Client) ClaimReward(a *auth.Auth, taskCode string) (credit, energy int6
 		req.Header.Set("X-Enterprise-Id", a.EnterpriseID)
 		req.Header.Set("X-Tenant-Id", a.EnterpriseID)
 	}
-	if d := a.DomainValue(); d != "" {
+	if d := officialXDomain(a.DomainValue(), ""); d != "" {
 		req.Header.Set("X-Domain", d)
 	} else {
 		req.Header.Set("X-Domain", c.billingHost(a))

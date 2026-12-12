@@ -10,7 +10,6 @@
 package panel
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -269,7 +268,9 @@ func (p *Panel) tasksRunQueue(w http.ResponseWriter, r *http.Request) {
 		Concurrency int  `json:"concurrency"`
 		Growth      bool `json:"growth"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if !decodeJSONBody(w, r, &body, 16<<10) {
+		return
+	}
 	if !body.Growth {
 		body.Growth = true
 	}

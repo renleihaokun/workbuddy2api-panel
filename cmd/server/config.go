@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -214,8 +215,12 @@ type Config struct {
 		DeviceToken string `json:"device_token"`
 		// DeviceTokenFile device token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
 		DeviceTokenFile string `json:"device_token_file"`
-		// PassthroughIP 是否透传客户端 IP 给上游（默认 false，反代安全边界）。
+		// PassthroughIP 已废弃：保留 JSON 字段仅用于兼容旧配置，normalize 会强制 false。
+		// 任何入站反代头/客户端 IP 都不会再透传给上游。
 		PassthroughIP bool `json:"passthrough_ip"`
+		// EnvProxy 是否允许上游请求读取 HTTP(S)_PROXY。默认 false，避免环境里的
+		// 反向代理/本地代理链把额外代理头带给上游；开启时只应指向可信正向代理。
+		EnvProxy bool `json:"env_proxy"`
 		// IdentityMode 出站身份实现模式（热生效）：
 		//
 		//   "capture"（缺省/空）→ 对齐真机抓包：不发 X-Machine-ID/X-Session-ID、
@@ -654,6 +659,11 @@ func applyEnv(c *Config) {
 			c.Upstream.PassthroughIP = b
 		}
 	}
+	if v := os.Getenv("WB2A_ENV_PROXY"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Upstream.EnvProxy = b
+		}
+	}
 	if v := os.Getenv("WB2A_SANITIZE_FINGERPRINTS"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			c.Features.SanitizeBlacklistFingerprints = b
@@ -680,6 +690,13 @@ func applyEnv(c *Config) {
 
 func (c *Config) normalize() error {
 	var err error
+	if c.Upstream.PassthroughIP {
+		log.Printf("WARN: upstream.passthrough_ip 已废弃并被强制关闭：客户端 IP/反代头绝不透传给上游")
+		c.Upstream.PassthroughIP = false
+	}
+	if c.Upstream.EnvProxy {
+		log.Printf("WARN: upstream.env_proxy=true：仅允许可信正向代理；反向代理可能自行追加代理头")
+	}
 	if c.Pool.Strategy, err = c.Pool.Strategy.Normalize(); err != nil {
 		return fmt.Errorf("pool.strategy: %w", err)
 	}

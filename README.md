@@ -394,7 +394,7 @@ mkdir -p auths data && cp config.example.json config.json
 
 # 2. 拉取并运行
 docker run -d --name workbuddy2api \
-  -p 7863:7863 -e TZ=Asia/Shanghai \
+  -p 127.0.0.1:7863:7863 -e TZ=Asia/Shanghai \
   -v ./auths:/app/auths -v ./data:/app/data -v ./config.json:/app/config.json \
   ghcr.io/renleihaokun/workbuddy2api-panel:${WB2API_VERSION}
 
@@ -584,7 +584,8 @@ curl -s http://localhost:7863/v1/search/messages \
 | `upstream.client_name` | 空 | 用量归属头取值：配 `WorkBuddy` 时注入 `X-IDE-Name` / `X-IDE-Type` / `X-IDE-Version` 三头（`X-Product` 恒 `SaaS`，是真机的 SKU 段）；配 `SaaS` = 只发 `X-Product` 不设 `X-IDE-*`。**热生效** |
 | `upstream.device_token` | 空 | `X-Device-Token` 设备风控头全局兜底；每号 auth 文件的 `device_token` 优先。改动需重启 |
 | `upstream.device_token_file` | 空 | 设备 token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。改动需重启 |
-| `upstream.passthrough_ip` | `false` | 是否把客户端 IP 透传给上游；默认关闭（反代安全边界）。改动需重启 |
+| `upstream.passthrough_ip` | 已废弃 | 保留旧键兼容，但运行时强制关闭；客户端 IP/反代头绝不透传给上游。 |
+| `upstream.env_proxy` | `false` | 是否读取 `HTTP(S)_PROXY`；默认直连。只允许可信正向代理，反向代理可能自行追加代理头。**热生效** |
 | `features.sanitize_blacklist_fingerprints` | `true` | 出站请求体**整句**指纹脱敏：Claude Code / Codex 模板句、裸 `11128`、DSH 身份句、三方 `dsh-auto-review` 与官方 `auto-review`（含中文副本 `auto-review-zh`）审查插件的身份句。**只作用于 system / developer / assistant 消息**，user 与 tool 消息逐字原样（上游通道校验只读 system / developer 与 assistant，2026-10-21 真机 A/B） |
 | `features.system_as_user_fallback` | `true` | **system→user 搬移重试**：只在「身份句被拒」（`request illegal` / `unapproved channel` / `illegal api invocation`）时把 system 原文搬进首条 user（`<instructions>` 包裹）、system 留中性提示词、同请求内重发一次；成功后记住该段 system（哈希，24h / 上限 512）。结构性拒绝（首条不是 system、缺会话 id）不重试；搬完仍拒 → `400 channel_refused` 终止轮转。`false` = 关闭搬移 |
 | `models.hidden` | `[]` | 模型黑名单：不对外暴露的模型。裸名=两域都藏；`"cn:xxx"`/`"global:xxx"`/`"cn/xxx"`/`"global/xxx"`=只藏该域（斜杠与冒号等价，大小写敏感）。`GET /v1/models` 列表过滤 + `POST /v1/chat/completions` 点名拒绝（400 `model_unavailable`）+ **面板「模型与价格」页同口径过滤**（页头显示「已按 models.hidden 隐藏 N 个」，避免面板与 API 两套目录）。面板保存后热生效 |
@@ -631,7 +632,7 @@ curl -s http://localhost:7863/v1/search/messages \
 
 加载顺序：JSON 文件 → `WB2A_*` 环境变量（变量非空才覆盖）：
 
-`WB2A_LISTEN` · `WB2A_API_KEY` · `WB2A_AUTH_DIR` · `WB2A_STATE_FILE` · `WB2A_DNS`(逗号分隔多个) · `WB2A_SOFT_RATE`(duration) · `WB2A_SOFT_RATE_MAX`(duration) · `WB2A_TIMEOUT_SECONDS` · `WB2A_HEADER_TIMEOUT_SECONDS` · `WB2A_IDLE_TIMEOUT_SECONDS` · `WB2A_USER_AGENT` · `WB2A_CLIENT_VERSION` · `WB2A_CLI_VERSION` · `WB2A_CLIENT_NAME` · `WB2A_DEVICE_TOKEN` · `WB2A_DEVICE_TOKEN_FILE` · `WB2A_PASSTHROUGH_IP`(bool) · `WB2A_SANITIZE_FINGERPRINTS`(bool) · `WB2A_PROMPT_MODE` · `WB2A_PROMPT_FILE` · `WB2A_PREFER_EXPIRING`(bool) · `WB2A_EXPIRING_SOON`(duration)
+`WB2A_LISTEN` · `WB2A_API_KEY` · `WB2A_AUTH_DIR` · `WB2A_STATE_FILE` · `WB2A_DNS`(逗号分隔多个) · `WB2A_SOFT_RATE`(duration) · `WB2A_SOFT_RATE_MAX`(duration) · `WB2A_TIMEOUT_SECONDS` · `WB2A_HEADER_TIMEOUT_SECONDS` · `WB2A_IDLE_TIMEOUT_SECONDS` · `WB2A_USER_AGENT` · `WB2A_CLIENT_VERSION` · `WB2A_CLI_VERSION` · `WB2A_CLIENT_NAME` · `WB2A_DEVICE_TOKEN` · `WB2A_DEVICE_TOKEN_FILE` · `WB2A_ENV_PROXY`(bool) · `WB2A_SANITIZE_FINGERPRINTS`(bool) · `WB2A_PROMPT_MODE` · `WB2A_PROMPT_FILE` · `WB2A_PREFER_EXPIRING`(bool) · `WB2A_EXPIRING_SOON`(duration)
 
 > `panel.auth.*` **只从 `config.json` 读**，不支持环境变量；否则面板热保存会和 env 覆盖互相打架。`WB2A_API_KEY` 是运行期最高优先级，面板保存后会重新套用，避免把网关意外变成无鉴权。
 
@@ -1268,7 +1269,7 @@ v1.21.0 的第一版看板数的是「请求最终失败没有」，在真实部
 
 ### 调用来源（客户端 IP / User-Agent）
 
-请求记录表会显示每次调用的来源：IP 取 `X-Forwarded-For` 首段 → `X-Real-IP` → 回落 TCP 对端（直连部署下这是唯一线索）；User-Agent 截断 200 字节入库，stdout 流水行同时追加压缩后的客户端标签（`src=203.0.113.7 ua="Chrome/120.0.0.0"`，浏览器 UA 不会整段铺开）。
+请求记录表会显示每次调用的来源：回环反代（本机 nginx）时取 `X-Real-IP` → `X-Forwarded-For` 首段，非回环直连回落 TCP 对端；这些 IP **只进本地日志，绝不传给上游**。User-Agent 截断 200 字节入库，stdout 流水行同时追加压缩后的客户端标签（`src=203.0.113.7 ua="Chrome/120.0.0.0"`，浏览器 UA 不会整段铺开）。
 
 来源信息比 token 计数敏感（IP 属个人信息），因此由 `logging.request_client_info` 控制，**缺省开启、热生效、面板「配置 → 日志」可关**；关闭后归档与面板都不再出现来源字段（老归档里没有该字段的条目显示 `—`）。
 
@@ -1300,7 +1301,7 @@ python3 scripts/tps-report.py --dir data/request-logs \
 **配置热生效**：保存配置后，`api_key`、`cooldown.soft_rate`、`features.sanitize_blacklist_fingerprints`、
 `features.system_as_user_fallback`、`models.hidden`、`models.id_style`、`models.realm_name_prefix`、`logging.request_client_info`、`pool.*`（熔断/在途/批量并发/权重/跨域回退）、
 `schedule.*`（时点/开关/余额刷新间隔/补领清扫）**立即生效，无需重启**；
-涉及进程装配期依赖的字段（`listen`、`auth_dir`、`state_file`、`dns_servers`、`server.read_timeout`、`upstream.timeout_seconds`、`upstream.header_timeout_seconds`、`upstream.idle_timeout_seconds`、`upstream.device_token*`、`upstream.passthrough_ip`、`global.*`、`cn.chat_base`、`prompt.*`、`session_sticky.*`、`logging.request_archive_*`、`upstash.*`）
+涉及进程装配期依赖的字段（`listen`、`auth_dir`、`state_file`、`dns_servers`、`server.read_timeout`、`upstream.timeout_seconds`、`upstream.header_timeout_seconds`、`upstream.idle_timeout_seconds`、`upstream.device_token*`、`global.*`、`cn.chat_base`、`prompt.*`、`session_sticky.*`、`logging.request_archive_*`、`upstash.*`）
 保存后会提示"需重启进程生效"。配置写入采用「深合并且原子替换」：只更新面板表单覆盖的键，
 用户手写的未知键与其余字段原样保留。
 
@@ -1358,7 +1359,7 @@ python3 scripts/tps-report.py --dir data/request-logs \
 | 端点 | 鉴权 | 说明 |
 |---|---|---|
 | `POST /v1/chat/completions` | Bearer（启用密钥时） | OpenAI 兼容补全；流式/非流式；请求体上限 64 MiB（安全网），超限网关直接返回 413 `request_too_large` |
-| `GET /v1/models` | Bearer（启用密钥时） | 模型列表（纯动态拉取，缓存 1h；失败返回空列表 + 5min 负缓存）；ID 写法随 `models.id_style`（默认 `cn:`，`slash` 时 `cn/`），可用 `?style=colon\|slash` 仅覆盖本次响应（调试/验证用）；每模型带 `context_length`/`max_output_tokens`（四级查找链：上游目录 → 内置知识表 → model.json 缓存 → models.dev）、`reasoning_supported_efforts`/`reasoning_default_effort` 思考档位及描述/标签/倍率等全字段（上游有返回时） |
+| `GET /v1/models` | Bearer（启用密钥时） | 模型列表（纯动态拉取，缓存 10m；失败返回空列表 + 5min 负缓存）；ID 写法随 `models.id_style`（默认 `cn:`，`slash` 时 `cn/`），可用 `?style=colon\|slash` 仅覆盖本次响应（调试/验证用）；每模型带 `context_length`/`max_output_tokens`（四级查找链：上游目录 → 内置知识表 → model.json 缓存 → models.dev）、`reasoning_supported_efforts`/`reasoning_default_effort` 思考档位及描述/标签/倍率等全字段（上游有返回时） |
 | `GET /status` | Bearer（启用密钥时） | 账号状态汇总 + 每账号详情（积分/冷却/熔断/在途/粘性/后台任务心跳）+ `model_locks`（按「域 + 模型」聚合的限流视图：可选 / 总数、锁定账号数、`state`、最早解锁与全池解锁时间、限流原因；无锁定为空） |
 | `GET /healthz` | 无 | 健康检查：有 healthy 且未占满账号返回 200，否则 503；响应带身份标识（见下） |
 
@@ -1370,7 +1371,7 @@ python3 scripts/tps-report.py --dir data/request-logs \
 {"healthy": 2, "total": 3, "service": "workbuddy2api"}
 ```
 
-响应同时带 `X-Service: workbuddy2api` 头。这两个身份标识用于区分**本网关**与同端口上可能残留的其他服务——对方即使返回 2xx 也不会带该字段 / 头，宿主探测据此避免"假成功"。
+响应同时带 `X-Service: workbuddy2api` 与 `X-Version: <appVersion>` 头。这两个身份标识用于区分**本网关**与同端口上可能残留的其他服务——对方即使返回 2xx 也不会带该字段 / 头，宿主探测据此避免"假成功"；部署脚本会同时校验版本。
 
 **宿主健康探测指引**：强校验（推荐）用 `/status` + `api_key`——只有持有正确 `api_key` 的本网关返回 200，其他服务返回 401 / 404；弱校验（不适合持 key 的负载均衡器）用 `/healthz` + `service` 字段判据（`/healthz` 恒无鉴权，`service == "workbuddy2api"` 才算命中本网关）。容器自带 `HEALTHCHECK` 用的就是弱校验（仅进程内自检，够用）。
 
@@ -1528,8 +1529,8 @@ ssh <server> 'cd ~/workbuddy2api-panel && sha256sum wb2api.new && ls -l deploy-w
 ssh <server> 'cd ~/workbuddy2api-panel && sudo env EXPECT=<sha256> VER=<x.y.z>-panel DRY_RUN=1 bash "$PWD/deploy-wb2api.sh"'
 
 # 4) 正式执行（脚本自己备份、替换、重启、健康检查，失败自动回滚）
-#    HEALTH_TIMEOUT 放到 120s：账本为空要先回填历史时，启动会久于默认 30s
-ssh <server> 'cd ~/workbuddy2api-panel && sudo env EXPECT=<sha256> VER=<x.y.z>-panel HEALTH_TIMEOUT=120 bash "$PWD/deploy-wb2api.sh"'
+#    HEALTH_TIMEOUT 放到 160s：账本为空要先回填历史，且崩溃恢复可能等锁
+ssh <server> 'cd ~/workbuddy2api-panel && sudo env EXPECT=<sha256> VER=<x.y.z>-panel HEALTH_TIMEOUT=160 bash "$PWD/deploy-wb2api.sh"'
 ssh <server> 'sudo cat ~/workbuddy2api-panel/deploy-last-status'   # 必须是本次时间戳的 SUCCESS
 ```
 
@@ -1540,11 +1541,11 @@ ssh <server> 'sudo cat ~/workbuddy2api-panel/deploy-last-status'   # 必须是�
 > 干跑与正式部署要用同一个用户（都加 `sudo`）：`deploy-last-status` 与日志是 `umask 077`，root 写过
 > 之后普通用户再干跑会 permission denied。
 > `/healthz` 是账号池 readiness：空池或全部冷却时返回 503，脚本会判失败并回滚——首次部署先登录；
-> 账本为空需要回填时启动会久一点，可加 `HEALTH_TIMEOUT=120`。
+> 账本为空需要回填或 auth pending 正在恢复时启动会久一点；脚本默认 `HEALTH_TIMEOUT=160`。
 
 > **架构不对的包会直接 `exec format error` 起不来**：x86_64（`linux-amd64`）与 ARM64（`linux-arm64`）的二进制不通用，换机器先 `uname -m`。
 
-`deploy-wb2api.sh` 的输入：`EXPECT`（新二进制 sha256，必填）、`VER`（版本串，必填）、`NEW`（默认 `./wb2api.new`）、`SERVICE`（默认 `workbuddy-panel`）、`BIN`（默认 `./wb2api`）。加上 `DRY_RUN=1` 时只校验 sha256 / 版本串，不动线上文件。脚本从 `wb2api.new` 替换 `wb2api`，会在同目录留下 `wb2api.bak-<时间戳>`；最终结果看 `deploy-last-status` 与 `deploy-<时间戳>.log`。若你的服务器使用别的二进制路径，务必显式传 `NEW` / `BIN`，不要假设目录布局。
+`deploy-wb2api.sh` 的输入：`EXPECT`（新二进制 sha256，必填）、`VER`（版本串，必填）、`VERIFY_KEY`（可选，设置后执行 `/status` 鉴权烟测）、`NEW`（默认 `./wb2api.new`）、`SERVICE`（默认 `workbuddy-panel`）、`BIN`（默认 `./wb2api`）。加上 `DRY_RUN=1` 时只校验 sha256 / 版本串，不动线上文件。脚本会备份二进制及 `auths/`、`data/`、`config.json`，并校验运行中服务的 `X-Service`（新版再校验 `X-Version`；回滚到 1.44 及更早版本时兼容其没有该头）；同时拒绝 `passthrough_ip=true`、`env_proxy=true` 以及服务环境中的 `HTTP(S)_PROXY` / `WB2A_PASSTHROUGH_IP`，避免回滚后重新透传代理信息。最终结果看 `deploy-last-status` 与 `deploy-<时间戳>.log`。若你的服务器使用别的二进制路径，务必显式传 `NEW` / `BIN`，不要假设目录布局。
 
 > 全自动「发版即部署」需要把服务器 SSH 私钥存进仓库 Secrets（如 `DEPLOY_SSH_KEY`）再加一个 deploy job；这一步涉及生产机凭据，**未默认开启**，需要时再单独加。
 
@@ -1554,7 +1555,7 @@ ssh <server> 'sudo cat ~/workbuddy2api-panel/deploy-last-status'   # 必须是�
 
 - **wb2api**（主服务）、**signin_bin**、**login**、**credit** + 脚本（`login.sh` / `signin.sh` / `credit.sh` / `scripts/probe_active.py`）
 - 以 `app` 用户（uid 10001）运行，`app/auths` 与 `app/data` 预建
-- 镜像内默认落 `config.example.json` 作为空配置（不含密钥），生产用挂载卷覆盖 `/app/config.json`
+- 镜像不预置空鉴权配置；首次启动自动生成 `/app/config.json` 并写入随机 `api_key`，生产可用挂载卷覆盖
 - 内置 `HEALTHCHECK`（`wget /healthz`，30s 间隔）
 
 账号 / 数据通过 `docker-compose.yml` 卷挂载持久化：`./auths`、`./data`、`./config.json`。

@@ -25,7 +25,7 @@
 | 日志 | `logging.request_archive_*`、`logging.request_client_info` | 请求元数据 JSONL，不含正文 / Authorization |
 | 冷却 | `cooldown.soft_rate`、`cooldown.soft_rate_max` | 软限流基数与指数退避封顶 |
 | 排程 | `schedule.*` | 六类 hourly 任务、余额刷新、补领清扫、夜间静默窗口、账号级抖动 |
-| 上游 | `upstream.*` | 超时、身份模式、UA、设备 token、IP 透传 |
+| 上游 | `upstream.*` | 超时、身份模式、UA、设备 token、`env_proxy`（默认直连；客户端 IP/反代头不透传） |
 | 功能开关 | `features.*` | 指纹清洗与 system→user 搬移兜底 |
 | 模型 | `models.hidden`、`models.id_style`、`models.realm_name_prefix` | 列表过滤、域前缀写法、显示名 |
 | 提示词 | `prompt.mode`、`prompt.file` | `passthrough` / `custom` / `append` |

@@ -1612,6 +1612,15 @@ func TestHealthzEmptyPool(t *testing.T) {
 	}
 }
 
+func TestHealthzVersionHeader(t *testing.T) {
+	h := NewHandler(Config{Pool: pool.New(""), Upstream: upstream.New(), Version: "1.45.0-panel"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
+	if got := rec.Header().Get("X-Version"); got != "1.45.0-panel" {
+		t.Fatalf("X-Version=%q", got)
+	}
+}
+
 // TestHealthz503WhenNoHealthy 所有账号禁用/冷却 → 503。
 func TestHealthz503WhenNoHealthy(t *testing.T) {
 	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999})

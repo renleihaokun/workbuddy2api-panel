@@ -22,6 +22,8 @@ scripts/check-docs.local.json
 # Build artifacts
 *.tmp
 *.tmp-*
+.go-cache/
+.go-path/
 __pycache__/
 
 # Backups (contains auth tokens)
@@ -51,7 +53,9 @@ SPEC.md
 *.zip
 server.exe
 .DS_Store
+/.release/
 
 # Deployment runtime artifacts
 deploy-*.log
 deploy-last-status
+*.data-backup-*.tar.gz

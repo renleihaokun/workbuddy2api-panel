@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -1543,5 +1544,14 @@ func TestStreamWithoutMarkupRepairIsUnchanged(t *testing.T) {
 	}
 	if base.Body.String() != disabled.Body.String() {
 		t.Fatalf("未声明 tools 时输出被改动\nbase=%s\ngot =%s", base.Body.String(), disabled.Body.String())
+	}
+}
+
+// SSE 单行必须有硬上限，不能让恶意上游用一行巨串把进程内存打满。
+func TestReadSSELineRejectsOversizedLine(t *testing.T) {
+	line := "data: " + strings.Repeat("x", maxSSELineBytes+1) + "\n"
+	_, err := ReadSSELine(bufio.NewReader(strings.NewReader(line)))
+	if !errors.Is(err, errSSELineTooLong) {
+		t.Fatalf("err=%v want errSSELineTooLong", err)
 	}
 }

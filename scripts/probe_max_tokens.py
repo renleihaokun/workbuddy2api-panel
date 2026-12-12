@@ -48,6 +48,7 @@ import socket
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -55,6 +56,24 @@ from pathlib import Path
 # 时输出 cn/model。本工具一律归一化为冒号形式再比对/落盘——探测契约键（面板
 # 「模型与档位」的实测列）因此恒为 realm:bare，不随列表风格变化。
 _REALM_SEP_RE = re.compile(r"^(cn|global)/")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """只允许同主机、且不降级 HTTPS 的重定向，避免 Bearer 被带到第三方。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(newurl)
+        if new.scheme not in ("http", "https") or new.hostname != old.hostname or new.port != old.port:
+            raise urllib.error.HTTPError(req.full_url, code, "blocked unsafe redirect", headers, fp)
+        if old.scheme == "https" and new.scheme != "https":
+            raise urllib.error.HTTPError(req.full_url, code, "blocked HTTPS downgrade redirect", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _SafeRedirectHandler()
+)
 
 
 def canon_model_id(mid: str) -> str:
@@ -87,7 +106,7 @@ def fetch_models(base: str, key: str, timeout: int = 20):
     url = base.rstrip("/") + "/models"
     req = urllib.request.Request(url, headers={
         "Authorization": f"Bearer {key}", "x-api-key": key, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _OPENER.open(req, timeout=timeout) as r:
         data = json.loads(r.read().decode("utf-8"))
     items = data.get("data") if isinstance(data, dict) else data
     out = []
@@ -123,7 +142,7 @@ def probe_once(base: str, key: str, model: str, max_tokens: int, prompt: str, ti
     reasoning = None
     finish = None
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _OPENER.open(req, timeout=timeout) as r:
             buf = ""
             while True:
                 piece = r.read(8192)

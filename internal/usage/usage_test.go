@@ -758,3 +758,33 @@ func TestFoldHoursOver72h(t *testing.T) {
 		t.Fatal("73h rolling window must fold to daily points")
 	}
 }
+
+// TestFlushFailureKeepsDirtyAndRetries 写失败后 dirty 不能丢，下一轮 Save 必须补上。
+func TestFlushFailureKeepsDirtyAndRetries(t *testing.T) {
+	base := t.TempDir()
+	blocker := filepath.Join(base, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(blocker, "usage.json")
+	r := New(path)
+	r.Add(time.Now(), "cn", "u1", "m", Delta{HasPromptTokens: true, PromptTokens: 1}, true)
+	r.Save() // 父路径是普通文件，MkdirAll 失败；dirty 必须恢复
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("写失败路径不应出现文件")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(blocker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.Save()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("重试后没有落盘: %v", err)
+	}
+	if !strings.Contains(string(raw), `"buckets"`) {
+		t.Fatalf("落盘内容异常: %s", raw)
+	}
+}

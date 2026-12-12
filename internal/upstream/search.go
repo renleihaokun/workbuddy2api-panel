@@ -89,8 +89,8 @@ type SearchOutcome struct {
 // WorkBuddy 桌面端，chat 一直用 ChatHeaders 那套；若搜索另发一套精简头，上游会看到
 // 「同一账号同一时段存在两种不同客户端指纹」，反而更像异常。故搜索 = 桌面端头族
 // + 搜索特有的三项覆盖。
-func (c *Client) SearchHeaders(req *http.Request, a *auth.Auth, clientIP string, meta ChatMeta) {
-	c.ChatHeaders(req, a, clientIP, meta)
+func (c *Client) SearchHeaders(req *http.Request, a *auth.Auth, meta ChatMeta) {
+	c.ChatHeaders(req, a, meta)
 	req.Header.Set("Accept", "application/json")
 	// 官方搜索 Content-Type 带 charset（MediaType.APPLICATION_JSON_UTF8）。
 	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
@@ -147,7 +147,7 @@ func (c *Client) Search(ctx context.Context, a *auth.Auth, query string, maxResu
 	if err != nil {
 		return nil, err
 	}
-	c.SearchHeaders(req, a, "", meta)
+	c.SearchHeaders(req, a, meta)
 	return c.doSearch(req)
 }
 

@@ -70,4 +70,3 @@ func TestNoWb2apiInOutboundEventsAndHardwareVaries(t *testing.T) {
 		t.Errorf("16 个不同 UID 硬件画像完全相同（%d 组合）", len(combos))
 	}
 }
-

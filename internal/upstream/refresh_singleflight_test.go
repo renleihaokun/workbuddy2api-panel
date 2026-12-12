@@ -137,8 +137,8 @@ func TestRefreshAdoptsNewerDiskTokenAfterSessionDead(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seen) != 2 || seen[0] != "rt0" || seen[1] != "rt-disk" {
-		t.Errorf("refresh attempts = %v, want [rt0 rt-disk]", seen)
+	if len(seen) != 1 || seen[0] != "rt-disk" {
+		t.Errorf("refresh attempts = %v, want [rt-disk] (disk token adopted before network)", seen)
 	}
 }
 
@@ -171,6 +171,56 @@ func TestRefreshDoesNotRetryWhenDiskTokenUnchanged(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&hits); got != 1 {
 		t.Errorf("refresh attempts = %d, want 1 (no retry when disk token unchanged)", got)
+	}
+}
+
+// TestAdoptNewerTokensDoesNotRollbackUnpersistedRotation 覆盖“上游已经轮换成功，
+// 但主文件落盘失败”的场景：磁盘仍是旧基线，内存里的新 RT 必须保留；只有磁盘
+// 摘要确实变了（另一个进程写入）才允许采纳。
+func TestAdoptNewerTokensDoesNotRollbackUnpersistedRotation(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "uid-a.json")
+	oldDisk := []byte(`{"auth":{"accessToken":"at-old","refreshToken":"rt-old","expiresAt":1,"domain":"copilot.tencent.com","realm":"cn"},"account":{"uid":"uid-a"}}`)
+	if err := os.WriteFile(fp, oldDisk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := auth.Parse(oldDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.FilePath = fp
+	a.AccessToken, a.RefreshToken = "at-new-unpersisted", "rt-new-unpersisted"
+
+	if adoptNewerTokensFromDisk(a) {
+		t.Fatal("unchanged disk baseline must not be adopted over newer in-memory RT")
+	}
+	if a.RefreshToken != "rt-new-unpersisted" {
+		t.Fatalf("unpersisted RT rolled back to disk: %q", a.RefreshToken)
+	}
+
+	metadataDisk := []byte(`{"auth":{"accessToken":"at-old","refreshToken":"rt-old","expiresAt":1,"domain":"copilot.tencent.com","realm":"cn"},"account":{"uid":"uid-a","nickname":"changed"},"proxy":"keep"}`)
+	if err := os.WriteFile(fp, metadataDisk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if adoptNewerTokensFromDisk(a) {
+		t.Fatal("metadata-only disk change must not roll back unpersisted RT")
+	}
+	if !a.FileBaselineMatches(metadataDisk) {
+		t.Fatal("metadata-only disk change should advance CAS baseline")
+	}
+	if a.RefreshToken != "rt-new-unpersisted" {
+		t.Fatalf("RT rolled back by metadata-only disk write: %q", a.RefreshToken)
+	}
+
+	newDisk := []byte(`{"auth":{"accessToken":"at-external","refreshToken":"rt-external","expiresAt":2,"domain":"copilot.tencent.com","realm":"cn"},"account":{"uid":"uid-a"}}`)
+	if err := os.WriteFile(fp, newDisk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !adoptNewerTokensFromDisk(a) {
+		t.Fatal("changed disk token should be adopted")
+	}
+	if a.RefreshToken != "rt-external" {
+		t.Fatalf("external RT not adopted: %q", a.RefreshToken)
 	}
 }
 

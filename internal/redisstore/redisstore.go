@@ -1,7 +1,7 @@
 // Package redisstore 封装 Upstash（Redis）持久化，并提供内存降级（Noop）。
 //
 // 设计约束：Upstash 走公网 TLS，单次 RTT 可能 50~300ms，因此所有写操作都是
-// fire-and-forget（后台 goroutine + 失败仅 debug 日志），读操作只发生在启动时
+// fire-and-forget（后台 worker + 失败仅 debug 日志），读操作只发生在启动时
 // （加载粘性会话镜像、恢复冷却/熔断快照）。内存为主、Redis 为辅。
 //
 // 未配置 url / 连接失败时降级为 Noop：一切功能照常工作（纯内存模式），
@@ -13,6 +13,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -21,9 +22,9 @@ import (
 // keyTTL 粘性会话镜像 + 状态快照的默认 TTL（redis 侧兜底，防脏数据长期滞留）。
 const keyTTL = 7 * 24 * time.Hour
 
-// writeConcurrencyLimit fire-and-forget 异步写的在途上限（发现 4：写 goroutine
-// 无信号量限制，高写入速率下可瞬时堆积）。超过的排队不丢弃——写语义不变（见 goWrite）。
-const writeConcurrencyLimit = 8
+// pendingWriteLimit 待写 key 的硬上限。同一 key 只保留最后一次操作，
+// 因此高写入速率不会无限堆积 goroutine 或旧值。
+const pendingWriteLimit = 2048
 
 // Store 只放本期需要的方法。上下文由实现内部构造（读操作配短超时，写操作 fire-and-forget）。
 type Store interface {
@@ -38,9 +39,7 @@ type Store interface {
 	SaveState(data []byte)
 	// LoadState 读池状态快照；仅在启动时调用（同步）。
 	LoadState() ([]byte, bool)
-	// Close 关停 Store：Upstash 等待已提交的异步写全部执行完再关底层连接
-	// （停机语义：最后一笔 Redis 镜像必须写完），之后新提交的写直接丢弃；幂等。
-	// Noop 为空操作。进程退出前在 pool.Close() 之后调用。
+	// Close 关停 Store：等待已提交的异步写全部执行完再关底层连接（幂等）。
 	Close() error
 }
 
@@ -78,18 +77,14 @@ func New(url, token string) Store {
 		return Noop{}
 	}
 	log.Printf("[redisstore] upstash 已连接 (addr=%s)", opt.Addr)
-	return &Upstash{
-		client: client,
-		sem:    make(chan struct{}, writeConcurrencyLimit),
-		done:   make(chan struct{}),
-	}
+	return newUpstash(client)
 }
 
 // normalizeURL 把 url+token 归一化为可直接 ParseURL 的完整 rediss:// URL。
 // 若 url 本身已含 scheme（rediss://、redis://、https://...upstash.io 等）：
 //   - rediss:// 或 redis:// 原样返回（已是完整连接串）
 //   - 其余（如 https://xxx.upstash.io）剥掉 "://" 前缀只取 host，再按
-//     "rediss://default:<token>@<host>:6379" 组装
+//     rediss://default:<token>@<host>:6379 组装
 func normalizeURL(url, token string) string {
 	if len(url) >= 8 && (url[:8] == "rediss:/" || url[:7] == "redis:/") {
 		return url
@@ -101,91 +96,183 @@ func normalizeURL(url, token string) string {
 	return "rediss://default:" + token + "@" + host + ":6379"
 }
 
-// Upstash 真实现：redis.Client 封装。
+type writeKind uint8
+
+const (
+	writeSetBind writeKind = iota + 1
+	writeDelBind
+	writeState
+)
+
+type pendingWrite struct {
+	kind writeKind
+	key  string
+	uid  string
+	ttl  time.Duration
+	data []byte
+}
+
+// Upstash 真实现：单 worker + per-key latest-value 队列。
 //
-// 写并发上限（发现 4）：三个异步写共享 sem（cap=writeConcurrencyLimit 的信号量），
-// 在途写超过上限时新写排队不丢弃——语义仍是 fire-and-forget，只是把"无限堆积"
-// 收敛为"有界排队"。Close 前已提交的写（含排队中）保证执行完，Close 后新提交
-// 的写直接丢弃。
+// 旧实现每次写都启动一个 goroutine，再用 sem 限制“同时在跑的写”；排队 goroutine
+// 本身没有上限，而且 SetBind/DelBind 的执行顺序不可控，旧值可能覆盖新值。现在
+// 同一 key 只保留最后一次操作，worker 按批执行，最终状态一定是最新操作。
 type Upstash struct {
 	client *redis.Client
-	// sem 写信号量（有界在途写）。cap=1 时退化为串行写，供测试观察调度语义。
-	sem chan struct{}
-	// done 关停标志（Close 关闭）。sem 与 done 由 New 初始化；测试可直接构造
-	//（client=nil，goWrite/Close 不触网络）。
-	done chan struct{}
-	// closeOnce 保证 Close 幂等（多次调用只关一次 done channel）。
-	closeOnce sync.Once
-	// submitMu 收窄 goWrite 的提交/关停竞态：goWrite 先登记 wg 再查 done，
-	// Close 先关 done 再等 wg——两侧互斥后，「Close 前提交的写必然执行」
-	// 不再依赖 goroutine 调度时序（83d18ae 原版存在窗口：排队写在 Close
-	// 关 done 之后才跑到检查点会被误丢，close_test.go:138 稳定复现）。
-	submitMu sync.Mutex
-	// wg 已提交未完成的写（Close 排空用）。
-	wg sync.WaitGroup
+
+	// writeHook 仅测试注入；生产为 nil。放在 worker 外可见，测试在首次 enqueue
+	// 前赋值即可，不参与生产并发路径。
+	writeHook func(pendingWrite)
+
+	mu         sync.Mutex
+	pending    map[string]pendingWrite
+	closed     bool
+	dropped    atomic.Uint64
+	wake       chan struct{}
+	done       chan struct{}
+	workerDone chan struct{}
+	initOnce   sync.Once
 }
 
-// goWrite 以 fire-and-forget 方式执行 fn：写槽（sem）有界并发，Close 前提交的写
-// 必然执行（停机镜像完整性），Close 后提交的写直接丢弃（进程已在退出）。
-func (u *Upstash) goWrite(fn func()) {
-	u.closeOnceGuard()
-	u.submitMu.Lock()
-	u.wg.Add(1)
-	select {
-	case <-u.done:
-		u.submitMu.Unlock()
-		u.wg.Done() // 关停后提交的写：登记即撤销，直接丢弃
+func newUpstash(client *redis.Client) *Upstash {
+	u := &Upstash{client: client}
+	u.initOnce.Do(func() {
+		u.pending = make(map[string]pendingWrite)
+		u.wake = make(chan struct{}, 1)
+		u.done = make(chan struct{})
+		u.workerDone = make(chan struct{})
+		go u.run()
+	})
+	return u
+}
+
+// ensureInit 兼容测试直接构造 &Upstash{} 的路径。
+func (u *Upstash) ensureInit() {
+	if u == nil {
 		return
+	}
+	u.initOnce.Do(func() {
+		if u.pending == nil {
+			u.pending = make(map[string]pendingWrite)
+		}
+		if u.wake == nil {
+			u.wake = make(chan struct{}, 1)
+		}
+		if u.done == nil {
+			u.done = make(chan struct{})
+		}
+		if u.workerDone == nil {
+			u.workerDone = make(chan struct{})
+		}
+		go u.run()
+	})
+}
+
+func (u *Upstash) enqueue(w pendingWrite) {
+	if u == nil {
+		return
+	}
+	u.ensureInit()
+	u.mu.Lock()
+	if u.closed {
+		u.mu.Unlock()
+		return
+	}
+	key := pendingKey(w)
+	if _, exists := u.pending[key]; !exists && len(u.pending) >= pendingWriteLimit {
+		n := u.dropped.Add(1)
+		if n == 1 || n%1000 == 0 {
+			log.Printf("[redisstore] WARN: pending writes full, dropped=%d", n)
+		}
+		u.mu.Unlock()
+		return
+	}
+	u.pending[key] = w
+	u.mu.Unlock()
+	select {
+	case u.wake <- struct{}{}:
 	default:
 	}
-	u.submitMu.Unlock()
-	go func() {
-		defer u.wg.Done()
-		// 只阻塞抢写槽，不检查 done：此处若select done，已阻塞排队的写会在
-		// close(done) 唤醒时全部走丢弃分支（selrand5 实测 100%），「Close 前
-		// 提交的写（含排队中）必然执行」的契约被内部检查破坏——close_test.go:138
-		// 因此间歇失败（约 20%：取决于 write-1/write-2 谁先抢到唯一槽）。丢弃
-		// 语义已由提交点（submitMu 下的 done 检查）唯一承担；此处提交已冻结在
-		// wg 中，Close 的 wg.Wait 必然等到它执行完。
-		u.sem <- struct{}{}
-		defer func() { <-u.sem }()
-		fn()
-	}()
 }
 
-// closeOnceGuard 防零值 Upstash（未经 New 构造）在 goWrite/Close 上 nil-map 式崩溃：
-// sem/done 为 nil 时补建（cap=1）。仅测试会走到该路径。
-func (u *Upstash) closeOnceGuard() {
-	if u.sem == nil || u.done == nil {
-		u.sem = make(chan struct{}, 1)
-		u.done = make(chan struct{})
+func pendingKey(w pendingWrite) string {
+	if w.kind == writeState {
+		return "state"
+	}
+	return "bind|" + w.key
+}
+
+func (u *Upstash) run() {
+	defer close(u.workerDone)
+	for {
+		select {
+		case <-u.wake:
+			u.drain()
+		case <-u.done:
+			u.drain()
+			return
+		}
 	}
 }
 
-// Close 等待已提交的异步写全部执行完毕，再关底层 redis 连接；幂等。
-// 之后新提交的写直接丢弃（goWrite 的 done 检查）。停机路径在 pool.Close() 后调用：
-// pool 的最后一次 Flush→SaveState 已提交，本方法保证它写完才返回。
+func (u *Upstash) drain() {
+	for {
+		u.mu.Lock()
+		if len(u.pending) == 0 {
+			u.mu.Unlock()
+			return
+		}
+		batch := u.pending
+		u.pending = make(map[string]pendingWrite)
+		u.mu.Unlock()
+		for _, w := range batch {
+			u.execute(w)
+		}
+	}
+}
+
+func (u *Upstash) execute(w pendingWrite) {
+	if u.writeHook != nil {
+		u.writeHook(w)
+		return
+	}
+	if u.client == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	switch w.kind {
+	case writeSetBind:
+		if err := u.client.Set(ctx, bindKey(w.key), w.uid, w.ttl).Err(); err != nil {
+			log.Printf("[redisstore] debug: SetBind %s: %v", w.key, err)
+		}
+	case writeDelBind:
+		if err := u.client.Del(ctx, bindKey(w.key)).Err(); err != nil {
+			log.Printf("[redisstore] debug: DelBind %s: %v", w.key, err)
+		}
+	case writeState:
+		if err := u.client.Set(ctx, stateKey, w.data, keyTTL).Err(); err != nil {
+			log.Printf("[redisstore] debug: SaveState: %v", err)
+		}
+	}
+}
+
 func (u *Upstash) Close() error {
-	u.closeOnceGuard()
-	// 先关 done 再等 wg：与 goWrite 的 submitMu 互斥后，此时「已提交的写」集合
-	// 已冻结（此后新提交的直接丢弃），wg.Wait 排空即覆盖在途 + 排队两层——
-	// 原 sem 探测法在排队写尚未跑到抢槽点时会误判已排空（83d18ae 竞态）。
-	u.submitMu.Lock()
-	u.closeOnce.Do(func() { close(u.done) })
-	u.submitMu.Unlock()
-	done := make(chan struct{})
-	go func() { u.wg.Wait(); close(done) }()
+	if u == nil {
+		return nil
+	}
+	u.ensureInit()
+	u.mu.Lock()
+	if !u.closed {
+		u.closed = true
+		close(u.done)
+	}
+	u.mu.Unlock()
 	select {
-	case <-done:
+	case <-u.workerDone:
 	case <-time.After(10 * time.Second):
-		// 兜底超时（单写上限 5s，10s 富余）：卡死的写不应阻塞进程退出。
 		log.Printf("[redisstore] WARN: Close 等待在途写超时，放弃（镜像可能未写完）")
 	}
-	return u.closeClient()
-}
-
-// closeClient 关底层 redis 连接（client 为 nil——测试构造——时跳过）。
-func (u *Upstash) closeClient() error {
 	if u.client == nil {
 		return nil
 	}
@@ -199,39 +286,24 @@ func (u *Upstash) SetBind(key, uid string, ttl time.Duration) {
 	if ttl <= 0 {
 		ttl = keyTTL
 	}
-	u.goWrite(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := u.client.Set(ctx, bindKey(key), uid, ttl).Err(); err != nil {
-			log.Printf("[redisstore] debug: SetBind %s: %v", key, err)
-		}
-	})
+	u.enqueue(pendingWrite{kind: writeSetBind, key: key, uid: uid, ttl: ttl})
 }
 
 // DelBind 异步删除粘性会话绑定。
 func (u *Upstash) DelBind(key string) {
-	u.goWrite(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := u.client.Del(ctx, bindKey(key)).Err(); err != nil {
-			log.Printf("[redisstore] debug: DelBind %s: %v", key, err)
-		}
-	})
+	u.enqueue(pendingWrite{kind: writeDelBind, key: key})
 }
 
 // SaveState 异步写池状态 JSON 快照。
 func (u *Upstash) SaveState(data []byte) {
-	u.goWrite(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := u.client.Set(ctx, stateKey, data, keyTTL).Err(); err != nil {
-			log.Printf("[redisstore] debug: SaveState: %v", err)
-		}
-	})
+	u.enqueue(pendingWrite{kind: writeState, key: stateKey, data: append([]byte(nil), data...)})
 }
 
 // LoadState 同步读池状态快照。
 func (u *Upstash) LoadState() ([]byte, bool) {
+	if u == nil || u.client == nil {
+		return nil, false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 	defer cancel()
 	v, err := u.client.Get(ctx, stateKey).Bytes()
@@ -244,6 +316,9 @@ func (u *Upstash) LoadState() ([]byte, bool) {
 // LoadBinds 全量读取粘性会话绑定（SCAN bind:* 前缀）。
 func (u *Upstash) LoadBinds() map[string]string {
 	out := map[string]string{}
+	if u == nil || u.client == nil {
+		return out
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 	defer cancel()
 	iter := u.client.Scan(ctx, 0, bindPrefix+"*", 200).Iterator()

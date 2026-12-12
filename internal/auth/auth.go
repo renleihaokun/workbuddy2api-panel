@@ -3,7 +3,9 @@
 package auth
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,6 +48,36 @@ type Auth struct {
 	// 手写扁平形 auth 文件可直接写 "device_token": "..."；插件 OAuth 嵌套形
 	// 顶层 device_token 也会被解析（与桌面端共用状态文件的部署方式）。
 	DeviceToken string
+
+	// baseHash 是本实例最近一次从磁盘读入/成功写出的文件内容摘要。SaveAtomic
+	// 用它做 compare-and-swap：若另一个进程已改写同一文件，拒绝用旧内存快照覆盖。
+	baseHash [sha256.Size]byte
+	hasBase  bool
+	// baseRefreshToken 是 baseHash 对应磁盘快照里的 RT。metadata-only 写入会让
+	// 文件 hash 变化但 RT 不变；靠这个值区分“旧盘换了备注”和“别处换了新票”。
+	baseRefreshToken string
+	// expectedDiskRefreshToken 是登录/重登/导入开始时的磁盘 RT。force 合并写
+	// 只允许覆盖这个 RT；若期间服务端已经 refresh 写回新 RT，则拒绝覆盖。
+	expectedDiskRefreshToken string
+	// requireExistingFile 表示登录/导入开始时已有一份账号文件；若它随后被
+	// 面板删除，force 写不得把账号重新创建出来。
+	requireExistingFile bool
+
+	// removing 在面板发起删号、等待跨进程锁期间置位。refresh 在真正消费 RT 前
+	// 检查它，避免删号请求等待锁时又被新一轮刷新抢回锁。
+	removing atomic.Bool
+}
+
+// ErrAuthFileChanged 表示 auth 文件在本次保存前已被其他进程改写或删除。
+// 调用方应重新加载凭证；不能忽略后重试旧内存快照。
+var ErrAuthFileChanged = errors.New("auth file changed since it was loaded")
+
+const authPendingSuffix = ".pending"
+
+type authPending struct {
+	BaseHash         string         `json:"base_hash,omitempty"`
+	BaseRefreshToken string         `json:"base_refresh_token,omitempty"`
+	Doc              map[string]any `json:"doc"`
 }
 
 // Lock 供同进程内其他包（upstream.RefreshToken）在改写 Auth 字段期间加锁。
@@ -102,6 +135,32 @@ func (a *Auth) RefreshTokenValue() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.RefreshToken
+}
+
+// SetRemoving 标记该账号正在被删除。刷新路径在消费 RT 前会检查此标记；
+// 删除失败时调用方必须清除它，恢复账号正常刷新。
+func (a *Auth) SetRemoving(v bool) {
+	if a != nil {
+		a.removing.Store(v)
+	}
+}
+
+// Removing 报告该账号是否正在删除。
+func (a *Auth) Removing() bool {
+	return a != nil && a.removing.Load()
+}
+
+// FileBaselineMatches 判断 raw 是否仍是本实例最近一次读入/写出的磁盘快照。
+// 刷新落盘失败时，内存里的新 RT 已领先于旧盘；下一次刷新不能把旧盘无条件
+// 采纳回来，否则有效的新票会被覆盖。
+func (a *Auth) FileBaselineMatches(raw []byte) bool {
+	if a == nil {
+		return false
+	}
+	sum := sha256.Sum256(raw)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.hasBase && a.baseHash == sum
 }
 
 // globalEnabled 全局开关：global realm 是否路由（D5 双保险）。
@@ -385,62 +444,93 @@ func Parse(raw []byte) (*Auth, error) {
 	if strings.TrimSpace(a.AccessToken) == "" {
 		return nil, fmt.Errorf("parse_error: missing accessToken")
 	}
+	a.baseHash = sha256.Sum256(raw)
+	a.hasBase = true
+	a.baseRefreshToken = a.RefreshToken
 	return &a, nil
 }
 
-// SaveAtomic 以嵌套形原子写回 FilePath（tmp + rename），保持嵌套形（插件可读）格式。
+// SaveAtomic 以合并语义原子写回 FilePath（tmp + rename）：只覆盖 auth/account，
+// 保留未知顶层键与段内手写键；扁平形文件继续保持扁平形。
 // 全程持 a.mu：防止与 RefreshToken 修改 token 字段并发，杜绝写回半更新。
 // 防御：accessToken 为空时拒绝写回，避免误用空凭证覆盖有效文件。
 func (a *Auth) SaveAtomic() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if strings.TrimSpace(a.AccessToken) == "" {
-		return fmt.Errorf("save refused: empty accessToken (uid=%s)", a.UID)
-	}
-	if a.FilePath == "" {
-		return fmt.Errorf("no FilePath set")
-	}
-	return a.writeDocLocked(a.docLocked())
+	// 刷新成功后上游已经轮换 RT；写盘失败不能只报错一次。给磁盘抖动、短时
+	// 文件锁占用和容器卷瞬时不可用一个约 16s 的恢复窗口，再向上层返回错误。
+	// 持久磁盘满/只读仍需上层告警并人工修复，但不会因为几百毫秒抖动直接丢新票。
+	return a.saveMergedWithRetry(false)
 }
 
-// docLocked 构造本包权威的凭证文档（嵌套形，插件 OAuth 输出的形状）。
-// 调用方必须已持 a.mu。
-func (a *Auth) docLocked() map[string]any {
-	doc := map[string]any{
-		"auth": map[string]any{
-			"accessToken":  a.AccessToken,
-			"refreshToken": a.RefreshToken,
-			"expiresAt":    a.ExpiresAt,
-			"domain":       a.Domain,
-			"realm":        a.realm,
-		},
-		"account": map[string]any{
-			"uid":          a.UID,
-			"enterpriseId": a.EnterpriseID,
-			"nickname":     a.Nickname,
-		},
+func (a *Auth) saveMergedWithRetry(force bool) error {
+	delays := []time.Duration{0, 100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
+	var err error
+	for i, delay := range delays {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		err = a.saveMergedLocked(force)
+		if err == nil || !shouldRetryAuthSave(err) {
+			return err
+		}
+		if i == len(delays)-1 {
+			break
+		}
 	}
-	// DeviceToken 非空才写回顶层 device_token：避免在无该字段的旧文件里引入空键
-	// （保持与插件 OAuth 输出形状一致，插件读取忽略未知键）。
-	if a.DeviceToken != "" {
-		doc["device_token"] = a.DeviceToken
-	}
-	return doc
+	return err
 }
 
-// SaveAtomicMerged 以「合并」语义原子写回：保留文件里本包不认识的顶层键
-// （device_token / proxy / weight / 手写备注…），只覆盖 auth 与 account 两段。
-//
-// 为什么需要它（同类现场，issue #210/#187 同款）：登录 / 导入 / 重登都是「按上游响应
-// 重建整份文件」。直接 SaveAtomic 会把用户手写的 device_token（设备风控凭据）静默
-// 清掉——上游看到设备形态降级，属于「重登把好好的号重登坏了」；proxy/weight 同理。
-//
-// 形态兼容：文件是扁平形（凭证在顶层，Parse 的第二种形态）时按扁平形合并，
-// 不擅自改成嵌套形——形态突变会让排障和插件读取都变难。
-//
-// 副作用：合并后若内存里没有 device_token 而文件里有，会同步回 a.DeviceToken，
-// 否则后续 refresh 走 SaveAtomic 时又会把它写没（这是"合并写"必须闭环的一步）。
+// SaveAtomicMerged 是 SaveAtomic 的兼容别名：两条路径现在都使用合并写。
+// 保留这个名字是因为登录/导入/重登代码已经按“合并写”的语义调用它。
 func (a *Auth) SaveAtomicMerged() error {
+	// 登录/导入拿到的新 RT 同样不能因 5s 锁等待或一次写盘抖动而丢失。
+	return a.saveMergedWithRetry(true)
+}
+
+// SaveAtomicLocked 在调用方已持有 AcquireFileLockWait 的锁时执行保存。
+// 仅用于 refresh 将“网络轮换 + 落盘”放在同一跨进程临界区内的路径。
+func (a *Auth) SaveAtomicLocked() error {
+	delays := []time.Duration{0, 100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
+	var err error
+	for _, delay := range delays {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		err = a.saveMergedDocLocked(false)
+		if err == nil || !shouldRetryAuthSave(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func shouldRetryAuthSave(err error) bool {
+	if err == nil || errors.Is(err, ErrAuthFileChanged) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, permanent := range []string{
+		"not valid json", "not a json object", "permission denied", "read-only file system",
+		"empty accesstoken", "no filepath", "no loaded baseline",
+	} {
+		if strings.Contains(msg, permanent) {
+			return false
+		}
+	}
+	return true
+}
+
+// saveMergedLocked 读取现有文件，只覆盖 auth/account 两段，保留未知键。
+// 读取失败或 JSON 损坏时拒绝覆盖，避免把用户手写的 proxy/weight/备注洗掉。
+func (a *Auth) saveMergedLocked(force bool) error {
+	unlock, err := acquireAuthFileLock(a.FilePath, authLockWait)
+	if err != nil {
+		return authWriteError(a.FilePath, fmt.Errorf("save refused: %w", err))
+	}
+	defer unlock()
+	return a.saveMergedDocLocked(force)
+}
+
+func (a *Auth) saveMergedDocLocked(force bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if strings.TrimSpace(a.AccessToken) == "" {
@@ -450,12 +540,47 @@ func (a *Auth) SaveAtomicMerged() error {
 		return fmt.Errorf("no FilePath set")
 	}
 	doc := map[string]any{}
-	if raw, err := os.ReadFile(a.FilePath); err == nil {
-		var existing map[string]any
-		if json.Unmarshal(raw, &existing) == nil && existing != nil {
-			doc = existing
+	pendingBaseHash := ""
+	pendingBaseRefreshToken := ""
+	existingRaw, readErr := os.ReadFile(a.FilePath)
+	if readErr == nil {
+		// pending 的基线必须取“本次实际读取到的磁盘内容”，不能只信内存
+		// baseHash。显式登录/导入走 force 合并时，内存对象可能还没有基线；
+		// 若 journal 写完后进程崩溃，RecoverPending 仍应能正确恢复新凭证。
+		existingSum := sha256.Sum256(existingRaw)
+		pendingBaseHash = hex.EncodeToString(existingSum[:])
+		if !force {
+			if !a.hasBase {
+				return fmt.Errorf("save refused: %w (no loaded baseline)", ErrAuthFileChanged)
+			}
+			if got := sha256.Sum256(existingRaw); got != a.baseHash {
+				return ErrAuthFileChanged
+			}
 		}
-		// 读失败/坏 JSON：退化为新建（与 SaveAtomic 等价）。坏文件本来也读不回字段。
+		var existing map[string]any
+		if err := json.Unmarshal(existingRaw, &existing); err != nil {
+			return fmt.Errorf("save refused: existing auth file is not valid JSON: %w", err)
+		}
+		if existing == nil {
+			return errors.New("save refused: existing auth file is not a JSON object")
+		}
+		doc = existing
+		pendingBaseRefreshToken = refreshTokenFromDoc(existing)
+		if a.expectedDiskRefreshToken != "" {
+			existingRT := pendingBaseRefreshToken
+			if existingRT != "" && existingRT != a.expectedDiskRefreshToken && existingRT != a.RefreshToken {
+				return fmt.Errorf("%w: refresh token changed during login/import", ErrAuthFileChanged)
+			}
+		}
+	} else if !errors.Is(readErr, fs.ErrNotExist) {
+		return fmt.Errorf("save refused: read existing auth file: %w", readErr)
+	} else if a.requireExistingFile {
+		// 登录/导入开始时文件存在，期间被删除：这不是“新建账号”，不得 force 复活。
+		return fmt.Errorf("%w: auth file was removed during login/import", ErrAuthFileChanged)
+	} else if a.hasBase && !force {
+		// 已知文件被删除：旧实例不得把它重新创建（典型场景：面板删号后，
+		// 正在途的昵称同步/refresh 返回）。显式登录/导入走 SaveAtomicMerged。
+		return ErrAuthFileChanged
 	}
 	_, nested := doc["auth"]
 	flat := !nested && doc["accessToken"] != nil
@@ -495,30 +620,334 @@ func (a *Auth) SaveAtomicMerged() error {
 		// 文件里有、内存里没有 → 同步回内存，供后续 refresh 的 SaveAtomic 保留。
 		a.DeviceToken = dt
 	}
-	if err := a.writeDocLocked(doc); err != nil {
+	// write-ahead journal：主文件写失败/进程在中途被杀时，下次 LoadDir 可以
+	// 在摘要仍匹配的前提下恢复这份新凭证。日志权限同为 0600。
+	pending := authPending{Doc: doc, BaseRefreshToken: pendingBaseRefreshToken}
+	pending.BaseHash = pendingBaseHash
+	if pendingRaw, err := json.MarshalIndent(pending, "", "  "); err == nil {
+		if err := atomicfile.Write(a.FilePath+authPendingSuffix, pendingRaw, 0o600); err != nil {
+			log.Printf("auth: 写恢复日志 %s 失败（继续尝试主文件）: %v", a.FilePath+authPendingSuffix, err)
+		}
+	}
+	raw, err := a.writeDocLocked(doc)
+	if err != nil {
 		return err
 	}
+	_ = os.Remove(a.FilePath + authPendingSuffix)
+	a.baseHash = sha256.Sum256(raw)
+	a.hasBase = true
+	a.baseRefreshToken = a.RefreshToken
+	a.expectedDiskRefreshToken = ""
+	a.requireExistingFile = false
 	return nil
+}
+
+// MarkFileBaseline 在调用方刚刚从磁盘采纳了较新的凭证后更新 CAS 基线。
+// raw 必须是实际读到并已同步到 a 的文件内容。
+func (a *Auth) MarkFileBaseline(raw []byte) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.baseHash = sha256.Sum256(raw)
+	a.hasBase = true
+	a.expectedDiskRefreshToken = ""
+	a.requireExistingFile = false
+	if disk, err := Parse(raw); err == nil {
+		a.baseRefreshToken = disk.RefreshToken
+	} else {
+		a.baseRefreshToken = a.RefreshToken
+	}
+}
+
+// BaselineRefreshToken 返回最近一次确认的磁盘快照 RT。metadata-only 并发写时
+// 文件 hash 会变，但 RT 仍是这个值，刷新路径据此拒绝把内存新票回滚。
+func (a *Auth) BaselineRefreshToken() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.baseRefreshToken
+}
+
+// SetExpectedDiskRefreshToken 记录登录/导入开始时的磁盘 RT，供 force 合并写
+// 做“只覆盖我看到的旧票”保护。空值表示不设限（仅保留给测试/新建文件）。
+func (a *Auth) SetExpectedDiskRefreshToken(rt string) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.expectedDiskRefreshToken = rt
+	a.mu.Unlock()
+}
+
+// SetRequireExistingFile 标记本次写盘必须覆盖已有文件，不能把删号后的文件重建。
+func (a *Auth) SetRequireExistingFile(v bool) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.requireExistingFile = v
+	a.mu.Unlock()
 }
 
 // writeDocLocked 把 doc 原子写到 FilePath（tmp + rename，0600）。
 // 调用方必须已持 a.mu。
-func (a *Auth) writeDocLocked(doc map[string]any) error {
+func (a *Auth) writeDocLocked(doc map[string]any) ([]byte, error) {
 	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := atomicfile.Write(a.FilePath, raw, 0o600); err != nil {
+		return nil, authWriteError(a.FilePath, err)
+	}
+	return raw, nil
+}
+
+// authWriteError 把 Docker bind-mount 权限问题转成可操作提示。锁文件创建和
+// 主文件 atomic write 都可能先报 EACCES，两条路径都要给同样的 chown 指引。
+func authWriteError(path string, err error) error {
+	msg := fmt.Sprintf("写入 %s 失败: %v", path, err)
+	if errors.Is(err, fs.ErrPermission) {
+		msg += "\n（Docker 部署：容器内用户对宿主机挂载目录无写权限。解法任选：" +
+			"1) 以本机 uid 运行容器：PUID=$(id -u) PGID=$(id -g) docker compose up -d；" +
+			"2) sudo chown -R 10001:10001 ./auths ./data ./config.json；" +
+			"3) compose 设 user: \"0:0\" 以 root 运行）"
+	}
+	return errors.New(msg)
+}
+
+// RecoverPendingLocked 在调用方已持有 path 的跨进程锁时恢复写前日志。
+// 仅供 refresh 在同一次临界区内先恢复上次落盘失败的新 RT，再决定是否采纳磁盘。
+func RecoverPendingLocked(path string) error {
+	return recoverPendingLocked(path)
+}
+
+// RecoverPending 在 LoadDir/CLI 读取 auth 前恢复写前日志。只有当前文件仍是日志
+// 记录的基线时才应用，避免旧 pending 覆盖另一个进程后来写入的新凭证。
+//
+// 若崩溃时同时残留 .pending 与 .lock，必须等锁过了 stale 窗口再清理；否则启动
+// 会只打一条 WARN 然后读取旧 RT。这里只在存在 pending 时走长等待，正常启动
+// 不受影响。
+func RecoverPending(path string) error {
+	pendingPath := path + authPendingSuffix
+	_, err := os.Stat(pendingPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if err := atomicfile.Write(a.FilePath, raw, 0o600); err != nil {
-		// Docker bind-mount 权限问题的典型现场：容器内 app 用户（uid 10001）
-		// 对宿主机挂载目录无写权限。给出可操作指引而不是裸 syscall 错误。
-		msg := fmt.Sprintf("写入 %s 失败: %v", a.FilePath, err)
-		if errors.Is(err, fs.ErrPermission) {
-			msg += "\n（Docker 部署：容器内用户对宿主机挂载目录无写权限。解法任选：" +
-				"1) 以本机 uid 运行容器：PUID=$(id -u) PGID=$(id -g) docker compose up -d；" +
-				"2) sudo chown -R 10001:10001 ./auths ./data ./config.json；" +
-				"3) compose 设 user: \"0:0\" 以 root 运行）"
+	unlock, err := acquireAuthFileLockWithStale(path, authRecoveryLockWait, authRecoveryStale)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return recoverPendingLocked(path)
+}
+
+func recoverPendingLocked(path string) error {
+	pendingPath := path + authPendingSuffix
+	pendingRaw, err := os.ReadFile(pendingPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var p authPending
+	if err := json.Unmarshal(pendingRaw, &p); err != nil {
+		return fmt.Errorf("invalid auth pending journal: %w", err)
+	}
+	if p.Doc == nil {
+		return errors.New("invalid auth pending journal: missing doc")
+	}
+	current, readErr := os.ReadFile(path)
+	docToWrite := p.Doc
+	if readErr == nil {
+		sum := sha256.Sum256(current)
+		if p.BaseHash == "" {
+			_ = os.Remove(pendingPath)
+			return nil
 		}
-		return errors.New(msg)
+		if hex.EncodeToString(sum[:]) != p.BaseHash {
+			// 文件被别的进程改过。若只是 nickname/proxy/device_token 等
+			// metadata 变化，磁盘 RT 仍等于 journal 的旧 RT，就把 journal
+			// 里的凭证字段合并进当前文档；否则视为外部已经换了新 RT，丢弃。
+			var currentDoc map[string]any
+			if err := json.Unmarshal(current, &currentDoc); err != nil || currentDoc == nil {
+				_ = os.Remove(pendingPath)
+				return nil
+			}
+			if p.BaseRefreshToken == "" || refreshTokenFromDoc(currentDoc) != p.BaseRefreshToken {
+				_ = os.Remove(pendingPath)
+				return nil
+			}
+			docToWrite = mergePendingCredentials(currentDoc, p.Doc)
+		}
+	} else if !errors.Is(readErr, fs.ErrNotExist) {
+		return readErr
+	} else if p.BaseHash != "" {
+		// 文件已被显式删除，不能借 pending 把旧账号复活。
+		_ = os.Remove(pendingPath)
+		return nil
+	}
+	raw, err := json.MarshalIndent(docToWrite, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := atomicfile.Write(path, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Remove(pendingPath)
+}
+
+func refreshTokenFromDoc(doc map[string]any) string {
+	if doc == nil {
+		return ""
+	}
+	if authObj, ok := doc["auth"].(map[string]any); ok {
+		if rt, ok := authObj["refreshToken"].(string); ok {
+			return rt
+		}
+	}
+	if rt, ok := doc["refreshToken"].(string); ok {
+		return rt
+	}
+	return ""
+}
+
+// mergePendingCredentials 只覆盖凭证字段，保留当前文档里并发写入的 metadata。
+func mergePendingCredentials(current, pending map[string]any) map[string]any {
+	if current == nil {
+		current = map[string]any{}
+	}
+	if pending == nil {
+		return current
+	}
+	keys := []string{"accessToken", "refreshToken", "expiresAt", "domain", "realm"}
+	pendingAuth, hasPendingAuth := pending["auth"].(map[string]any)
+	// 保持当前文件的嵌套/扁平形态，不因 journal 与当前文件形态不同而写错层级。
+	if currentAuth, ok := current["auth"].(map[string]any); ok {
+		source := pending
+		if hasPendingAuth {
+			source = pendingAuth
+		}
+		for _, k := range keys {
+			if v, ok := source[k]; ok {
+				currentAuth[k] = v
+			}
+		}
+		return current
+	}
+	source := pending
+	if hasPendingAuth {
+		source = pendingAuth
+	}
+	for _, k := range keys {
+		if v, ok := source[k]; ok {
+			current[k] = v
+		}
+	}
+	return current
+}
+
+// SnapshotRefreshTokens 在登录/导入开始时快照每个 UID 的磁盘 RT。调用方随后
+// 只能用这个旧值做 force 写保护；若期间 refresh 已换票，保存会冲突而不是覆盖。
+func SnapshotRefreshTokens(dir string) (map[string]string, error) {
+	out := map[string]string{}
+	if dir == "" {
+		return out, nil
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "workbuddy*.json"))
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		if err := RecoverPending(f); err != nil {
+			return nil, fmt.Errorf("recover auth %s: %w", f, err)
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("read auth %s: %w", f, err)
+		}
+		a, err := Parse(raw)
+		if err != nil {
+			return nil, fmt.Errorf("parse auth %s: %w", f, err)
+		}
+		if _, exists := out[a.UID]; exists {
+			return nil, fmt.Errorf("duplicate auth uid %s in %s", a.UID, dir)
+		}
+		out[a.UID] = a.RefreshToken
+	}
+	return out, nil
+}
+
+// FindFilesByUID 找出目录下所有属于 uid 的 auth 文件。登录/导入用第一个
+// 就地合并；删号用全部，避免同 UID 的第二份文件在重启后把账号带回来。
+func FindFilesByUID(dir, uid string) ([]string, error) {
+	uid = strings.TrimSpace(uid)
+	if dir == "" || uid == "" {
+		return nil, nil
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "workbuddy*.json"))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(files)
+	out := make([]string, 0, 1)
+	for _, f := range files {
+		// 有 pending 时先恢复，否则可能拿旧 RT 判断 UID/版本。
+		if err := RecoverPending(f); err != nil {
+			return nil, fmt.Errorf("recover auth %s: %w", f, err)
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("read auth %s: %w", f, err)
+		}
+		a, err := Parse(raw)
+		if err != nil {
+			return nil, fmt.Errorf("parse auth %s: %w", f, err)
+		}
+		if a.UID == uid {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// RemoveFilesByUID 删除某 uid 的全部 auth 文件；任一删除失败即返回错误，
+// 让面板保留账号并允许重试，而不是只删一份、重启后从另一份复活。
+func RemoveFilesByUID(dir, uid string) error {
+	files, err := FindFilesByUID(dir, uid)
+	if err != nil {
+		return err
+	}
+	return RemoveFilesWithLock(files)
+}
+
+// RemoveFilesWithLock 并行删除多份独立 auth 文件，避免同 UID 重复文件串行
+// 等锁把删号请求拖出停机预算。
+func RemoveFilesWithLock(files []string) error {
+	var wg sync.WaitGroup
+	errCh := make(chan error, len(files))
+	for _, f := range files {
+		wg.Add(1)
+		go func(path string) {
+			defer wg.Done()
+			if err := RemoveFileWithLock(path); err != nil {
+				errCh <- err
+			}
+		}(f)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -532,11 +961,36 @@ func LoadDir(dir string) ([]*Auth, error) {
 	if err != nil {
 		return nil, err
 	}
-	// seenUID 重复 UID 检测：同 UID 出现在多个文件时（双 realm 同名 UID 概率近零）
-	// 打 WARN 告警含两文件路径，由「后载入者胜出」保持现状行为（不改变加载结果）。
-	seenUID := make(map[string]string, len(files))
-	var out []*Auth
+	// pending 恢复按文件并行：每个文件独立锁；即使多个账号同时崩溃，也不会
+	// 串行等待 N×恢复超时把启动/部署健康检查拖死。
+	recoveryFailed := make(map[string]bool)
+	var recoveryWG sync.WaitGroup
+	var recoveryMu sync.Mutex
 	for _, f := range files {
+		if _, err := os.Stat(f + authPendingSuffix); err != nil {
+			continue
+		}
+		recoveryWG.Add(1)
+		go func(path string) {
+			defer recoveryWG.Done()
+			if err := RecoverPending(path); err != nil {
+				log.Printf("WARN: auth pending recover %s: %v", path, err)
+				recoveryMu.Lock()
+				recoveryFailed[path] = true
+				recoveryMu.Unlock()
+			}
+		}(f)
+	}
+	recoveryWG.Wait()
+	byUID := make(map[string][]*Auth, len(files))
+	uidFiles := make(map[string][]string, len(files))
+	uidOrder := make([]string, 0, len(files))
+	for _, f := range files {
+		if recoveryFailed[f] {
+			// 不加载旧 RT：pending 里可能已是上游唯一有效的新票，宁可让该账号
+			// 暂时缺席并留下错误日志，也不要用旧票继续刷新。
+			continue
+		}
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			continue
@@ -546,11 +1000,23 @@ func LoadDir(dir string) ([]*Auth, error) {
 			continue
 		}
 		a.FilePath = f
-		if prev, ok := seenUID[a.UID]; ok {
-			log.Printf("WARN: uid %s duplicated across %s and %s — 后者覆盖（不同 realm 同名 UID？）",
-				logfmt.Label(a.UID, a.Nickname), prev, f)
+		if _, ok := byUID[a.UID]; !ok {
+			uidOrder = append(uidOrder, a.UID)
 		}
-		seenUID[a.UID] = f
+		byUID[a.UID] = append(byUID[a.UID], a)
+		uidFiles[a.UID] = append(uidFiles[a.UID], f)
+	}
+	var out []*Auth
+	for _, uid := range uidOrder {
+		accounts := byUID[uid]
+		if len(accounts) > 1 {
+			// 同 UID 多文件无法判断哪份 RT 更新；全部不加载，避免启动后由
+			// 文件名排序随机选中旧票，也避免 signin 连续消费两份 RT。
+			log.Printf("WARN: uid %s duplicated across %s — 全部跳过，请清理重复 auth 文件",
+				logfmt.Label(uid, accounts[0].Nickname), strings.Join(uidFiles[uid], ", "))
+			continue
+		}
+		a := accounts[0]
 		if a.RealmStored() == "" {
 			if changed, r := a.BackfillRealm(); changed {
 				if err := a.SaveAtomic(); err != nil {

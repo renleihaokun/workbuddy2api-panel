@@ -39,6 +39,7 @@ if (config) {
 
   const has = (obj, key) => obj && Object.prototype.hasOwnProperty.call(obj, key);
   check(has(config.upstream, 'identity_mode'), 'config.example.json 含 upstream.identity_mode');
+  check(has(config.upstream, 'env_proxy') && config.upstream.env_proxy === false, 'config.example.json 默认 upstream.env_proxy=false');
   check(has(config.pool, 'verify_session_on_401'), 'config.example.json 含 pool.verify_session_on_401');
   check(has(config.pool, 'session_verify_interval'), 'config.example.json 含 pool.session_verify_interval');
   check(has(config.schedule, 'jitter_minutes'), 'config.example.json 含 schedule.jitter_minutes');
@@ -109,7 +110,7 @@ for (const rel of [
 ]) check(exists(rel), `文档 / 脚本入口存在：${rel}`);
 
 // 运行时目录/文件含真实凭证或临时状态：不读、不扫（既防误报也避免把 token 读进内存）。
-const SKIP_DIRS = new Set(['.git', 'node_modules', '.tmp', 'data', 'auths', 'backups']);
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.tmp', '.go-path', '.go-cache', 'data', 'auths', 'backups']);
 const SKIP_FILES = new Set(['config.json', 'deploy-last-status']);
 
 const textFiles = [];

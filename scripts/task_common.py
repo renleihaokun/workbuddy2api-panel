@@ -10,7 +10,7 @@
   - accept : POST /v2/activity/growth/tasks/accept  {"task_codes":[code]}
   - claim  : POST /v2/activity/growth/tasks/reward/claim {"task_code":code}
 """
-import json, os, time, glob, urllib.request, urllib.error
+import json, os, time, glob, urllib.parse, urllib.request, urllib.error
 
 AUTHS = "/root/workbuddy2api/auths"
 CHAT_BASE = "https://copilot.tencent.com"   # growth / tasks / buddy / streak / chat
@@ -27,6 +27,48 @@ PATH_REPORT         = "/v2/report"
 PATH_CHAT           = "/v2/chat/completions"
 
 CLIENT_UA = "CLI/2.63.2 CodeBuddy/2.63.2"
+_OFFICIAL_SUFFIXES = ("workbuddy.cn", "workbuddy.ai", "codebuddy.cn", "codebuddy.ai", "tencent.com")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """只允许同主机、且不降级 HTTPS 的重定向，避免把 Bearer 带到第三方。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(newurl)
+        if new.scheme not in ("http", "https") or new.hostname != old.hostname or new.port != old.port:
+            raise urllib.error.HTTPError(req.full_url, code, "blocked unsafe redirect", headers, fp)
+        if old.scheme == "https" and new.scheme != "https":
+            raise urllib.error.HTTPError(req.full_url, code, "blocked HTTPS downgrade redirect", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# 禁用环境代理，并拒绝跨主机/降级重定向。所有脚本请求都必须走这个 opener。
+_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _SafeRedirectHandler()
+)
+
+
+def official_domain(raw: str) -> str:
+    """只返回官方域名；本机/反代/IP 一律丢弃，避免 X-Domain 泄露代理信息。"""
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "https://" + raw
+    host = (urllib.parse.urlsplit(raw).hostname or "").strip().lower().rstrip(".")
+    if not host or host == "localhost":
+        return ""
+    try:
+        import ipaddress
+        ipaddress.ip_address(host)
+        return ""
+    except ValueError:
+        pass
+    for suffix in _OFFICIAL_SUFFIXES:
+        if host == suffix or host.endswith("." + suffix):
+            return host
+    return ""
 
 
 def load_auth(uid_or_file: str) -> dict:
@@ -70,8 +112,8 @@ def _headers(auth: dict) -> dict:
            "Referer": "https://www.codebuddy.cn/"}
     if auth.get("uid"):
         hdr["X-User-Id"] = auth["uid"]
-    if auth.get("domain"):
-        hdr["X-Domain"] = auth["domain"]
+    if domain := official_domain(auth.get("domain", "")):
+        hdr["X-Domain"] = domain
     return hdr
 
 
@@ -83,7 +125,7 @@ def _request(auth, method, base, path, body=None, headers=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, headers=hdr, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _OPENER.open(req, timeout=timeout) as r:
             return r.status, json.loads(r.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
         t = e.read().decode("utf-8", "replace")
@@ -199,7 +241,7 @@ def chat_completion(auth, model_id="glm-5.2", prompt="hi", max_tokens=32,
                                  headers=req_headers, method="POST")
     first = ""
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _OPENER.open(req, timeout=timeout) as r:
             status = r.status
             for raw in r:
                 line = raw.decode("utf-8", "replace")

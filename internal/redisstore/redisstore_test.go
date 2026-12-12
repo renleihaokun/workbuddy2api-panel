@@ -63,3 +63,56 @@ func TestBindKeyPrefix(t *testing.T) {
 		t.Errorf("bindKey=%q want prefix", got)
 	}
 }
+
+func TestPendingWritesCoalesceLatestPerKey(t *testing.T) {
+	u := newUpstash(nil)
+	var got []pendingWrite
+	u.writeHook = func(w pendingWrite) { got = append(got, w) }
+	u.SetBind("same", "u1", time.Minute)
+	u.SetBind("same", "u2", time.Minute)
+	u.DelBind("same")
+	if err := u.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].kind != writeDelBind || got[0].key != "same" {
+		t.Fatalf("pending writes = %+v, want one final DelBind", got)
+	}
+}
+
+func TestPendingWritesLatestUidWins(t *testing.T) {
+	u := newUpstash(nil)
+	var got []pendingWrite
+	u.writeHook = func(w pendingWrite) { got = append(got, w) }
+	u.SetBind("same", "u1", time.Minute)
+	u.SetBind("same", "u2", time.Minute)
+	if err := u.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].kind != writeSetBind || got[0].uid != "u2" {
+		t.Fatalf("pending writes = %+v, want one final SetBind u2", got)
+	}
+}
+
+func TestPendingWritesStateAndBindNamespacesDoNotCollide(t *testing.T) {
+	u := newUpstash(nil)
+	var got []pendingWrite
+	u.writeHook = func(w pendingWrite) { got = append(got, w) }
+	u.SaveState([]byte(`{"ok":true}`))
+	u.SetBind(stateKeyKeyForTest, "uid", time.Minute)
+	if err := u.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("pending writes=%d want state+bind", len(got))
+	}
+	var haveState, haveBind bool
+	for _, w := range got {
+		haveState = haveState || w.kind == writeState
+		haveBind = haveBind || (w.kind == writeSetBind && w.key == stateKeyKeyForTest)
+	}
+	if !haveState || !haveBind {
+		t.Fatalf("state/bind collision: %+v", got)
+	}
+}
+
+const stateKeyKeyForTest = "wb2api:state"

@@ -43,6 +43,9 @@ jobs:
       # 明确打印实际工具链：go.mod 的 go 指令同时决定 crypto/tls 的
       # GODEBUG 默认值（tlsmlkem），构建日志必须能证明用的是 1.27.x。
       - run: go version
+      - run: go mod verify
+      - run: test -z "$(gofmt -l cmd internal)"
+      - run: go vet ./...
       # ubuntu runner 自带 node：面板 JS 冒烟 + 文档契约检查。
       - run: node scripts/check-docs.js
       - run: bash -n login.sh signin.sh credit.sh deploy-wb2api.sh

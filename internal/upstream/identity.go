@@ -24,7 +24,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
@@ -562,7 +564,7 @@ func (c *Client) injectLegacyIdentityHeaders(req *http.Request, a *auth.Auth) {
 //
 // nil auth 安全：回退模式是生产逃生门，绝不能因为某个调用点传了 nil 就 panic
 // （那会让「切到 legacy 保平安」变成服务不可用）。
-func (c *Client) injectLegacyChatHeaders(req *http.Request, a *auth.Auth, clientIP string, meta ChatMeta) {
+func (c *Client) injectLegacyChatHeaders(req *http.Request, a *auth.Auth, meta ChatMeta) {
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	if at := a.AccessTokenValue(); at != "" {
 		req.Header.Set("Authorization", "Bearer "+at)
@@ -577,7 +579,7 @@ func (c *Client) injectLegacyChatHeaders(req *http.Request, a *auth.Auth, client
 	// 改造前的企业/域头分支：CN 用 X-No-* 哨兵，global 按账号 domain/默认国际域声明 X-Domain。
 	if a != nil && a.IsGlobal() {
 		req.Header.Set("X-No-Enterprise-Id", "1")
-		req.Header.Set("X-Domain", hostOf(originRefererFor(a), "www.workbuddy.ai"))
+		req.Header.Set("X-Domain", officialXDomain(originRefererFor(a), "www.workbuddy.ai"))
 	} else {
 		if a != nil && a.EnterpriseID != "" {
 			req.Header.Set("X-Enterprise-Id", a.EnterpriseID)
@@ -586,7 +588,7 @@ func (c *Client) injectLegacyChatHeaders(req *http.Request, a *auth.Auth, client
 		}
 		// 改造前：domain 空则发 X-No-Department-Info 而不发 X-Domain。
 		if a != nil {
-			if d := a.DomainValue(); d != "" {
+			if d := officialXDomain(a.DomainValue(), ""); d != "" {
 				req.Header.Set("X-Domain", d)
 			} else {
 				req.Header.Set("X-No-Department-Info", "1")
@@ -606,35 +608,35 @@ func (c *Client) injectLegacyChatHeaders(req *http.Request, a *auth.Auth, client
 		req.Header.Set("X-IDE-Version", legacyClientVersion)
 		req.Header.Set("X-Product", name)
 	}
-	c.injectClientIP(req, clientIP)
 	c.injectDeviceToken(req, a)
 	// 改造前的会话头族：32 hex 会话 ID、Trace 回落 request id、Root = 轮级、
 	// SpanId = messageID[:16]（这些正是本次要修的形态问题）。
-	c.injectLegacyConversationHeaders(req, meta)
+	c.injectLegacyConversationHeaders(req, a, meta)
 }
 
 // injectLegacyConversationHeaders 改造前的会话头族（回退模式专用）。
-func (c *Client) injectLegacyConversationHeaders(req *http.Request, meta ChatMeta) {
-	convReqID := meta.ConversationRequestID
+func (c *Client) injectLegacyConversationHeaders(req *http.Request, a *auth.Auth, meta ChatMeta) {
+	convReqID := sanitizeConversationRequestID(meta.ConversationRequestID, a)
 	if convReqID == "" {
 		convReqID = session.NewMessageID()
 	}
 	messageID := session.NewMessageID()
-	conversationID := meta.ConversationID
+	conversationID := strings.TrimSpace(meta.ConversationID)
 	if conversationID == "" {
 		conversationID = session.NewMessageID()
 	} else if strings.HasPrefix(conversationID, "d-") {
+		// 旧模式保持 32 hex 形态，但仍按账号隔离并加盐，避免原样泄露内部键。
 		conversationID = session.RequestIDForKey(req.Header.Get("X-User-Id") + "|" + conversationID)
+	} else {
+		conversationID = session.RequestIDForKey("legacy-conversation|" + uidOf(a) + "|" + conversationID)
 	}
 	req.Header.Set("X-Conversation-ID", conversationID)
 	req.Header.Set("X-Conversation-Request-ID", convReqID)
 	req.Header.Set("X-Conversation-Message-ID", messageID)
 	req.Header.Set("X-Request-ID", messageID)
 	req.Header.Set("X-Root-Request-ID", convReqID)
-	traceID := meta.TraceID
-	if traceID == "" {
-		traceID = convReqID // 改造前：Trace 回落轮级（本次修掉的形态）
-	}
+	// 改造前 Trace 回落轮级；保留该形态，但 convReqID 已是派生值，不再泄露入站原文。
+	traceID := convReqID
 	req.Header.Set("X-Trace-ID", traceID)
 	b3Trace := convReqID
 	if !validTraceID(b3Trace) {
@@ -672,22 +674,60 @@ func (c *Client) chatHost(a *auth.Auth) string {
 //   - CN：优先 auth 文件声明的 domain，空则回落 chat base 的主机名。
 func (c *Client) chatDomain(a *auth.Auth) string {
 	if a != nil && a.IsGlobal() {
-		if d := a.DomainValue(); d != "" && loginsite.BaseForDomain(d) != "" {
-			if h := hostOf("https://"+strings.TrimPrefix(strings.TrimPrefix(d, "https://"), "http://"), ""); h != "" {
-				return h
-			}
+		if h := officialXDomain(a.DomainValue(), ""); h != "" {
+			return h
 		}
-		return hostOf(c.globalChatBaseFor(a), "www.workbuddy.ai")
+		return officialXDomain(c.globalChatBaseFor(a), "www.workbuddy.ai")
 	}
 	if a != nil {
-		if d := a.DomainValue(); d != "" {
-			return hostOf("https://"+strings.TrimPrefix(strings.TrimPrefix(d, "https://"), "http://"), "")
+		if h := officialXDomain(a.DomainValue(), ""); h != "" {
+			return h
 		}
 	}
-	return c.chatHost(a)
+	return officialXDomain(c.chatHost(a), "copilot.tencent.com")
 }
 
 // billingHost 当前 billing base 的裸主机名（X-Domain 兜底用）。
 func (c *Client) billingHost(a *auth.Auth) string {
-	return hostOf(c.billingBase(a), "www.workbuddy.cn")
+	return officialXDomain(c.billingBase(a), "www.workbuddy.cn")
+}
+
+// officialXDomain 只允许官方/发行版域名作为 X-Domain，防止 chat_base 被配置成
+// 本机 nginx、EdgeOne 或其他反代时把代理主机名带给上游。非官方 host 直接回落。
+func officialXDomain(raw, fallback string) string {
+	host := hostOf(raw, "")
+	if host == "" {
+		return fallback
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if net.ParseIP(h) != nil || h == "localhost" {
+		return fallback
+	}
+	for _, suffix := range []string{"workbuddy.cn", "workbuddy.ai", "codebuddy.cn", "codebuddy.ai", "tencent.com"} {
+		if h == suffix || strings.HasSuffix(h, "."+suffix) {
+			return h
+		}
+	}
+	return fallback
+}
+
+// OfficialXDomain 是 CLI 等非 Client 出站路径的只读封装：只返回官方域名，
+// 否则回落 fallback。不要把本机 nginx/代理地址写进上游 X-Domain。
+func OfficialXDomain(raw, fallback string) string { return officialXDomain(raw, fallback) }
+
+// officialOrigin 返回官方 web Origin；配置的 web base 若是本机/反代地址则回落。
+func officialOrigin(raw, fallback string) string {
+	if h := officialXDomain(raw, ""); h != "" {
+		return "https://" + h
+	}
+	return fallback
+}
+
+// officialPageURL 只保留官方域名的页面 URL；其他 host（本机 nginx/代理）回落 Origin。
+func officialPageURL(raw, origin string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err == nil && u.Host != "" && officialXDomain(u.Host, "") != "" {
+		return u.String()
+	}
+	return origin + "/"
 }

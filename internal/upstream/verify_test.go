@@ -54,8 +54,11 @@ func TestVerifySessionAlivePersistsTokens(t *testing.T) {
 	c := testClient(func(r *http.Request) (*http.Response, error) {
 		return jsonResp(200, `{"code":0,"msg":"ok","data":{"accessToken":"at-new","refreshToken":"rt-new","expiresIn":3600}}`), nil
 	})
-	a := &auth.Auth{UID: "u1", AccessToken: "at-old", RefreshToken: "rt-old", ExpiresAt: 1,
-		FilePath: fp, DeviceToken: "dev-1"}
+	a, err := auth.Parse([]byte(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.FilePath = fp
 
 	if v := c.VerifySession(a); v != SessionAlive {
 		t.Fatalf("verdict=%v want alive", v)

@@ -22,12 +22,12 @@ func TestChatHeadersAlwaysSendConversationTrio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.ChatHeaders(req, testAuth(), "", ChatMeta{})
+	c.ChatHeaders(req, testAuth(), ChatMeta{})
 	requireConversationTrio(t, req)
 
 	// 兜底会话 ID 每次请求新生成（不是常量）。
 	req2, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
-	c.ChatHeaders(req2, testAuth(), "", ChatMeta{})
+	c.ChatHeaders(req2, testAuth(), ChatMeta{})
 	if req.Header.Get("X-Conversation-ID") == req2.Header.Get("X-Conversation-ID") {
 		t.Error("fallback X-Conversation-ID should be fresh per request")
 	}
@@ -100,7 +100,7 @@ func requireConversationTrio(t *testing.T, req *http.Request) {
 func TestChatHeadersNoSelfMadeFingerprint(t *testing.T) {
 	c := &Client{}
 	req, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
-	c.ChatHeaders(req, testAuth(), "", ChatMeta{})
+	c.ChatHeaders(req, testAuth(), ChatMeta{})
 	for _, h := range []string{"X-Machine-ID", "X-Session-ID", "Origin", "Referer", "Accept-Language"} {
 		if v := req.Header.Get(h); v != "" {
 			t.Errorf("%s = %q，客户端 chat 请求不带该头（自造指纹）", h, v)
@@ -119,27 +119,27 @@ func TestChatHeadersNoSelfMadeFingerprint(t *testing.T) {
 func TestChatHeadersRealDeviceFingerprints(t *testing.T) {
 	c := &Client{}
 	req, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
-	c.ChatHeaders(req, testAuth(), "", ChatMeta{})
+	c.ChatHeaders(req, testAuth(), ChatMeta{})
 
 	want := map[string]string{
-		"X-Requested-With":             "XMLHttpRequest",
-		"X-CodeBuddy-Request":          "1",
-		"X-Agent-Intent":               "craft",
-		"X-Agent-Type":                 "main",
-		"X-Agent-Runtime":              "local-agent",
-		"X-Agent-Purpose":              "conversation",
-		"X-Stainless-Lang":             "js",
-		"X-Stainless-Package-Version":  "6.25.0",
-		"X-Stainless-OS":               "Windows",
-		"X-Stainless-Arch":             "x64",
-		"X-Stainless-Runtime":          "node",
-		"X-Stainless-Runtime-Version":  "v22.21.1",
-		"X-Stainless-Retry-Count":      "0",
-		"X-Private-Data":               "false", // CN 个人号
-		"X-Product":                    "SaaS",
-		"X-IDE-Name":                   "WorkBuddy",
-		"X-IDE-Type":                   "WorkBuddy",
-		"Accept":                       "application/json",
+		"X-Requested-With":            "XMLHttpRequest",
+		"X-CodeBuddy-Request":         "1",
+		"X-Agent-Intent":              "craft",
+		"X-Agent-Type":                "main",
+		"X-Agent-Runtime":             "local-agent",
+		"X-Agent-Purpose":             "conversation",
+		"X-Stainless-Lang":            "js",
+		"X-Stainless-Package-Version": "6.25.0",
+		"X-Stainless-OS":              "Windows",
+		"X-Stainless-Arch":            "x64",
+		"X-Stainless-Runtime":         "node",
+		"X-Stainless-Runtime-Version": "v22.21.1",
+		"X-Stainless-Retry-Count":     "0",
+		"X-Private-Data":              "false", // CN 个人号
+		"X-Product":                   "SaaS",
+		"X-IDE-Name":                  "WorkBuddy",
+		"X-IDE-Type":                  "WorkBuddy",
+		"Accept":                      "application/json",
 	}
 	for h, w := range want {
 		if got := req.Header.Get(h); got != w {
@@ -156,7 +156,7 @@ func TestChatHeadersRealDeviceFingerprints(t *testing.T) {
 func TestChatHeadersAuxiliaryAgentType(t *testing.T) {
 	c := &Client{}
 	req, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
-	c.ChatHeaders(req, testAuth(), "", ChatMeta{AgentType: AgentTypeAuxiliary})
+	c.ChatHeaders(req, testAuth(), ChatMeta{AgentType: AgentTypeAuxiliary})
 	if got := req.Header.Get("X-Agent-Type"); got != "auxiliary" {
 		t.Errorf("X-Agent-Type = %q, want auxiliary", got)
 	}
@@ -179,18 +179,63 @@ func TestRPCHeadersDropChatOnlyHeaders(t *testing.T) {
 	}
 }
 
-// TestChatHeadersPreservesConversationID 入站带来的会话 ID 优先透传，不被兜底覆盖。
-func TestChatHeadersPreservesConversationID(t *testing.T) {
-	c := &Client{}
+// X-Domain 也只能是官方域名，不能把本机 nginx/反代地址带出去。
+func TestXDomainNeverLeaksLocalProxy(t *testing.T) {
+	c := &Client{
+		ChatBaseCN:    "http://127.0.0.1:17863",
+		BillingBaseCN: "http://127.0.0.1:17863",
+		WebBaseCN:     "http://127.0.0.1:17863",
+	}
+	a := &auth.Auth{UID: "u1", AccessToken: "at", Domain: "127.0.0.1:17863"}
 	req, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
-	const conv = "0123456789abcdef0123456789abcdef"
-	c.ChatHeaders(req, testAuth(), "", ChatMeta{ConversationID: conv})
-	if got := req.Header.Get("X-Conversation-ID"); got != conv {
-		t.Errorf("X-Conversation-ID = %q, want supplied %q", got, conv)
+	c.ChatHeaders(req, a, ChatMeta{})
+	if got := req.Header.Get("X-Domain"); got != "copilot.tencent.com" {
+		t.Fatalf("chat X-Domain=%q, want official fallback", got)
+	}
+	req, _ = http.NewRequest(http.MethodPost, "https://example.com/v2/report", nil)
+	c.BillingHeaders(req, a)
+	if got := req.Header.Get("X-Domain"); got != "www.workbuddy.cn" {
+		t.Fatalf("billing X-Domain=%q, want official fallback", got)
 	}
 }
 
-// TestChatHeadersDerivedKeySanitizedAndIsolated 派生会话键（d-<hex>）必须转为 32 hex
+// TestChatHeadersSanitizesConversationID 入站会话 ID 不得原样透传，必须稳定派生。
+func TestChatHeadersSanitizesConversationID(t *testing.T) {
+	c := &Client{}
+	req, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
+	const conv = "0123456789abcdef0123456789abcdef"
+	c.ChatHeaders(req, testAuth(), ChatMeta{ConversationID: conv})
+	got := req.Header.Get("X-Conversation-ID")
+	if got == conv {
+		t.Fatalf("X-Conversation-ID 原样泄露入站值: %q", got)
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(got) {
+		t.Errorf("X-Conversation-ID = %q, want 派生 UUIDv7 形态", got)
+	}
+	req2, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
+	c.ChatHeaders(req2, testAuth(), ChatMeta{ConversationID: conv})
+	if got2 := req2.Header.Get("X-Conversation-ID"); got2 != got {
+		t.Errorf("同一入站会话 ID 派生不稳定: %q != %q", got, got2)
+	}
+}
+
+// TestChatHeadersNeverForwardsInboundTraceOrRequestID 入站 trace / 轮级 ID
+// 可能是反代或边缘层生成的，绝不能原样到达上游。
+func TestChatHeadersNeverForwardsInboundTraceOrRequestID(t *testing.T) {
+	c := &Client{}
+	req, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
+	const trace = "0123456789abcdef0123456789abcdef"
+	const convReq = "fedcba9876543210fedcba9876543210"
+	c.ChatHeaders(req, testAuth(), ChatMeta{TraceID: trace, ConversationRequestID: convReq})
+	if got := req.Header.Get("X-Trace-ID"); got == trace {
+		t.Fatalf("X-Trace-ID 原样泄露入站值: %q", got)
+	}
+	if got := req.Header.Get("X-Conversation-Request-ID"); got == convReq {
+		t.Fatalf("X-Conversation-Request-ID 原样泄露入站值: %q", got)
+	}
+}
+
+// TestChatHeadersDerivedKeySanitizedAndIsolated 派生会话键（d-<hex>）必须转为 UUID
 // 并按账号 UID 隔离，不得向上游泄露 "d-" 前缀或跨账号共用同一会话 ID。
 func TestChatHeadersDerivedKeySanitizedAndIsolated(t *testing.T) {
 	c := &Client{}
@@ -199,17 +244,17 @@ func TestChatHeadersDerivedKeySanitizedAndIsolated(t *testing.T) {
 	req2, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
 	reqOther, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
 
-	c.ChatHeaders(req1, &auth.Auth{UID: "u1", AccessToken: "at"}, "", ChatMeta{ConversationID: derived})
-	c.ChatHeaders(req2, &auth.Auth{UID: "u1", AccessToken: "at"}, "", ChatMeta{ConversationID: derived})
-	c.ChatHeaders(reqOther, &auth.Auth{UID: "u2", AccessToken: "at"}, "", ChatMeta{ConversationID: derived})
+	c.ChatHeaders(req1, &auth.Auth{UID: "u1", AccessToken: "at"}, ChatMeta{ConversationID: derived})
+	c.ChatHeaders(req2, &auth.Auth{UID: "u1", AccessToken: "at"}, ChatMeta{ConversationID: derived})
+	c.ChatHeaders(reqOther, &auth.Auth{UID: "u2", AccessToken: "at"}, ChatMeta{ConversationID: derived})
 
 	got1 := req1.Header.Get("X-Conversation-ID")
 	got2 := req2.Header.Get("X-Conversation-ID")
 	gotOther := reqOther.Header.Get("X-Conversation-ID")
 
-	hex32 := regexp.MustCompile(`^[0-9a-f]{32}$`)
-	if !hex32.MatchString(got1) {
-		t.Fatalf("derived X-Conversation-ID = %q, want 32 hex without d- prefix", got1)
+	uuid := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	if !uuid.MatchString(got1) {
+		t.Fatalf("derived X-Conversation-ID = %q, want 派生 UUID", got1)
 	}
 	if got1 != got2 {
 		t.Errorf("same account + same derived key should be stable: %q != %q", got1, got2)

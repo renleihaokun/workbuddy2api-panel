@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -48,7 +49,40 @@ import (
 // 1.42.0-panel 是**重要迁移版本**：内置的 OpenAI Responses API 兼容层
 // （POST /v1/responses）已整体移除，该端点现在返回 404。升级步骤、回滚方式与
 // 验证命令见 docs/releases.md。
-const appVersion = "1.44.0-panel"
+// 1.45.0-panel 是重要迁移版本：上游反代信息强制零出站、凭据合并写、
+// 状态文件失败重试与环境代理默认直连。
+const appVersion = "1.45.0-panel"
+
+// configSaveMu 串行化面板并发保存，避免两个标签页各自基于旧文件合并后互相覆盖。
+var configSaveMu sync.Mutex
+
+// waitGroupHandler 让停机流程在 Shutdown 超时后仍能等待已进入的 handler 收尾。
+// 新连接由 Shutdown 关闭；这里只统计已经进入 ServeHTTP 的请求。
+type waitGroupHandler struct {
+	next     http.Handler
+	wg       *sync.WaitGroup
+	mu       sync.Mutex
+	stopping bool
+}
+
+func (h *waitGroupHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	if h.stopping {
+		h.mu.Unlock()
+		http.Error(w, "server is shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	h.wg.Add(1)
+	h.mu.Unlock()
+	defer h.wg.Done()
+	h.next.ServeHTTP(w, r)
+}
+
+func (h *waitGroupHandler) stopAccepting() {
+	h.mu.Lock()
+	h.stopping = true
+	h.mu.Unlock()
+}
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -170,6 +204,7 @@ func main() {
 	}
 
 	up := upstream.New()
+	up.SetEnvProxy(cfg.Upstream.EnvProxy)
 
 	// 积分保底的「收费」兜底判据：接上游模型目录的积分倍率表。本地实测台账无观测
 	// 时用它判收费——否则「没学过」恒等于「放行」，高价新模型会把触底号一笔打穿
@@ -184,10 +219,7 @@ func main() {
 	// 但显式注入让"配置即真相"这条链完整。
 	up.SetSessionVerifyInterval(cfg.SessionVerifyIntervalDur)
 	// 聊天 SSE 首字节前（响应头）上限：cfg 已 normalize（缺省回落 timeout_seconds）。
-	up.HeaderTimeout = time.Duration(cfg.Upstream.HeaderTimeoutSeconds) * time.Second
-	if tr, ok := up.ChatHTTP.Transport.(*http.Transport); ok {
-		tr.ResponseHeaderTimeout = up.HeaderTimeout
-	}
+	up.SetResponseHeaderTimeout(time.Duration(cfg.Upstream.HeaderTimeoutSeconds) * time.Second)
 	// 聊天 SSE 流中空闲上限（S3 空闲监控读取）。
 	up.IdleTimeout = time.Duration(cfg.Upstream.IdleTimeoutSeconds) * time.Second
 	up.SanitizeFingerprints.Store(cfg.Features.SanitizeBlacklistFingerprints)
@@ -200,7 +232,6 @@ func main() {
 	up.ClientName = cfg.Upstream.ClientName
 	up.DeviceToken = cfg.Upstream.DeviceToken
 	up.DeviceTokenFile = cfg.Upstream.DeviceTokenFile
-	up.PassthroughIP = cfg.Upstream.PassthroughIP
 	up.SetLegacyCatalogProbe(cfg.Upstream.LegacyCatalogProbe)
 	// 出站身份模式（capture 对齐真机 / legacy 逐字节还原改造前）。
 	// normalize 已校验过枚举，这里解析不会失败。
@@ -519,6 +550,7 @@ func main() {
 	h := server.NewHandler(server.Config{
 		Pool:         p,
 		Upstream:     up,
+		Version:      appVersion,
 		APIKey:       cfg.APIKey,
 		APIKeys:      keyStore,
 		Session:      sessRouter,
@@ -557,6 +589,7 @@ func main() {
 		// 反代通道事件计数器（11-128 / 搬移 / 限流 / 流中断…，与请求终态无关）。
 		ChannelStats: channelStats,
 	})
+	panel.SetLoginEnvProxy(cfg.Upstream.EnvProxy)
 
 	// 反代劣化看板的「当前状态」源：degradeGate / systemModeGate 都是 handler 的
 	// 进程内私有状态，面板在 handler 之前构造，故此处事后接线（同 SetGrowthHook 风格）。
@@ -575,7 +608,12 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go sch.Run(ctx)
+	pn.StartRetry(ctx, 30*time.Second)
+	schedDone := make(chan struct{})
+	go func() {
+		defer close(schedDone)
+		sch.Run(ctx)
+	}()
 	sch.StartBalanceRefresh(ctx, cfg.BalanceRefreshInterval)
 	sch.StartTaskSweep(ctx, cfg.TaskSweepInterval)
 
@@ -585,12 +623,14 @@ func main() {
 	// 异步执行：不阻塞监听启动；失败仅记日志，3h 周期循环会持续保活。
 	go startModelCatalogRefresh(ctx, up, p, modelCatalogRefreshInterval, modelCatalogRefreshCooldown)
 
+	var handlerWG sync.WaitGroup
+	trackedHandler := &waitGroupHandler{next: h, wg: &handlerWG}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           h,
+		Handler:           trackedHandler,
 		ReadHeaderTimeout: 30 * time.Second,
 		// ReadTimeout 覆盖整个请求读取（含 body 上传）：防慢速 body 拖死连接。
-		// 请求体已无网关侧上限（max_body_mb 移除）。缺省 300s（issue #100：旧固定
+		// 请求体受 64 MiB 安全网限制。缺省 300s（issue #100：旧固定
 		// 60s 会掐掉大上下文/文件块经反代链的慢速上传，客户端收到
 		// 400 "read body: ... i/o timeout"）；server.read_timeout="0" 显式关闭。
 		// 改动需重启进程。
@@ -601,14 +641,33 @@ func main() {
 		IdleTimeout: 120 * time.Second,
 	}
 	defer pn.FlushSessions()
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
-		pn.FlushSessions()
-		_ = keyStore.Flush()
-		p.Flush() // 信号触发：先落盘再做优雅停机
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		up.SetShuttingDown(true)
+		trackedHandler.stopAccepting()
+		// 覆盖一次正在 refresh 的 HTTP handler（30s 网络 + 落盘重试）以及
+		// 最长等待 refresh 跨进程锁的删号请求，避免进程在轮换后、落盘前退出。
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("http graceful shutdown: %v", err)
+			// 超时后先 Close 取消仍在读 SSE 的连接，避免长流把 handlerWG
+			// 拖成无界等待；refresh 使用自己的 30s/7s 网络超时，仍给 10s
+			// 余量把最后一张 RT 落盘。systemd 的 TimeoutStopSec 是最终兜底。
+			_ = srv.Close()
+			done := make(chan struct{})
+			go func() {
+				handlerWG.Wait()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				log.Printf("http handlers still active after shutdown timeout; exiting")
+			}
+		}
 	}()
 
 	totKeys, enKeys := keyStore.Counts()
@@ -626,6 +685,13 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("http: %v", err)
 	}
+	// ListenAndServe 返回不代表在途 handler 已退出；必须等 Shutdown 完成，
+	// 否则可能在 SaveAtomicLocked 尚未结束时进入 defer flush / 进程退出。
+	<-shutdownDone
+	// HTTP 停止后不再接收新请求；等定时任务、手动批量任务和周期刷新把在途凭证写回，
+	// 再由 defer 按 逆序 flush pool/usage/API key/会话/Redis。
+	<-schedDone
+	sch.Wait()
 	log.Printf("bye")
 }
 
@@ -784,6 +850,8 @@ func logPanelAuth(cfg *Config) {
 // 面板表单覆盖到的键），避免把用户手写的注释性字段/未知键洗掉——这里直接整体
 // 序列化校验后的配置，未知键在 json.Unmarshal 时已丢失，故先合并原始 map。
 func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up *upstream.Client, sch *scheduler.Scheduler) ([]string, error) {
+	configSaveMu.Lock()
+	defer configSaveMu.Unlock()
 	// 1) 解析原始 JSON 为 map（保留用户手写的未知键），再叠加面板提交的键。
 	oldRaw, err := os.ReadFile(path)
 	if err != nil {
@@ -791,7 +859,10 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	}
 	var cur, incoming map[string]any
 	if err := json.Unmarshal(oldRaw, &cur); err != nil {
-		cur = map[string]any{}
+		return nil, fmt.Errorf("current config is not valid JSON (refusing to overwrite): %w", err)
+	}
+	if cur == nil {
+		return nil, fmt.Errorf("current config is not a JSON object")
 	}
 	if err := json.Unmarshal(raw, &incoming); err != nil {
 		return nil, fmt.Errorf("parse submitted config: %w", err)
@@ -807,6 +878,14 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	if err != nil {
 		return nil, err
 	}
+	// 兼容旧配置迁移：passthrough_ip 已废弃，落盘时一并改成 false；否则回滚到
+	// 旧二进制后仍可能从磁盘读到 true 并重新开启透传。
+	upstreamMap, ok := merged["upstream"].(map[string]any)
+	if !ok {
+		upstreamMap = map[string]any{}
+		merged["upstream"] = upstreamMap
+	}
+	upstreamMap["passthrough_ip"] = false
 
 	// 3) 落盘（原子替换：随机 tmp + fsync + rename；bind-mount 单文件 EBUSY 时退回原地写）。
 	out, err := json.MarshalIndent(merged, "", "  ")
@@ -901,6 +980,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		newCfg.Upstream.CliVersion,
 		newCfg.Upstream.ClientName,
 	)
+	up.SetEnvProxy(newCfg.Upstream.EnvProxy)
+	panel.SetLoginEnvProxy(newCfg.Upstream.EnvProxy)
 	p.SetBreaker(newCfg.Pool.BreakerThreshold, newCfg.BreakerCooldownDur, newCfg.BreakerCooldownMaxD)
 	p.SetMaxInFlight(newCfg.Pool.MaxInFlight)
 	p.SetMaxInFlightGlobal(newCfg.Pool.MaxInFlightGlobal)
@@ -961,8 +1042,8 @@ func restartRequiredFields(c *Config) []string {
 	// upstream.user_agent / client_version / cli_version / client_name 在 saveConfig 里
 	// 就地热写进 upstream client（见 saveConfig 的 hot-apply 段），identity_mode /
 	// legacy_catalog_probe 也各有 Set 方法热生效——它们都不在重启清单里。
-	// 设备 token 与 passthrough_ip 只在装配期写进 client，改完需重启。
-	out = append(out, "upstream.device_token", "upstream.device_token_file", "upstream.passthrough_ip")
+	// 设备 token 只在装配期写进 client，改完需重启；passthrough_ip 已废弃且强制关闭。
+	out = append(out, "upstream.device_token", "upstream.device_token_file")
 	// cn.chat_base 同样只在装配期写进 up.ChatBaseCN（请求路径并发读取，不做热改）。
 	out = append(out, "cn.chat_base")
 	// prompt.* 只在装配期写进 Handler（main.go 的 PromptMode/PromptText），

@@ -65,7 +65,7 @@ func TestSaveAtomicMergedSyncsDeviceTokenBack(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "workbuddy-u1.json")
 	if err := os.WriteFile(fp, []byte(`{"auth":{"accessToken":"at-old","refreshToken":"rt-old"},`+
-		`"account":{"uid":"u1"},"device_token":"dev-keep"}`), 0o600); err != nil {
+		`"account":{"uid":"u1"},"device_token":"dev-keep","proxy":"line-a","weight":3}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	a := &Auth{UID: "u1", AccessToken: "at-new", RefreshToken: "rt-new", FilePath: fp}
@@ -79,8 +79,32 @@ func TestSaveAtomicMergedSyncsDeviceTokenBack(t *testing.T) {
 	if err := a.SaveAtomic(); err != nil {
 		t.Fatal(err)
 	}
-	if doc := readDoc(t, fp); doc["device_token"] != "dev-keep" {
-		t.Fatalf("SaveAtomic 丢了 device_token: %v", doc)
+	doc := readDoc(t, fp)
+	for _, k := range []string{"device_token", "proxy", "weight"} {
+		if _, ok := doc[k]; !ok {
+			t.Fatalf("后续 SaveAtomic 丢了手写键 %q: %v", k, doc)
+		}
+	}
+}
+
+// TestSaveAtomicRefusesBadExistingFile 坏 JSON 不能被当成空文档覆盖。
+func TestSaveAtomicRefusesBadExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "workbuddy-bad.json")
+	bad := []byte(`{"auth":`)
+	if err := os.WriteFile(fp, bad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &Auth{UID: "u-bad", AccessToken: "at-new", RefreshToken: "rt-new", FilePath: fp}
+	if err := a.SaveAtomic(); err == nil {
+		t.Fatal("坏 JSON 应拒绝覆盖")
+	}
+	got, err := os.ReadFile(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(bad) {
+		t.Fatalf("坏文件被改写: %q", got)
 	}
 }
 

@@ -17,11 +17,50 @@
   - 单账号同接口间隔 >=1.05s（--gap）
   - body 必须含 userId 字段，否则服务端 200 但静默丢弃
 """
-import json, os, sys, time, glob, argparse, urllib.request, urllib.error
+import json, os, sys, time, glob, argparse, ipaddress, urllib.parse, urllib.request, urllib.error
 
 AUTHS = "/root/workbuddy2api/auths"
 CHAT_BASE = "https://copilot.tencent.com"   # growth / report
 BILL_BASE = "https://www.codebuddy.cn"      # billing / report
+_OFFICIAL_SUFFIXES = ("workbuddy.cn", "workbuddy.ai", "codebuddy.cn", "codebuddy.ai", "tencent.com")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """只允许同主机、且不降级 HTTPS 的重定向，避免 Bearer 被带到第三方。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(newurl)
+        if new.scheme not in ("http", "https") or new.hostname != old.hostname or new.port != old.port:
+            raise urllib.error.HTTPError(req.full_url, code, "blocked unsafe redirect", headers, fp)
+        if old.scheme == "https" and new.scheme != "https":
+            raise urllib.error.HTTPError(req.full_url, code, "blocked HTTPS downgrade redirect", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _SafeRedirectHandler()
+)
+
+
+def official_domain(raw):
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "https://" + raw
+    host = (urllib.parse.urlsplit(raw).hostname or "").strip().lower().rstrip(".")
+    if not host or host == "localhost":
+        return ""
+    try:
+        ipaddress.ip_address(host)
+        return ""
+    except ValueError:
+        pass
+    for suffix in _OFFICIAL_SUFFIXES:
+        if host == suffix or host.endswith("." + suffix):
+            return host
+    return ""
 
 def cred(prefix):
     hits = glob.glob(os.path.join(AUTHS, f"workbuddy-{prefix}*.json"))
@@ -36,14 +75,16 @@ def cred(prefix):
 def call(c, method, path, body=None, host=CHAT_BASE, timeout=30):
     url = path if path.startswith("http") else host + path
     hdr = {"Authorization": "Bearer " + c["token"], "X-User-Id": c["uid"],
-           "X-Domain": c["domain"], "Accept": "application/json",
+           "Accept": "application/json",
            "Content-Type": "application/json",
            "User-Agent": "CLI/2.63.2 CodeBuddy/2.63.2",
            "Origin": "https://www.codebuddy.cn", "Referer": "https://www.codebuddy.cn/"}
+    if domain := official_domain(c.get("domain", "")):
+        hdr["X-Domain"] = domain
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, headers=hdr, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _OPENER.open(req, timeout=timeout) as r:
             return r.status, json.loads(r.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
         t = e.read().decode("utf-8", "replace")

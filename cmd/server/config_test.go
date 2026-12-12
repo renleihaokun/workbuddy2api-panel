@@ -1072,3 +1072,14 @@ func TestQuietHoursTriState(t *testing.T) {
 		t.Error("invalid quiet_hours should fail")
 	}
 }
+
+// TestPassthroughIPForcedOff 旧配置即使写了 true 也不能把客户端 IP 带给上游。
+func TestPassthroughIPForcedOff(t *testing.T) {
+	c, err := ParseConfig([]byte(`{"upstream":{"passthrough_ip":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Upstream.PassthroughIP {
+		t.Fatal("passthrough_ip=true 必须被 normalize 强制关闭")
+	}
+}

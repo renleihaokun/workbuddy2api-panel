@@ -135,6 +135,22 @@ func RequestIDForKey(key string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// DerivedUUID 把任意入站字符串派生为稳定的 UUIDv7 形态标识。
+//
+// 用途：上游要求 X-Conversation-ID 是 UUID 形态，但入站值可能来自反代、代理
+// trace 或客户端任意字段。直接把原值发给上游会泄露代理链/网关内部标识；这里
+// 用进程盐做单向派生，保持“同一入站值 → 同一上游值”，但不泄露原文。
+func DerivedUUID(key string) string {
+	if key == "" {
+		return NewTimeOrderedID()
+	}
+	sum := sha256.Sum256([]byte(deriveSalt + "|uuid|" + key))
+	b := sum[:16]
+	b[6] = (b[6] & 0x0f) | 0x70 // UUIDv7 形态（确定性、非真实时间戳）
+	b[8] = (b[8] & 0x3f) | 0x80 // RFC 4122 变体位
+	return formatUUID(b)
+}
+
 // TurnKey 派生「对话轮级」聚合键：body 里**最后一条** role=="user" 消息的
 // 「序号 + 文本」。
 //

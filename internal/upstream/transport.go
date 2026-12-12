@@ -9,6 +9,8 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
+	"net/url"
+	"sync/atomic"
 	"time"
 )
 
@@ -71,9 +73,13 @@ func newDialer() *net.Dialer {
 //     完成后无 h2 协议可用，连接退回 HTTP/1.1）。
 //   - TCP 层：DialContext 10s 建连上限 + 15s keepalive 探测，半开连接在建立期
 //     和复用期都能被快速识别（见 dialTimeout/dialKeepAlive 注释）。
-func newTransport() *http.Transport {
+func newTransport(envProxy ...*atomic.Bool) *http.Transport {
 	dialer := newDialer()
-	return &http.Transport{
+	var proxyState *atomic.Bool
+	if len(envProxy) > 0 {
+		proxyState = envProxy[0]
+	}
+	tr := &http.Transport{
 		DialContext: dialer.DialContext,
 		// 空 TLSNextProto（非 nil）真正禁 h2：见函数注释。必须 make 而非 nil——
 		// nil 表示「让标准库注入默认 h2 映射」（kongjianguan 实测：设
@@ -84,9 +90,16 @@ func newTransport() *http.Transport {
 		MaxIdleConnsPerHost:   maxIdleConnsPerHost,
 		IdleConnTimeout:       idleConnTimeout,
 		ResponseHeaderTimeout: responseHeaderTimeout,
-		// 自动读取环境变量中的代理配置
-		Proxy: http.ProxyFromEnvironment,
 	}
+	// 默认直连；只有显式开启时才读取 HTTP(S)_PROXY。反向代理/边缘代理可能
+	// 自行追加 Via/X-Forwarded-*，生产必须使用可信正向代理并配合 outbound guard。
+	tr.Proxy = func(req *http.Request) (*url.URL, error) {
+		if proxyState != nil && proxyState.Load() {
+			return http.ProxyFromEnvironment(req)
+		}
+		return nil, nil
+	}
+	return tr
 }
 
 // closeIdler 实现该接口的 RoundTripper 支持清空空闲连接池（*http.Transport、

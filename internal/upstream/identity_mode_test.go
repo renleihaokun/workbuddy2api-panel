@@ -26,7 +26,7 @@ func TestLegacyModeRestoresSelfMadeHeaders(t *testing.T) {
 	c := newModeClient(ModeLegacy)
 	a := &auth.Auth{UID: "u1", AccessToken: "at"}
 	req, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
-	c.ChatHeaders(req, a, "", ChatMeta{})
+	c.ChatHeaders(req, a, ChatMeta{})
 
 	// 改造前的 36 hex 无连字符派生必须原样复现（回退要真能回到「已知可跑」的形态，
 	// 换了值就不算回退）。
@@ -63,7 +63,7 @@ func TestCaptureModeDropsLegacyHeaders(t *testing.T) {
 	c := newModeClient(ModeCapture)
 	a := &auth.Auth{UID: "u1", AccessToken: "at"}
 	req, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
-	c.ChatHeaders(req, a, "", ChatMeta{})
+	c.ChatHeaders(req, a, ChatMeta{})
 
 	for _, h := range []string{
 		"X-Machine-ID", "X-Session-ID", // 官方客户端从不发
@@ -89,7 +89,7 @@ func TestBothModesKeepConversationTrio(t *testing.T) {
 	for _, mode := range []IdentityMode{ModeCapture, ModeLegacy} {
 		c := newModeClient(mode)
 		req, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
-		c.ChatHeaders(req, &auth.Auth{UID: "u1", AccessToken: "at"}, "", ChatMeta{})
+		c.ChatHeaders(req, &auth.Auth{UID: "u1", AccessToken: "at"}, ChatMeta{})
 		for _, h := range []string{
 			"X-Conversation-ID", "X-Conversation-Request-ID", "X-Conversation-Message-ID",
 		} {
@@ -106,7 +106,7 @@ func TestBothModesSendUserAgent(t *testing.T) {
 		c := newModeClient(mode)
 		for _, mk := range []func(*http.Request){
 			func(r *http.Request) { c.CommonHeaders(r, &auth.Auth{UID: "u1"}) },
-			func(r *http.Request) { c.ChatHeaders(r, &auth.Auth{UID: "u1", AccessToken: "at"}, "", ChatMeta{}) },
+			func(r *http.Request) { c.ChatHeaders(r, &auth.Auth{UID: "u1", AccessToken: "at"}, ChatMeta{}) },
 			func(r *http.Request) { c.BillingHeaders(r, &auth.Auth{UID: "u1", AccessToken: "at"}) },
 		} {
 			req, _ := http.NewRequest(http.MethodPost, "https://example.com/x", nil)
@@ -180,7 +180,7 @@ func TestChatHeadersNilAuth(t *testing.T) {
 					t.Errorf("mode=%v: ChatHeaders(nil auth) panic: %v", mode, r)
 				}
 			}()
-			c.ChatHeaders(req, nil, "", ChatMeta{})
+			c.ChatHeaders(req, nil, ChatMeta{})
 		}()
 		if mode == ModeCapture {
 			if got := req.Header.Get("X-Domain"); got == "" {
@@ -226,7 +226,7 @@ func TestChatDomainNeverEmpty(t *testing.T) {
 		t.Errorf("intl originRefererFor = %q want https://www.codebuddy.ai", got)
 	}
 	reqLegacy, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/chat/completions", nil)
-	newModeClient(ModeLegacy).ChatHeaders(reqLegacy, glIntl, "", ChatMeta{})
+	newModeClient(ModeLegacy).ChatHeaders(reqLegacy, glIntl, ChatMeta{})
 	if got := reqLegacy.Header.Get("X-Domain"); got != "www.codebuddy.ai" {
 		t.Errorf("legacy intl X-Domain = %q want www.codebuddy.ai", got)
 	}

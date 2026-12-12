@@ -5,7 +5,6 @@
 package panel
 
 import (
-	"encoding/json"
 	"log"
 	"net/http"
 	"time"
@@ -65,9 +64,18 @@ func (p *Panel) accountTaskAccept(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TaskCodes []string `json:"task_codes"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.TaskCodes) == 0 {
+	if !decodeJSONBody(w, r, &body, 16<<10) {
+		return
+	}
+	if len(body.TaskCodes) == 0 || len(body.TaskCodes) > 100 {
 		writeErr(w, http.StatusBadRequest, "task_codes required")
 		return
+	}
+	for _, code := range body.TaskCodes {
+		if len(code) == 0 || len(code) > 256 {
+			writeErr(w, http.StatusBadRequest, "invalid task_code")
+			return
+		}
 	}
 	if err := p.cfg.Upstream.AcceptTasks(a, body.TaskCodes); err != nil {
 		writeErr(w, http.StatusBadGateway, "accept: "+err.Error())
@@ -159,7 +167,7 @@ func (p *Panel) accountTaskClaim(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TaskCode string `json:"task_code"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.TaskCode == "" {
+	if !decodeJSONBody(w, r, &body, 16<<10) || body.TaskCode == "" || len(body.TaskCode) > 256 {
 		writeErr(w, http.StatusBadRequest, "task_code required")
 		return
 	}

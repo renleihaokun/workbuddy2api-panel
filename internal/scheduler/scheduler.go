@@ -185,6 +185,16 @@ type Scheduler struct {
 	sweepBackoffStreak   atomic.Int32
 	// nowFunc 时钟注入点（nil 时使用 time.Now，仅单测注入确定时间）。
 	nowFunc func() time.Time
+
+	// bg 跟踪后台任务，停机时先等它们收尾再 flush 状态/凭证。
+	bg sync.WaitGroup
+}
+
+// Wait 等待已启动的后台任务收尾；调用方应在停止 HTTP 与取消 ctx 后调用。
+func (s *Scheduler) Wait() {
+	if s != nil {
+		s.bg.Wait()
+	}
 }
 
 // DefaultBatch401AbortThreshold 单轮/单槽位后台任务连续遇到 401 的提前中止阈值。
@@ -1275,7 +1285,9 @@ func (s *Scheduler) startAsync(mu *sync.Mutex, name string, fn func()) bool {
 		log.Printf("%s: 上一轮仍在执行，跳过本次触发", name)
 		return false
 	}
+	s.bg.Add(1)
 	go func() {
+		defer s.bg.Done()
 		defer mu.Unlock()
 		fn()
 	}()
@@ -1481,7 +1493,9 @@ func (s *Scheduler) StartBalanceRefresh(ctx context.Context, interval time.Durat
 		interval = 0
 	}
 	s.balanceInterval.Store(int64(interval))
+	s.bg.Add(1)
 	go func() {
+		defer s.bg.Done()
 		// 启动即刷一轮：进程重启（含升级到带按日批次的版本）后旧 state 可能没有
 		// credits_expiry_buckets；不等第一个 ticker，首页快照就能拿到与「检查」
 		// 同口径的完整数据，避免升级后前 5 分钟仍显示旧口径。
@@ -1543,7 +1557,9 @@ func (s *Scheduler) StartTaskSweep(ctx context.Context, interval time.Duration) 
 		interval = 0
 	}
 	s.sweepInterval.Store(int64(interval))
+	s.bg.Add(1)
 	go func() {
+		defer s.bg.Done()
 		var logged time.Duration
 		for {
 			cur := time.Duration(s.sweepInterval.Load())

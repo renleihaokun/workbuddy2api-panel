@@ -54,7 +54,7 @@ func TestRestartRequiredAssemblyFields(t *testing.T) {
 		"session_sticky.enabled", "session_sticky.ttl", "session_sticky.gc_interval",
 		"dns_servers",
 		"global.enabled", "global.chat_base", "global.billing_base",
-		"upstream.device_token", "upstream.device_token_file", "upstream.passthrough_ip",
+		"upstream.device_token", "upstream.device_token_file",
 		"server.read_timeout",
 	} {
 		if !slices.Contains(got, key) {

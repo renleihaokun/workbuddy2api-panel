@@ -35,6 +35,8 @@ var chatSeq atomic.Int64
 // 测试包经 TestMain 置 false 关闭 stdout 噪音，需要断言行输出的测试用 withChatLog 临时开启（R5）。
 var chatLogEnabled = true
 
+const maxModelFieldBytes = 256
+
 // chatLogOut 聊天表格日志的输出目标。生产默认 os.Stdout；main 在启用管理面板时
 // 经 SetChatLogOutput 注入 MultiWriter，把每行镜像进 /panel/api/logs 的环形缓冲，
 // stdout 行为不变。需在开始服务前调用一次（无并发竞争窗口）。
@@ -298,7 +300,7 @@ func (s *chatStatsReader) Read(p []byte) (int, error) {
 		s.pend = s.pend[n:]
 		return n, nil
 	}
-	line, err := s.br.ReadString('\n')
+	line, err := upstream.ReadSSELine(s.br)
 	if line != "" {
 		s.parseSSELine(line)
 		s.pend = []byte(line)
@@ -455,22 +457,38 @@ func (t *requestTrace) captureClientInfo(r *http.Request) {
 
 // clientIPForLog 提取用于日志展示的客户端 IP。
 //
-// 与 upstream.ExtractClientIP 的差别：后者只认代理头（X-Forwarded-For 首段 →
-// X-Real-IP），因为它的用途是把客户端 IP **透传给上游**，回落到网关自身地址会
-// 污染上游风控判据；日志场景相反——直连（无反代）时 RemoteAddr 就是唯一线索，
-// 必须回落，否则面板里所有来源都显示 "-"。代理头优先保证反代后拿到真实客户端。
+// 只在直连方是回环（本机 nginx）时信任反代头；非回环直连一律用 RemoteAddr，
+// 防止外部伪造 X-Real-IP / X-Forwarded-For。该值只进本地日志，绝不传给上游。
 func clientIPForLog(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	if ip := upstream.ExtractClientIP(r); ip != "" {
-		return ip
-	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err != nil {
-		return strings.TrimSpace(r.RemoteAddr)
+	host := remoteHost(r.RemoteAddr)
+	if isLoopbackHost(host) {
+		if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(ip) != nil {
+			return ip
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			first := strings.TrimSpace(strings.Split(xff, ",")[0])
+			if net.ParseIP(first) != nil {
+				return first
+			}
+		}
 	}
 	return host
+}
+
+func remoteHost(remoteAddr string) string {
+	remoteAddr = strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		return h
+	}
+	return remoteAddr
+}
+
+func isLoopbackHost(host string) bool {
+	ip := net.ParseIP(strings.TrimSpace(host))
+	return ip != nil && ip.IsLoopback()
 }
 
 // dashIfEmpty 空串统一显示 "-"（来源字段未采集时不留空白列）。

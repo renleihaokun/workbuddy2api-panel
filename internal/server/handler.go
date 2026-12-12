@@ -40,6 +40,7 @@ type Config struct {
 	Upstream  *upstream.Client
 	APIKey    string         // 兼容网关静态密钥；空 = 未配置（与 Live 同时给出时 Live 优先）
 	APIKeys   *apikeys.Store // 托管多 API Key 仓库（与控制台认证完全解耦）
+	Version   string         // 运行版本，仅经 /healthz 的 X-Version 头暴露（非秘密）
 	MaxRotate int            // 单请求最多换号次数，默认 3
 	// Session 会话粘性路由器（可选；nil = 关闭粘性，纯 Pick 轮换）。
 	Session *session.Router
@@ -408,6 +409,9 @@ func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
 	}
 	// 恒无鉴权（负载均衡/编排探活只需 2xx/503 语义），身份靠 service 字段 + X-Service 头双保险。
 	w.Header().Set("X-Service", ServiceName)
+	if h.cfg.Version != "" {
+		w.Header().Set("X-Version", h.cfg.Version)
+	}
 	writeJSON(w, status, map[string]any{
 		"healthy":        healthy,
 		"total":          total,
@@ -809,9 +813,6 @@ func cachedModelsSnapshot() []upstream.ModelInfo {
 }
 
 func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
-	// 客户端 IP 提取（按请求传递到 ChatStream，不透传时 upstream 侧忽略）；
-	// 消除早年共享字段方案的并发交叉污染（issue：ClientIP 竞态）。
-	clientIP := upstream.ExtractClientIP(r)
 	// 请求体走 maxChatBodyBytes 安全网（64 MiB）：不再无限读内存，但也不做
 	// 精细的「按内容判定超限」——那部分语义仍交上游（其错误分类更准）。#41 的
 	// 截断防御语义保留在读错误路径：读 body 出错就地 400/413，不把半截 JSON
@@ -830,7 +831,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		Stream bool   `json:"stream"`
 		Model  string `json:"model"`
 	}
-	_ = json.Unmarshal(body, &peek)
+	if err := json.Unmarshal(body, &peek); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
+		return
+	}
+	if len(peek.Model) > maxModelFieldBytes {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "model field is too long")
+		return
+	}
 
 	// 工具名名单：上游在没有 tools 的请求里会把工具调用吐成原生标记文本
 	// （见 upstream/dsml.go），修复层用它做严格判定。名单来自「本请求声明的 tools」
@@ -1092,16 +1100,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 循环外**生成一次，循环内每次出站原样复用 → 换号/重试/降级全部同 ID，后台不再
 	// 碎片化（此前网关一个都不发，上游按 HTTP 请求逐条记账，同一对话几十上百个
 	// RequestID）。
-	//   - conversationID：body 提取（透传客户端原值，缺省空串——不伪造）；
+	//   - conversationID：body 提取（仅作为派生输入，upstream 边界加盐，不原样出站）；
 	//   - conversationRequestID：入站 X-Conversation-Request-ID 透传优先，否则按
 	//     粘性 key 进程内稳定生成；粘性 key 也空时走轮级兜底（TurnKey/TurnRequestID），
 	//     无 user 消息时退化成本请求级随机——轮转内捕获一次即共享；
 	//   - messageID 在 ChatHeaders 内每条消息生成（消息级独立，无需外部可见）。
-	// ConversationID passes the client dialog id through. Clients that have none
-	// (Anthropic / Claude Code traffic) fall back to the session key, otherwise
-	// the upstream prompt_cache_key degrades into one constant per account and
-	// every client on that account ends up sharing a single, constantly evicted
-	// prefix-cache slot.
+	// ConversationID uses the client dialog id only as a stable derivation input.
+	// Clients that have none (Anthropic / Claude Code traffic) fall back to the
+	// session key, otherwise the upstream prompt_cache_key degrades into one
+	// constant per account and every client on that account ends up sharing a
+	// single, constantly evicted prefix-cache slot.
 	convID := session.ResolveConversationID(body)
 	if convID == "" {
 		convID = sessKey
@@ -1122,7 +1130,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 无会话键也无轮级键：请求级随机（轮转内捕获一次即共享）。
 		chatMeta.ConversationRequestID = session.TurnRequestID("")
 	}
-	chatMeta.TraceID = r.Header.Get("X-Trace-ID")
+	// 入站 trace / conversation header 由 upstream 边界统一加盐派生；
+	// 这里不把任何反代 trace 原样带入 ChatMeta。
 
 	// system→user 伪装（层 1/2/3）：上游把 system 来源的指纹判成「非官方渠道」
 	// 返回 11-128 时，把 system 指令搬进 user 角色在同一请求内重发一次。同一段
@@ -1257,9 +1266,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 客户端 IP 按请求传递（PassthroughIP 开启时注入；消除共享字段竞态）。
+		// 客户端 IP 只进本地日志，绝不传给上游；上游请求头由 outbound.GuardTransport
+		// 再剥一次反代头，形成双保险。
 		attemptStarted := time.Now()
-		rc, status, respBody, terr := h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, clientIP, chatMeta)
+		rc, status, respBody, terr := h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, chatMeta)
 		// 分类信封一次成型：upstream 已在错误路径返回 *upstream.Error（Kind +
 		// Retry-After 头解析）。传输层错误（非 *Error）走抖动换号分支；防御分支
 		// （terr 为 nil 但 status>=400，如 ErrNone 兜底）回落本地 Classify，双保险。
@@ -1277,7 +1287,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			log.Printf("INFO: [server] channel refused acct=%s model=%s -> systemAsUser retry (sys=%s)",
 				logfmt.Label(acct.UID, acct.Nickname), bareModel, systemModeKeyShort(adapt.sysKey))
 			attemptStarted = time.Now()
-			rc, status, respBody, terr = h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, clientIP, chatMeta)
+			rc, status, respBody, terr = h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, chatMeta)
 			uerr = nil
 			if errors.As(terr, &uerr) {
 				status = uerr.Status

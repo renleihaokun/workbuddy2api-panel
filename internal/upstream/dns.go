@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/outbound"
 )
 
 // dnsDialTimeout 单台 DNS 服务器的建连上限（多台依次尝试）。
@@ -49,8 +51,24 @@ func (c *Client) SetDNSDialer(d *net.Dialer) {
 		if cl == nil {
 			continue
 		}
-		if t, ok := cl.Transport.(*http.Transport); ok {
+		if t := unwrapHTTPTransport(cl.Transport); t != nil {
 			t.DialContext = d.DialContext
 		}
 	}
+}
+
+// unwrapHTTPTransport 穿过 GuardTransport 找到底层 *http.Transport。
+// 不能只做一次类型断言，否则加安全包装后 DNS 配置会静默失效。
+func unwrapHTTPTransport(rt http.RoundTripper) *http.Transport {
+	for rt != nil {
+		switch t := rt.(type) {
+		case *http.Transport:
+			return t
+		case *outbound.GuardTransport:
+			rt = t.Base()
+		default:
+			return nil
+		}
+	}
+	return nil
 }

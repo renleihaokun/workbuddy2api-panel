@@ -17,6 +17,8 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 )
 
+const maxBlackcatChats = 20
+
 // InNightWindow 当前是否处于夜猫子计数窗口（23:00–08:00 本地时区）。
 func InNightWindow(now time.Time) bool {
 	h := now.Hour()
@@ -35,7 +37,11 @@ func (c *Client) BlackcatNeed(a *auth.Auth) (int64, error) {
 			if t.Claimed || t.Current >= t.Target {
 				return 0, nil
 			}
-			return t.Target - t.Current, nil
+			need := t.Target - t.Current
+			if need > maxBlackcatChats {
+				return 0, fmt.Errorf("black_cat 差额异常: %d", need)
+			}
+			return need, nil
 		}
 	}
 	return 0, nil
@@ -44,6 +50,9 @@ func (c *Client) BlackcatNeed(a *auth.Auth) (int64, error) {
 // RunNightChats 夜猫子：发 need 次 glm-5.2 真实对话（读干流）并上报事件链。
 // 返回成功次数。对话内容极短（1+1），消耗可忽略。
 func (c *Client) RunNightChats(a *auth.Auth, need int) (int64, error) {
+	if need < 0 || need > maxBlackcatChats {
+		return 0, fmt.Errorf("black_cat 次数超出范围: %d", need)
+	}
 	var ok int64
 	for i := 0; i < need; i++ {
 		body, _ := json.Marshal(map[string]any{
@@ -51,7 +60,7 @@ func (c *Client) RunNightChats(a *auth.Auth, need int) (int64, error) {
 			"messages": []map[string]any{{"role": "user", "content": "1+1等于几？直接回答。"}},
 			"stream":   true,
 		})
-		rc, status, respBody, err := c.ChatStream(a, body, "", ChatMeta{})
+		rc, status, respBody, err := c.ChatStream(a, body, ChatMeta{})
 		if err != nil || status >= 400 {
 			if rc != nil {
 				rc.Close()

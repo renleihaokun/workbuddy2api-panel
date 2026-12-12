@@ -145,3 +145,18 @@ func TestTurnRequestIDDerivation(t *testing.T) {
 		}
 	}
 }
+
+func TestDerivedUUIDStableAndOpaque(t *testing.T) {
+	a := DerivedUUID("proxy-conversation-1")
+	b := DerivedUUID("proxy-conversation-1")
+	c := DerivedUUID("proxy-conversation-2")
+	if a != b {
+		t.Fatalf("same key should derive same UUID: %q != %q", a, b)
+	}
+	if a == c {
+		t.Fatalf("different keys should derive different UUID: %q", a)
+	}
+	if strings.Contains(a, "proxy") || len(a) != 36 || a[14] != '7' {
+		t.Fatalf("derived UUID shape/opacity invalid: %q", a)
+	}
+}

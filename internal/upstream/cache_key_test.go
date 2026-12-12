@@ -17,20 +17,32 @@ func extractCacheKey(t *testing.T, body []byte) string {
 	return v
 }
 
-// TestInjectPromptCacheKey_PreservesExisting 覆盖任务用例 1：
-// 入站 body 已带 prompt_cache_key → 原值保留，不被网关覆盖。
-func TestInjectPromptCacheKey_PreservesExisting(t *testing.T) {
+func injectCacheKey(t *testing.T, body []byte, uid, conversation string) []byte {
+	t.Helper()
+	out, err := InjectPromptCacheKey(body, uid, conversation)
+	if err != nil {
+		t.Fatalf("inject cache key: %v", err)
+	}
+	return out
+}
+
+// TestInjectPromptCacheKey_DerivesExisting 入站 body 的 prompt_cache_key 只能
+// 作为本地哈希源，不能原值出站。
+func TestInjectPromptCacheKey_DerivesExisting(t *testing.T) {
 	// Arrange
 	uid := "user-abc-123"
 	conv := "conv-xyz"
 	in := `{"model":"glm-5.2","messages":[],"prompt_cache_key":"client-set-key"}`
 
 	// Act
-	out := InjectPromptCacheKey([]byte(in), uid, conv)
+	out := injectCacheKey(t, []byte(in), uid, conv)
 
-	// Assert
-	if got := extractCacheKey(t, out); got != "client-set-key" {
-		t.Fatalf("existing prompt_cache_key overwritten: got=%q want client-set-key", got)
+	got := extractCacheKey(t, out)
+	if got == "client-set-key" || strings.Contains(string(out), "client-set-key") {
+		t.Fatalf("existing prompt_cache_key leaked: %s", out)
+	}
+	if got == "" || !strings.HasPrefix(got, "wb2a-") {
+		t.Fatalf("derived key invalid: got=%q", got)
 	}
 }
 
@@ -42,7 +54,7 @@ func TestInjectPromptCacheKey_UsesConversationID(t *testing.T) {
 	uid := "user-abc-123"
 	in := `{"model":"glm-5.2","messages":[],"conversation_id":"conv-42"}`
 
-	out := InjectPromptCacheKey([]byte(in), uid, "")
+	out := injectCacheKey(t, []byte(in), uid, "")
 	got := extractCacheKey(t, out)
 	if !strings.HasPrefix(got, "wb2a-") {
 		t.Fatalf("expected wb2a- prefix, got=%q", got)
@@ -51,13 +63,13 @@ func TestInjectPromptCacheKey_UsesConversationID(t *testing.T) {
 		t.Fatalf("expected uid8 isolation prefix, got=%q", got)
 	}
 	// 同 conversation_id 两次出站 → 同 key（稳定）。
-	out2 := InjectPromptCacheKey([]byte(in), uid, "")
+	out2 := injectCacheKey(t, []byte(in), uid, "")
 	if got2 := extractCacheKey(t, out2); got2 != got {
 		t.Fatalf("non-deterministic key for same conversation_id: %q vs %q", got, got2)
 	}
 	// 不同 conversation_id → 不同 key（哈希段区分）。
 	inB := `{"model":"glm-5.2","messages":[],"conversation_id":"conv-99"}`
-	gotB := extractCacheKey(t, InjectPromptCacheKey([]byte(inB), uid, ""))
+	gotB := extractCacheKey(t, injectCacheKey(t, []byte(inB), uid, ""))
 	if gotB == got {
 		t.Fatalf("different conversation_id produced same key: %q", got)
 	}
@@ -70,8 +82,8 @@ func TestInjectPromptCacheKey_GeneratesStableKey(t *testing.T) {
 	conv := "conv-stable"
 	in := `{"model":"glm-5.2","messages":[]}`
 
-	a := InjectPromptCacheKey([]byte(in), uid, conv)
-	b := InjectPromptCacheKey([]byte(in), uid, conv)
+	a := injectCacheKey(t, []byte(in), uid, conv)
+	b := injectCacheKey(t, []byte(in), uid, conv)
 	ka, kb := extractCacheKey(t, a), extractCacheKey(t, b)
 	if ka != kb {
 		t.Fatalf("non-deterministic key for same input+uid: a=%q b=%q", ka, kb)
@@ -84,8 +96,8 @@ func TestInjectPromptCacheKey_AccountIsolation(t *testing.T) {
 	conv := "conv-shared"
 	in := `{"model":"glm-5.2","messages":[]}`
 
-	ka := extractCacheKey(t, InjectPromptCacheKey([]byte(in), "user-aaa-111", conv))
-	kb := extractCacheKey(t, InjectPromptCacheKey([]byte(in), "user-bbb-222", conv))
+	ka := extractCacheKey(t, injectCacheKey(t, []byte(in), "user-aaa-111", conv))
+	kb := extractCacheKey(t, injectCacheKey(t, []byte(in), "user-bbb-222", conv))
 	if ka == kb {
 		t.Fatalf("cross-account key collision: both=%q", ka)
 	}
@@ -99,7 +111,7 @@ func TestInjectPromptCacheKey_AccountIsolation(t *testing.T) {
 func TestInjectPromptCacheKey_Format(t *testing.T) {
 	uid := "1234567890abcdef"
 	in := `{"model":"glm-5.2","messages":[]}`
-	out := InjectPromptCacheKey([]byte(in), uid, "conv-fmt")
+	out := injectCacheKey(t, []byte(in), uid, "conv-fmt")
 	got := extractCacheKey(t, out)
 	if !strings.HasPrefix(got, "wb2a-") {
 		t.Fatalf("expected wb2a- prefix, got=%q", got)
@@ -109,13 +121,65 @@ func TestInjectPromptCacheKey_Format(t *testing.T) {
 	}
 }
 
+func TestOutboundBodyIdentityFieldsAreNotLeaked(t *testing.T) {
+	in := []byte(`{
+		"model":"glm-5.2",
+		"messages":[{"role":"user","content":"hi"}],
+		"conversation_id":"proxy-conv-secret",
+		"conversationId":"camel-secret",
+		"prompt_cache_key":"client-cache-secret",
+		"user":"client-user-secret",
+		"trace_id":"edge-trace-secret",
+		"client_ip":"203.0.113.9",
+		"metadata":{"conversation_id":"metadata-secret","user_id":"metadata-user","edge":"edge.example"}
+	}`)
+	out, err := InjectPromptCacheKey(in, "uid-a", "meta-conv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{
+		"proxy-conv-secret", "camel-secret", "client-cache-secret",
+		"client-user-secret", "edge-trace-secret", "203.0.113.9",
+		"metadata-secret", "metadata-user", "edge.example",
+	} {
+		if strings.Contains(string(out), secret) {
+			t.Fatalf("sensitive field %q leaked in body: %s", secret, out)
+		}
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(out, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := obj["metadata"]; ok {
+		t.Fatalf("metadata should be removed: %v", obj["metadata"])
+	}
+	if obj["model"] != "glm-5.2" || obj["messages"] == nil || obj["prompt_cache_key"] == "" {
+		t.Fatalf("business fields/cache key missing: %v", obj)
+	}
+}
+
+func TestOutboundDerivedIDsAreAccountIsolated(t *testing.T) {
+	in := []byte(`{"model":"m","messages":[],"conversation_id":"same-client-conv"}`)
+	a, err := InjectPromptCacheKey(in, "uid-a", "same-client-conv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := InjectPromptCacheKey(in, "uid-b", "same-client-conv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if extractCacheKey(t, a) == extractCacheKey(t, b) {
+		t.Fatalf("same client conversation must not produce cross-account cache key")
+	}
+}
+
 // TestInjectPromptCacheKey_EmptyConversation 覆盖任务用例 3 边界：
 // 无 conversation_id 且无会话标识 → 生成键含 uid8 但 conversationHash 段为定值（不复用前缀）。
 // 不应报错、不应空串（key 非空）。
 func TestInjectPromptCacheKey_EmptyConversation(t *testing.T) {
 	uid := "user-abc-123"
 	in := `{"model":"glm-5.2","messages":[]}`
-	out := InjectPromptCacheKey([]byte(in), uid, "")
+	out := injectCacheKey(t, []byte(in), uid, "")
 	got := extractCacheKey(t, out)
 	if got == "" {
 		t.Fatalf("expected non-empty key when no conversation, got empty")

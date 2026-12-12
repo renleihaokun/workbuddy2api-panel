@@ -8,6 +8,8 @@ package reqlog
 
 import (
 	"bufio"
+	"bytes"
+	"container/heap"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -140,6 +142,37 @@ type PageResult struct {
 	HasMore bool    `json:"has_more"`
 	Limit   int     `json:"limit"`
 	Offset  int     `json:"offset"`
+}
+
+// MaxArchiveOffset 面板归档分页允许的最大 offset。readPage 需要保留
+// offset+limit 条候选，若不设上限，一个超大的 offset 会在扫描前直接分配巨量
+// 内存。100 万条足够覆盖正常运维翻页，超出直接拒绝。
+const MaxArchiveOffset = 10_000
+
+type pageEvent struct {
+	Event
+	seq int
+}
+
+// pageHeap 保存“最近的 keep 条”中的最旧者；根是当前保留集合里最旧的事件。
+// seq 用于同时间事件保持扫描顺序，等价于原来的 stable sort。
+type pageHeap []pageEvent
+
+func (h pageHeap) Len() int { return len(h) }
+func (h pageHeap) Less(i, j int) bool {
+	if h[i].Time.Equal(h[j].Time) {
+		return h[i].seq < h[j].seq
+	}
+	return h[i].Time.Before(h[j].Time)
+}
+func (h pageHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *pageHeap) Push(x any)   { *h = append(*h, x.(pageEvent)) }
+func (h *pageHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[:n-1]
+	return x
 }
 
 // ArchiveStats 归档存储状态。
@@ -284,6 +317,9 @@ func (r *Recorder) ReadArchivePage(limit, offset int, filter Filter) (PageResult
 	if offset < 0 {
 		offset = 0
 	}
+	if offset > MaxArchiveOffset {
+		return PageResult{Entries: []Event{}, Limit: limit, Offset: offset}, fmt.Errorf("archive offset exceeds %d", MaxArchiveOffset)
+	}
 	if r == nil || r.archive == nil {
 		return PageResult{Entries: []Event{}, Limit: limit, Offset: offset}, nil
 	}
@@ -312,7 +348,7 @@ func (r *Recorder) ScanArchive(from, to time.Time, limit int, fn func(Event)) (i
 		if limit > 0 && scanned >= limit {
 			break
 		}
-		if err := scanFile(files[i], from, to, func(e Event) {
+		if err := scanFileReverse(files[i], from, to, func(e Event) {
 			if limit > 0 && scanned >= limit {
 				return
 			}
@@ -626,7 +662,7 @@ func (w *archiveWriter) readPage(limit, offset int, filter Filter) (PageResult, 
 	if !w.enabled() {
 		return res, nil
 	}
-	entries, err := os.ReadDir(w.cfg.Dir)
+	files, err := archiveFiles(w.cfg.Dir)
 	if err != nil {
 		return res, err
 	}
@@ -635,25 +671,44 @@ func (w *archiveWriter) readPage(limit, offset int, filter Filter) (PageResult, 
 	// os.ReadDir 的字典序又会把装着最早事件的基准文件 requests-<day>.jsonl 排在
 	// requests-<day>.N.jsonl 之后；目录被整体拷贝 / 恢复备份后 mtime 更不可信。
 	// 按文件名日期先剪枝：留 ±24h 时区余量，跳过明显不在区间内的历史日文件。
-	out := []Event{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, "requests-") || !strings.HasSuffix(name, ".jsonl") {
+	keep := offset + limit
+	if keep < limit || keep < 0 {
+		keep = limit
+	}
+	capHint := keep
+	if capHint > 4096 {
+		capHint = 4096 // 预分配不再随 offset 线性增长；实际只按命中事件增长。
+	}
+	top := make(pageHeap, 0, capHint)
+	total := 0
+	seq := 0
+	for _, path := range files {
+		name := filepath.Base(path)
+		if !fileMightMatchRange(path, name, filter.From, filter.To) {
 			continue
 		}
-		if !fileMightMatchRange(filepath.Join(w.cfg.Dir, name), name, filter.From, filter.To) {
-			continue
-		}
-		rows, err := readFile(filepath.Join(w.cfg.Dir, name), filter)
+		rows, err := readFile(path, filter)
 		if err != nil {
-			res.Entries = out
+			res.Entries = heapEntriesNewest(top)
 			return res, err
 		}
-		out = append(out, rows...)
+		for _, e := range rows {
+			total++
+			seq++
+			pe := pageEvent{Event: e, seq: seq}
+			if top.Len() < keep {
+				heap.Push(&top, pe)
+				continue
+			}
+			if top[0].Time.Before(pe.Time) || (top[0].Time.Equal(pe.Time) && top[0].seq < pe.seq) {
+				heap.Pop(&top)
+				heap.Push(&top, pe)
+			}
+		}
 	}
-	// 契约：按事件时间倒序返回（同一时刻用 Stable 保留落盘先后）。
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
-	res.Total = len(out)
+	// 契约：按事件时间倒序返回（同一时刻保留扫描先后）。
+	out := heapEntriesNewest(top)
+	res.Total = total
 	if offset >= res.Total {
 		return res, nil
 	}
@@ -664,6 +719,20 @@ func (w *archiveWriter) readPage(limit, offset int, filter Filter) (PageResult, 
 	res.Entries = out[offset:end]
 	res.HasMore = end < res.Total
 	return res, nil
+}
+
+func heapEntriesNewest(h pageHeap) []Event {
+	out := make([]Event, len(h))
+	sort.SliceStable(h, func(i, j int) bool {
+		if h[i].Time.Equal(h[j].Time) {
+			return h[i].seq < h[j].seq
+		}
+		return h[i].Time.After(h[j].Time)
+	})
+	for i := range h {
+		out[i] = h[i].Event
+	}
+	return out
 }
 
 func readFile(path string, filter Filter) ([]Event, error) {
@@ -1273,7 +1342,9 @@ func aggregateScope(bucket time.Duration) (scope, layout string) {
 	return "hour", "2006-01-02T15"
 }
 
-// archiveFiles 列出归档目录下的 JSONL 文件（完整路径，按文件名升序 = 日期升序）。
+// archiveFiles 列出归档目录下的 JSONL 文件（完整路径，按日期 + 轮转序号升序）。
+// 不能直接用字符串排序：requests-<day>.1.jsonl 会排在 requests-<day>.jsonl
+// 之前，导致 ScanArchive 的“最新优先”反向遍历顺序错误。
 func archiveFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -1287,10 +1358,45 @@ func archiveFiles(dir string) ([]string, error) {
 		}
 		out = append(out, filepath.Join(dir, name))
 	}
-	// 显式排序，不依赖 os.ReadDir 当前“按文件名升序”的实现细节；
-	// ScanArchive 依赖这个顺序做“最新优先”。
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool {
+		di, ii, oki := archiveFileIndex(filepath.Base(out[i]))
+		dj, ij, okj := archiveFileIndex(filepath.Base(out[j]))
+		if oki && okj {
+			if di != dj {
+				return di < dj
+			}
+			return ii < ij
+		}
+		return out[i] < out[j]
+	})
 	return out, nil
+}
+
+// archiveFileIndex 解析 requests-<YYYY-MM-DD>[.<n>].jsonl。
+// 基础文件序号为 0，.1.jsonl 为 1；解析失败返回 ok=false。
+func archiveFileIndex(name string) (day string, index int, ok bool) {
+	if !strings.HasPrefix(name, "requests-") || !strings.HasSuffix(name, ".jsonl") {
+		return "", 0, false
+	}
+	rest := strings.TrimSuffix(strings.TrimPrefix(name, "requests-"), ".jsonl")
+	if len(rest) < 10 {
+		return "", 0, false
+	}
+	day = rest[:10]
+	if _, err := time.ParseInLocation("2006-01-02", day, time.Local); err != nil {
+		return "", 0, false
+	}
+	if len(rest) == 10 {
+		return day, 0, true
+	}
+	if rest[10] != '.' || len(rest) == 11 {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(rest[11:])
+	if err != nil || n < 0 {
+		return "", 0, false
+	}
+	return day, n, true
 }
 
 // scanFile 流式扫描单个归档文件：只回调落在 [from,to] 内的事件（零值侧不设界）。
@@ -1317,4 +1423,32 @@ func scanFile(path string, from, to time.Time, fn func(Event)) error {
 		fn(e)
 	}
 	return scanner.Err()
+}
+
+// scanFileReverse 与 scanFile 相同，但按文件内写入顺序反向回调。
+// 单文件默认上限 16 MiB，读取一次是有界的；这样 limit 截断时能先保留最新事件。
+func scanFileReverse(path string, from, to time.Time, fn func(Event)) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := bytes.Split(raw, []byte{'\n'})
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := bytes.TrimSpace(lines[i])
+		if len(line) == 0 {
+			continue
+		}
+		var e Event
+		if json.Unmarshal(line, &e) != nil || e.Time.IsZero() {
+			continue
+		}
+		if !from.IsZero() && e.Time.Before(from) {
+			continue
+		}
+		if !to.IsZero() && e.Time.After(to) {
+			continue
+		}
+		fn(e)
+	}
+	return nil
 }

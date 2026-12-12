@@ -34,10 +34,8 @@ type searchFailure struct {
 
 // searchMetaFromRequest 从入站请求头提取会话头族并补全聚合主键。
 //
-// 搜索通常由某个会话内的 agent 发起，入站若带 X-Conversation-ID /
-// X-Conversation-Request-ID / X-Trace-ID 必须原样透传给上游——上游按会话聚合
-// 搜索流量，缺失会被视为请求不完整。客户端没带时才本地生成聚合主键；
-// ConversationID 保持空串（不伪造一个假会话，避免污染后台真实会话聚合）。
+// 入站值只作为派生输入，绝不原样发给上游；ChatHeaders 会做带盐派生/替换。
+// 上游仍能拿到完整会话头族，但看不到客户端或反代生成的原始 trace。
 func searchMetaFromRequest(r *http.Request) upstream.ChatMeta {
 	meta := upstream.ChatMeta{
 		ConversationID:        strings.TrimSpace(r.Header.Get("X-Conversation-ID")),

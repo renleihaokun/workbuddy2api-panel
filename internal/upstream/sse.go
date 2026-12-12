@@ -3,6 +3,7 @@ package upstream
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,16 @@ import (
 // 「上游空流」与「客户端断连写失败」——空流是上游缺陷，应记 502 观测；写失败是
 // 客户端已走，日志口径不同。Aggregate 与 StreamHint 共用同一哨兵（errors.Is 判定）。
 var errEmptyStream = errors.New("upstream stream contained no valid data events")
+
+const (
+	maxSSELineBytes      = 1 << 20
+	maxSSEAggregateBytes = 32 << 20
+)
+
+var (
+	errSSELineTooLong       = errors.New("upstream SSE line exceeds 1 MiB")
+	errSSEAggregateTooLarge = errors.New("upstream SSE stream exceeds 32 MiB")
+)
 
 // IsEmptyStreamError 报告错误是否为「上游空流」（无有效 SSE 帧）——供 handler
 // 在流式路径把空流记为失败观测（HTTP 头已发出只能 200，但日志/状态应收敛到
@@ -190,6 +201,7 @@ func Aggregate(r io.Reader) (map[string]any, error) {
 // （usage.quota / routing_info）。响应 map 本身不含 routing_info，保持旧行为。
 func AggregateWithMeta(r io.Reader) (map[string]any, RouteInfo, error) {
 	br := bufio.NewReaderSize(r, 64*1024)
+	totalBytes := 0
 	var (
 		id, model     string
 		created       float64
@@ -303,9 +315,13 @@ func AggregateWithMeta(r io.Reader) (map[string]any, RouteInfo, error) {
 		}
 	}
 	for {
-		line, err := br.ReadString('\n')
+		line, err := ReadSSELine(br)
 		if err != nil && err != io.EOF {
 			return nil, RouteInfo{}, &upstreamReadError{err: err}
+		}
+		totalBytes += len(line)
+		if totalBytes > maxSSEAggregateBytes {
+			return nil, RouteInfo{}, &upstreamReadError{err: errSSEAggregateTooLarge}
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if strings.HasPrefix(line, "data: ") {
@@ -898,10 +914,27 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 
 	br := bufio.NewReaderSize(r, 64*1024)
 	validFrames := 0
+	totalBytes := 0
 readLoop:
 	for {
-		line, err := br.ReadString('\n')
+		line, err := ReadSSELine(br)
+		totalBytes += len(line)
+		if totalBytes > maxSSEAggregateBytes {
+			err = errSSEAggregateTooLarge
+		}
 		trimmed := strings.TrimRight(line, "\r\n")
+		// 先处理读错误，再做 [DONE] 分支判断：否则“超限行恰好是 [DONE]”会直接
+		// break 跳过错误返回，突破 32 MiB 上限。
+		if err != nil && err != io.EOF {
+			if validFrames == 0 {
+				_ = writeRaw(`{"error":{"message":"upstream read error","type":"upstream_error","code":"upstream_read"}}`)
+				_, _ = io.WriteString(w, "data: [DONE]\n\n")
+				if fl != nil {
+					fl.Flush()
+				}
+			}
+			return &upstreamReadError{err: err}
+		}
 		switch {
 		case strings.HasPrefix(trimmed, "data: [DONE]"):
 			// 上游显式结束：停止读取，DONE 之后的任何数据（含垃圾帧）一律不再透传。
@@ -923,21 +956,8 @@ readLoop:
 			}
 		}
 		// 空行（帧分隔）吞掉：本函数自产 "\n\n"
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			// 读上游失败（不是写客户端失败）：用哨兵包装，handler 据此记 502。
-			// 首字节前就失败时补一帧 error + [DONE]，让客户端看到可解析的失败
-			// 而不是 200 空 body；已收到过有效帧则正文照常透出（绝不吞字节）。
-			if validFrames == 0 {
-				_ = writeRaw(`{"error":{"message":"upstream read error","type":"upstream_error","code":"upstream_read"}}`)
-				_, _ = io.WriteString(w, "data: [DONE]\n\n")
-				if fl != nil {
-					fl.Flush()
-				}
-			}
-			return &upstreamReadError{err: err}
+		if err == io.EOF {
+			break
 		}
 	}
 	// 标记修复的尾部收尾：流结束时仍未判定的字节一律原文回吐（绝不吞字节，未闭合
@@ -980,6 +1000,23 @@ readLoop:
 		return errEmptyStream
 	}
 	return nil
+}
+
+// ReadSSELine 读取一行 SSE，单行硬上限 1 MiB。ReadSlice 的 ErrBufferFull
+// 只是“当前 buf 满了”，继续拼到 bytes.Buffer，直到换行或超限。
+func ReadSSELine(br *bufio.Reader) (string, error) {
+	var buf bytes.Buffer
+	for {
+		frag, err := br.ReadSlice('\n')
+		if buf.Len()+len(frag) > maxSSELineBytes {
+			return "", errSSELineTooLong
+		}
+		_, _ = buf.Write(frag)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		return buf.String(), err
+	}
 }
 
 // frameGatewayHint 取 error 帧的 gateway_hint（hintFn 缺失/异常返回空串 → 不附加）。

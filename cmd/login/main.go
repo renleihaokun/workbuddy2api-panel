@@ -4,6 +4,7 @@
 //
 //	login [--site=cn|intl|workbuddy] [--realm=cn|global] url   → POST /v2/plugin/auth/state?platform=<站点 Platform>
 //	login [--site=cn|intl|workbuddy] [--realm=cn|global] poll  → 读 state，GET /v2/plugin/auth/token 与 login/account
+//	login [--site=...] save                                     → 从 stdin 读取 poll JSON，合并写 auth 文件
 package main
 
 import (
@@ -19,11 +20,14 @@ import (
 	"net/http/cookiejar"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	auth2 "github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/outbound"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 // 登录 state 落盘路径（var 便于测试替换临时文件；os.TempDir() 在 Windows 与 Linux 上均合法）
@@ -116,9 +120,10 @@ func fatal(format string, args ...any) {
 }
 
 type loginState struct {
-	State string `json:"state"`
-	Realm string `json:"realm,omitempty"`
-	Site  string `json:"site,omitempty"`
+	State         string            `json:"state"`
+	Realm         string            `json:"realm,omitempty"`
+	Site          string            `json:"site,omitempty"`
+	ExpectedByUID map[string]string `json:"expected_by_uid,omitempty"`
 }
 
 // realm 取值枚举（与 internal/auth 的 Realm() 归一化输出一致）。
@@ -256,6 +261,14 @@ func loginDeviceToken() string {
 // runURL 执行 url 子命令：向站点 auth/state 端点 POST 取授权 URL，
 // state 落盘（带 realm+site），stdout 打印修饰后 authURL。
 func runURL(site loginsite.Site, statePath string, client *http.Client, out io.Writer) {
+	authDir := strings.TrimSpace(os.Getenv("WB2A_AUTH_DIR"))
+	if authDir == "" {
+		authDir = "./auths"
+	}
+	expectedByUID, err := auth2.SnapshotRefreshTokens(authDir)
+	if err != nil {
+		fatal("snapshot auth tokens: %v", err)
+	}
 	epState, _, _, _ := site.Endpoints()
 	headers := withExtra(commonHeaders(site), site.HeadersForState(loginDeviceToken()))
 	data, _, err := doJSON(client, http.MethodPost, epState, headers, bytes.NewReader([]byte("{}")))
@@ -270,7 +283,7 @@ func runURL(site loginsite.Site, statePath string, client *http.Client, out io.W
 		fatal("auth state: missing state or authUrl")
 	}
 	st.AuthURL = loginsite.DecorateAuthURL(st.AuthURL, site, loginDeviceNonce(), loginsite.NewLoginSessionID())
-	raw, _ := json.Marshal(loginState{State: st.State, Realm: site.Realm, Site: site.ID})
+	raw, _ := json.Marshal(loginState{State: st.State, Realm: site.Realm, Site: site.ID, ExpectedByUID: expectedByUID})
 	if err := os.WriteFile(statePath, raw, 0o600); err != nil {
 		fatal("write state: %v", err)
 	}
@@ -339,7 +352,9 @@ func runPoll(site loginsite.Site, statePath string, client *http.Client, out io.
 	if acct.UID == "" {
 		fatal("login done but no uid（token 已发但账号信息为空，state 已保留，可重试 poll）")
 	}
-	oraw, _ := json.Marshal(buildLoginOutput(tok, site.Realm, acct))
+	expectedRT := ls.ExpectedByUID[acct.UID]
+	existingAuth := expectedRT != ""
+	oraw, _ := json.Marshal(buildLoginOutput(tok, site.Realm, acct, existingAuth, expectedRT))
 	fmt.Fprintln(out, string(oraw))
 	os.Remove(statePath)
 }
@@ -354,17 +369,136 @@ func buildLoginOutput(tok struct {
 	UID          string `json:"uid"`
 	EnterpriseID string `json:"enterpriseId"`
 	Nickname     string `json:"nickname"`
-}) map[string]any {
+}, existingAuth bool, expectedRT string) map[string]any {
 	return map[string]any{
-		"access_token":  tok.AccessToken,
-		"refresh_token": tok.RefreshToken,
-		"expires_in":    tok.ExpiresIn,
-		"domain":        tok.Domain,
-		"realm":         auth2.ResolveRealm(realm, tok.Domain),
-		"uid":           acct.UID,
-		"enterprise_id": acct.EnterpriseID,
-		"nickname":      acct.Nickname,
+		"access_token":           tok.AccessToken,
+		"refresh_token":          tok.RefreshToken,
+		"expires_in":             tok.ExpiresIn,
+		"domain":                 tok.Domain,
+		"realm":                  auth2.ResolveRealm(realm, tok.Domain),
+		"uid":                    acct.UID,
+		"enterprise_id":          acct.EnterpriseID,
+		"nickname":               acct.Nickname,
+		"existing_auth":          existingAuth,
+		"expected_refresh_token": expectedRT,
 	}
+}
+
+// runSave 把 poll 输出落盘。它替代 login.sh 里的 Python 直写逻辑：UID 先校验，
+// 合并写保留 proxy/weight/device_token 等手写字段，并使用 auth 文件锁、fsync、
+// rename；即使服务进程同时刷新同一文件，也不会用裸 O_TRUNC 截断它。
+func runSave(site loginsite.Site, in io.Reader, out io.Writer) {
+	var r struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
+		Domain       string `json:"domain"`
+		Realm        string `json:"realm"`
+		UID          string `json:"uid"`
+		EnterpriseID string `json:"enterprise_id"`
+		Nickname     string `json:"nickname"`
+		ExistingAuth bool   `json:"existing_auth"`
+		ExpectedRT   string `json:"expected_refresh_token"`
+	}
+	if err := json.NewDecoder(in).Decode(&r); err != nil {
+		fatal("save: 读取 poll JSON 失败: %v", err)
+	}
+	r.UID = strings.TrimSpace(r.UID)
+	if !validLoginUID(r.UID) {
+		fatal("save: uid 含非法字符或过长: %q", r.UID)
+	}
+	if strings.TrimSpace(r.AccessToken) == "" || strings.TrimSpace(r.RefreshToken) == "" {
+		fatal("save: access_token / refresh_token 不能为空")
+	}
+	const maxLoginExpiresIn = int64(10 * 365 * 24 * 60 * 60)
+	if r.ExpiresIn <= 0 || r.ExpiresIn > maxLoginExpiresIn {
+		fatal("save: expires_in 超出安全范围: %d", r.ExpiresIn)
+	}
+	realm := auth2.ResolveRealm(r.Realm, r.Domain)
+	doc, err := json.Marshal(map[string]any{
+		"auth": map[string]any{
+			"accessToken":  r.AccessToken,
+			"refreshToken": r.RefreshToken,
+			"expiresAt":    time.Now().Add(time.Duration(r.ExpiresIn) * time.Second).Unix(),
+			"domain":       r.Domain,
+			"realm":        realm,
+		},
+		"account": map[string]any{
+			"uid":          r.UID,
+			"enterpriseId": r.EnterpriseID,
+			"nickname":     r.Nickname,
+		},
+	})
+	if err != nil {
+		fatal("save: 组装 auth 文档失败: %v", err)
+	}
+	a, err := auth2.Parse(doc)
+	if err != nil {
+		fatal("save: 解析新 auth 文档失败: %v", err)
+	}
+	authDir := strings.TrimSpace(os.Getenv("WB2A_AUTH_DIR"))
+	if authDir == "" {
+		authDir = "./auths"
+	}
+	if err := os.MkdirAll(authDir, 0o755); err != nil {
+		fatal("save: 创建 auth 目录失败: %v", err)
+	}
+	existing, err := auth2.FindFilesByUID(authDir, r.UID)
+	if err != nil {
+		fatal("save: 扫描现有 auth 文件失败: %v", err)
+	}
+	if len(existing) > 1 {
+		fatal("save: uid=%s 存在 %d 份 auth 文件，拒绝覆盖以免旧文件重启后覆盖新票；请先清理重复文件: %v", r.UID, len(existing), existing)
+	}
+	if len(existing) > 0 && !r.ExistingAuth {
+		fatal("save: poll 后出现了同 UID 的 auth 文件，拒绝覆盖新票；请重新登录")
+	}
+	if len(existing) > 0 {
+		a.FilePath = existing[0]
+		if raw, readErr := os.ReadFile(a.FilePath); readErr == nil {
+			if prev, parseErr := auth2.Parse(raw); parseErr == nil {
+				a.SetExpectedDiskRefreshToken(prev.RefreshToken)
+			}
+		}
+	} else {
+		a.FilePath = filepath.Join(authDir, "workbuddy-"+r.UID+".json")
+	}
+	if r.ExistingAuth && r.ExpectedRT == "" {
+		fatal("save: poll 时已有 auth 文件但未拿到旧 RT，拒绝在无法核对版本时覆盖")
+	}
+	a.SetRequireExistingFile(r.ExistingAuth || len(existing) > 0)
+	if r.ExpectedRT != "" {
+		a.SetExpectedDiskRefreshToken(r.ExpectedRT)
+	}
+	if err := a.SaveAtomicMerged(); err != nil {
+		fatal("save: 合并写 auth 失败: %v", err)
+	}
+	// 首次签到是历史行为；global 站点不套 CN 签到路径。签到失败不回滚凭证。
+	if realm != loginsite.RealmGlobal {
+		up := upstream.New()
+		up.SetEnvProxy(envProxyEnabled())
+		if err := up.DailyCheckin(a); err != nil {
+			fmt.Fprintf(out, "saved uid=%s file=%s checkin=skipped_or_failed (%v)\n", r.UID, a.FilePath, err)
+		} else {
+			fmt.Fprintf(out, "saved uid=%s file=%s checkin=ok\n", r.UID, a.FilePath)
+		}
+	} else {
+		fmt.Fprintf(out, "saved uid=%s file=%s checkin=skipped_global\n", r.UID, a.FilePath)
+	}
+}
+
+func validLoginUID(uid string) bool {
+	if uid == "" || len(uid) > 64 {
+		return false
+	}
+	for _, c := range uid {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func main() {
@@ -373,22 +507,26 @@ func main() {
 		fatal("%v (usage: login [--site=cn|intl|workbuddy] [--realm=cn|global] <url|poll|realm>)", err)
 	}
 	if len(rest) < 1 {
-		fatal("usage: login [--site=cn|intl|workbuddy] [--realm=cn|global] <url|poll>")
+		fatal("usage: login [--site=cn|intl|workbuddy] [--realm=cn|global] <url|poll|save|realm>")
 	}
 	jar, _ := cookiejar.New(nil)
+	tr := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   8 * time.Second,
+			KeepAlive: 15 * time.Second,
+		}).DialContext,
+		TLSNextProto:          make(map[string]func(string, *tls.Conn) http.RoundTripper),
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+	}
+	if envProxyEnabled() {
+		tr.Proxy = http.ProxyFromEnvironment
+	}
 	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Jar:     jar,
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   8 * time.Second,
-				KeepAlive: 15 * time.Second,
-			}).DialContext,
-			TLSNextProto:          make(map[string]func(string, *tls.Conn) http.RoundTripper),
-			TLSHandshakeTimeout:   8 * time.Second,
-			ResponseHeaderTimeout: 15 * time.Second,
-		},
+		Timeout:       30 * time.Second,
+		Jar:           jar,
+		Transport:     outbound.NewGuardTransport(tr),
+		CheckRedirect: outbound.CheckRedirect,
 	}
 
 	switch rest[0] {
@@ -398,11 +536,23 @@ func main() {
 	case "poll":
 		runPoll(site, stateFile, client, os.Stdout)
 
+	case "save":
+		runSave(site, os.Stdin, os.Stdout)
+
 	case "realm":
 		realm := promptRealm(os.Stdin, os.Stderr)
 		fmt.Println(realm)
 
 	default:
-		fatal("unknown subcommand %q (want url|poll|realm)", rest[0])
+		fatal("unknown subcommand %q (want url|poll|save|realm)", rest[0])
 	}
+}
+
+func envProxyEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("WB2A_ENV_PROXY"))
+	if v == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(v)
+	return err == nil && b
 }

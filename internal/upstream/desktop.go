@@ -153,7 +153,7 @@ func (c *Client) ReportDesktopEvent(a *auth.Auth, events ...DesktopEvent) error 
 
 // desktopHost desktop /v2/report 的 X-Domain：chat base 的裸主机名。
 func (c *Client) desktopHost(a *auth.Auth) string {
-	return hostOf(c.desktopBase(a), "copilot.tencent.com")
+	return officialXDomain(c.desktopBase(a), "copilot.tencent.com")
 }
 
 // DesktopChatSequence 构造一次「桌面端成功对话」的完整事件链
@@ -368,8 +368,9 @@ func (c *Client) ReportWebEvent(a *auth.Auth, eventCode, pageURL, elementID, ele
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("x-client-platform", "web")
-	req.Header.Set("Origin", c.webBase(a))
-	req.Header.Set("Referer", pageURL)
+	origin := officialOrigin(c.webBase(a), originRefererFor(a))
+	req.Header.Set("Origin", origin)
+	req.Header.Set("Referer", officialPageURL(pageURL, origin))
 	req.Header.Set("User-Agent", ua)
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
@@ -494,7 +495,7 @@ func (c *Client) marketExpertListPage(a *auth.Auth, expertType string, page, pag
 	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", c.rpcUA(a))
-	req.Header.Set("X-Domain", hostOf(c.chatBase(a), "copilot.tencent.com"))
+	req.Header.Set("X-Domain", officialXDomain(c.chatBase(a), "copilot.tencent.com"))
 	req.Header.Set("X-Product", "SaaS")
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
@@ -584,7 +585,7 @@ func (c *Client) DesktopChatWithExpert(a *auth.Auth, expertID string) (conversat
 	// X-IDE-Version 写死 5.5.6、X-Request-ID 是纳秒串，与网关其它 chat 路径
 	// 三处不一致——同一个号在两条路上自称不同的客户端，是最容易被交叉比对的形态。
 	// 这里声明「会话 ID 已知、轮级 ID 与消息 ID 内部生成」即可。
-	c.ChatHeaders(req, a, "", ChatMeta{ConversationID: conversationID})
+	c.ChatHeaders(req, a, ChatMeta{ConversationID: conversationID})
 	if expertID != "" {
 		req.Header.Set("X-Expert-Id", expertID)
 	}

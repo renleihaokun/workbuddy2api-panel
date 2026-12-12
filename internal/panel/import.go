@@ -1,7 +1,9 @@
 package panel
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,25 +15,30 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
 
+const (
+	maxCockpitUploadBytes = 32 << 20
+	maxCockpitAccounts    = 5000
+)
+
 // cockpitAccount 映射 cockpit tools 导出格式的单个账号。
 type cockpitAccount struct {
-	ID            string `json:"id"`
-	Email         string `json:"email"`
-	UID           string `json:"uid"`
-	Nickname      string `json:"nickname"`
-	AccessToken   string `json:"access_token"`
-	RefreshToken  string `json:"refresh_token"`
-	TokenType     string `json:"token_type"`
-	ExpiresAt     int64  `json:"expires_at"`
-	Domain        string `json:"domain"`
-	DosageNotify  string `json:"dosage_notify_code"`
-	PaymentType   string `json:"payment_type"`
-	Status        string `json:"status"`
-	UsageUpdatedAt int64 `json:"usage_updated_at"`
-	LastCheckin   int64  `json:"last_checkin_time"`
-	CheckinStreak int    `json:"checkin_streak"`
-	CreatedAt     int64  `json:"created_at"`
-	LastUsed      int64  `json:"last_used"`
+	ID             string `json:"id"`
+	Email          string `json:"email"`
+	UID            string `json:"uid"`
+	Nickname       string `json:"nickname"`
+	AccessToken    string `json:"access_token"`
+	RefreshToken   string `json:"refresh_token"`
+	TokenType      string `json:"token_type"`
+	ExpiresAt      int64  `json:"expires_at"`
+	Domain         string `json:"domain"`
+	DosageNotify   string `json:"dosage_notify_code"`
+	PaymentType    string `json:"payment_type"`
+	Status         string `json:"status"`
+	UsageUpdatedAt int64  `json:"usage_updated_at"`
+	LastCheckin    int64  `json:"last_checkin_time"`
+	CheckinStreak  int    `json:"checkin_streak"`
+	CreatedAt      int64  `json:"created_at"`
+	LastUsed       int64  `json:"last_used"`
 }
 
 // importCockpit 接收 cockpit tools 导出的 JSON 文件，批量导入账号到池中。
@@ -42,9 +49,31 @@ type cockpitAccount struct {
 //
 // 返回 {ok, total, imported, skipped, errors}。
 func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	// 从上传开始计时：慢速上传期间若账号被删除，本轮导入不得把它写回来。
+	importStarted := time.Now()
+	expectedByUID := map[string]string{}
+	if p.cfg.AuthDir != "" {
+		p.accountMu.Lock()
+		snapshot, snapErr := auth.SnapshotRefreshTokens(p.cfg.AuthDir)
+		p.accountMu.Unlock()
+		if snapErr != nil {
+			writeErr(w, http.StatusInternalServerError, "snapshot auth tokens: "+snapErr.Error())
+			return
+		}
+		expectedByUID = snapshot
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxCockpitUploadBytes)
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "upload exceeds 32 MiB")
+			return
+		}
 		writeErr(w, http.StatusBadRequest, "parse form: "+err.Error())
 		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
 	}
 	file, _, err := r.FormFile("file")
 	if err != nil {
@@ -53,14 +82,36 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	raw, err := io.ReadAll(file)
+	raw, err := io.ReadAll(io.LimitReader(file, maxCockpitUploadBytes+1))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "read file: "+err.Error())
 		return
 	}
+	if len(raw) > maxCockpitUploadBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "upload exceeds 32 MiB")
+		return
+	}
 
-	var accounts []cockpitAccount
-	if err := json.Unmarshal(raw, &accounts); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('[') {
+		writeErr(w, http.StatusBadRequest, "invalid json: expected accounts array")
+		return
+	}
+	accounts := make([]cockpitAccount, 0, maxCockpitAccounts)
+	for dec.More() {
+		if len(accounts) >= maxCockpitAccounts {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("too many accounts (max %d)", maxCockpitAccounts))
+			return
+		}
+		var acc cockpitAccount
+		if err := dec.Decode(&acc); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			return
+		}
+		accounts = append(accounts, acc)
+	}
+	if _, err := dec.Token(); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
@@ -79,30 +130,59 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 	// overwrite=1 才允许覆盖已存在的账号。默认跳过（覆盖会把好号写成死号：
 	// 导出文件里的 RT 往往早已被轮换，直接盖上去 = 本来能用的号变成要重登）。
 	overwrite := r.FormValue("overwrite") == "1"
-
 	for _, acc := range accounts {
+		// 与删号共用 accountMu：删除发生在本轮导入开始之后时，旧导入不得把
+		// 已删账号重新写回。若导入先拿到锁，随后删号会把它再删掉。
+		p.accountMu.Lock()
 		uid := strings.TrimSpace(acc.UID)
 		at := strings.TrimSpace(acc.AccessToken)
 		rt := strings.TrimSpace(acc.RefreshToken)
 		if uid == "" || at == "" || rt == "" {
+			p.accountMu.Unlock()
 			skipped++
 			errs = append(errs, fmt.Sprintf("missing required fields (id=%s)", acc.ID))
 			continue
 		}
 		if !validImportUID(uid) {
+			p.accountMu.Unlock()
 			skipped++
 			errs = append(errs, fmt.Sprintf("invalid uid (id=%s)", acc.ID))
+			continue
+		}
+		if p.accountDeletedAfterLocked(uid, importStarted) {
+			p.accountMu.Unlock()
+			skipped++
+			errs = append(errs, fmt.Sprintf("uid=%s was removed during import; skipped", uid))
+			continue
+		}
+		if files, findErr := auth.FindFilesByUID(p.cfg.AuthDir, uid); findErr != nil {
+			p.accountMu.Unlock()
+			skipped++
+			errs = append(errs, fmt.Sprintf("uid=%s: scan auth files failed: %v", uid, findErr))
+			continue
+		} else if len(files) > 1 {
+			p.accountMu.Unlock()
+			skipped++
+			errs = append(errs, fmt.Sprintf("uid=%s: multiple auth files exist; clean up duplicates before import", uid))
 			continue
 		}
 		// 已存在（池里或 auths 目录里有同名文件）且未显式 overwrite → 跳过。
 		existingFile := p.authFileForUID(uid)
 		_, inPool := p.cfg.Pool.Status(uid)
 		fileExists := false
+		expectedDiskRT := expectedByUID[uid]
 		if _, err := os.Stat(existingFile); err == nil {
 			fileExists = true
 		}
+		if fileExists && expectedDiskRT == "" {
+			p.accountMu.Unlock()
+			skipped++
+			errs = append(errs, fmt.Sprintf("uid=%s: auth file appeared after import start; retry import", uid))
+			continue
+		}
 		replacing := inPool || fileExists
 		if replacing && !overwrite {
+			p.accountMu.Unlock()
 			skipped++
 			errs = append(errs, fmt.Sprintf("uid=%s 已存在，已跳过（覆盖会替换现有凭证；确需覆盖请加 overwrite=1）", uid))
 			continue
@@ -132,9 +212,12 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 			// 就地写已存在的那份（同 authFileForUID 口径），不在旁边新建同 uid 第二份。
 			FilePath: existingFile,
 		}
+		a.SetExpectedDiskRefreshToken(expectedDiskRT)
+		a.SetRequireExistingFile(fileExists || inPool || expectedDiskRT != "")
 
 		if realm == "global" {
 			if _, err := auth.BackfillRealmFor(a, "global"); err != nil {
+				p.accountMu.Unlock()
 				skipped++
 				errs = append(errs, fmt.Sprintf("uid=%s: set realm failed: %v", uid, err))
 				continue
@@ -146,6 +229,7 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 		// 合并写：覆盖导入时保留 device_token / proxy / weight 等手写键
 		//（同类项目 issue #210/#187 就是「刷新/导入把 proxy 冲掉了」）。
 		if err := a.SaveAtomicMerged(); err != nil {
+			p.accountMu.Unlock()
 			skipped++
 			errs = append(errs, fmt.Sprintf("uid=%s: save auth failed: %v", uid, err))
 			continue
@@ -162,6 +246,7 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 			p.cfg.Pool.Revive(uid)
 			imported++
 		}
+		p.accountMu.Unlock()
 		warmJobs = append(warmJobs, warmJob{a: a, realm: realm})
 	}
 

@@ -52,9 +52,9 @@ type trendResp struct {
 		Accounts  int   `json:"accounts"`
 		Unlimited int   `json:"unlimited"`
 	} `json:"current"`
-	Samples      int  `json:"samples"`
-	RefreshSec   int  `json:"refresh_sec"`
-	RefreshOn    bool `json:"refresh_enabled"`
+	Samples      int       `json:"samples"`
+	RefreshSec   int       `json:"refresh_sec"`
+	RefreshOn    bool      `json:"refresh_enabled"`
 	LastSampleAt time.Time `json:"last_sample_at"`
 }
 

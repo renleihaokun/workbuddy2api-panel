@@ -22,6 +22,17 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.45.0-panel（反代信息零出站 / 凭据合并写 / 状态写入重试）
+
+- **版本**：`appVersion = "1.45.0-panel"`，tag `v1.45.0`。
+- **性质**：**重要迁移版本**。不改 auth/state/usage 磁盘格式，但改变出站安全边界、auth 合并写行为和环境代理默认值。
+- **反代信息零出站**：所有上游 HTTP client 经过 `internal/outbound.GuardTransport`，统一删除 `Forwarded`、`X-Forwarded-*`、`X-Real-IP`、`X-Client-IP`、`Via`、`Proxy-Connection` 等头；客户端 IP 只进本地日志。入站 `X-Trace-ID` / `X-Conversation-*` 只作为派生输入，上游收到网关生成/加盐值；chat body 中的 `conversation_id`、`metadata`、客户端 `user_id` / trace / `prompt_cache_key` 同样清理或加盐派生。带凭证客户端只允许同源/官方域名 HTTPS 重定向。
+- **登录与凭据写回**：`login.sh` 不再用 Python 直写 `O_TRUNC`，统一走 `cmd/login save` 的合并锁写；auth 写回增加文件摘要 CAS、跨进程 refresh 锁和 `.pending` 写前日志，旧实例/已删除账号的迟到写入会被拒绝，崩溃后可在摘要匹配时恢复新 refresh token。
+- **配置迁移**：`upstream.passthrough_ip` 已废弃并强制 `false`，即使旧配置写成 `true` 也不会透传；`upstream.env_proxy` 默认 `false`，只有可信正向代理才可显式开启。部署前检查并清理 `HTTP_PROXY` / `HTTPS_PROXY` / `WB2A_PASSTHROUGH_IP`。
+- **凭据与状态**：`SaveAtomic` 与重登路径统一合并写，保留 `device_token` / `proxy` / `weight` / 未知键；auth 文件坏 JSON 拒绝覆盖；usage/pool/panelauth/apikeys 写失败保留 dirty 并重试；Redis 写改为 per-key 最新值 worker，避免旧写覆盖新值。
+- **升级步骤**：① 备份 `auths/`、`data/`、`config.json`；② 将配置文件中的 `upstream.passthrough_ip` 写成 `false`；③ 确认 `upstream.env_proxy=false` 或使用可信正向代理；④ 单文件替换二进制并重启；⑤ `curl -D - http://127.0.0.1:7863/healthz` 校验 `X-Service: workbuddy2api` 和 `X-Version: 1.45.0-panel`。
+- **回滚**：换回 `v1.44.0` 二进制并重启；回滚前保持 `passthrough_ip=false`，否则旧二进制可能重新启用透传。若 auth 文件异常，使用部署前 `auths/` 备份恢复。
+
 ## 1.44.0-panel（运行日志筛选分页 / 账号池与用量明细规模化 / 长窗日聚合）
 
 - **版本**：`appVersion = "1.44.0-panel"`，tag `v1.44.0`。

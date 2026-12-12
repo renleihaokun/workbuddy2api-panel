@@ -104,6 +104,7 @@ type fileSchema struct {
 
 // Store 并发安全的多 API Key 仓库。
 type Store struct {
+	opMu           sync.Mutex // 串行化 修改内存→写盘→失败回滚 的事务
 	saveMu         sync.Mutex
 	mu             sync.Mutex
 	path           string
@@ -230,6 +231,8 @@ func (s *Store) Create(name, note, customSecret string, now time.Time) (View, st
 		CreatedAt: now.UTC(),
 	}
 
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.mu.Lock()
 	if s.persistBlocked {
 		s.mu.Unlock()
@@ -290,6 +293,8 @@ func (s *Store) VerifySecret(secret string, now time.Time) (VerifiedKey, bool) {
 
 // Update 修改密钥的名称、备注或启停状态，并同步原子写盘。
 func (s *Store) Update(id string, patch UpdatePatch) (View, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.mu.Lock()
 	if s.persistBlocked {
 		s.mu.Unlock()
@@ -342,6 +347,8 @@ func (s *Store) Update(id string, patch UpdatePatch) (View, error) {
 
 // Delete 永久删除一把托管密钥并同步原子写盘。
 func (s *Store) Delete(id string) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.mu.Lock()
 	if s.persistBlocked {
 		s.mu.Unlock()
@@ -502,6 +509,7 @@ func (s *Store) persist(onlyIfUsageDirty bool) error {
 		s.mu.Unlock()
 		return nil
 	}
+	retryUsageDirty := s.dirtyUsage
 	s.dirtyUsage = false
 	rows := make([]Record, 0, len(s.entries))
 	for _, ent := range s.entries {
@@ -515,15 +523,27 @@ func (s *Store) persist(onlyIfUsageDirty bool) error {
 		Keys:    rows,
 	}, "", "  ")
 	if err != nil {
+		s.restoreUsageDirty(onlyIfUsageDirty, retryUsageDirty)
 		return fmt.Errorf("marshal api keys: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		s.restoreUsageDirty(onlyIfUsageDirty, retryUsageDirty)
 		return fmt.Errorf("mkdir api keys dir: %w", err)
 	}
 	if err := atomicfile.Write(s.path, raw, 0o600); err != nil {
+		s.restoreUsageDirty(onlyIfUsageDirty, retryUsageDirty)
 		return fmt.Errorf("write api keys: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) restoreUsageDirty(onlyIfUsageDirty, wasDirty bool) {
+	if !wasDirty {
+		return
+	}
+	s.mu.Lock()
+	s.dirtyUsage = true
+	s.mu.Unlock()
 }
 
 func viewFrom(r Record) View {

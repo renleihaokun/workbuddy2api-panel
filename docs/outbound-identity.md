@@ -73,6 +73,15 @@
 | `b3` / `traceparent` | — | 官方两版都双发 |
 | `baggage` | 4 成员 | 两个 buddy 键**留空值**（`k=` 是 OTel 序列化形态，不是漏填） |
 
+### 2.3 反代信息零出站（硬红线）
+
+任何入站反代/边缘代理信息都不能进入上游。`internal/outbound` 在 transport 前统一删除：
+
+- `Forwarded`、`X-Forwarded-*`、`X-Real-IP`、`X-Client-IP`、`True-Client-IP`、`CF-Connecting-IP`、`Via`、`Proxy-Connection` 及常见 CDN/Envoy/HAProxy 头；
+- 客户端 IP 只允许进入本地请求日志（且仅信任回环 nginx 传来的头），绝不透传上游；
+- 入站 `X-Trace-ID` / `X-Conversation-*` 只作为派生输入，上游收到的是网关生成/加盐值；
+- `upstream.passthrough_ip` 已废弃并强制关闭；`upstream.env_proxy` 默认关闭，只有可信正向代理才可显式开启。
+
 ## 3. 每账号出口代理：不做
 
 原计划参考同类项目做 per-account egress slot，**评估后放弃**：

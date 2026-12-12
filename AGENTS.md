@@ -6,6 +6,7 @@
 
 - 这是个人自用的 CodeBuddy / WorkBuddy 网关与面板；不要把它改成面向公众的多租户商业服务。
 - 涉及上游账号、凭据、风控与协议的操作必须优先保证“可回滚、可观察、不误伤账号”。
+- **上游反代信息零出站**：任何 `Forwarded` / `X-Forwarded-*` / `X-Real-IP` / `X-Client-IP` / `Via` / `Proxy-Connection` 等入站反代头都不得透传给上游；客户端 IP 只进本地日志。新增出站路径必须经过 `internal/outbound.GuardTransport`，不得绕过。
 - 不引入批量注册、账号交易、额度售卖、卡密分发等实现。
 
 ## 修改前

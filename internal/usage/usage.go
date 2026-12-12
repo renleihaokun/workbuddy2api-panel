@@ -90,6 +90,7 @@ type file struct {
 // Recorder 并发安全的用量记录器。
 type Recorder struct {
 	mu         sync.Mutex
+	writeMu    sync.Mutex // 串行化 ticker / 面板 Save / 停机 flush，防止旧快照后落盘
 	path       string
 	buckets    map[string]*bucket // key: scope|realm|uid|model|rate
 	keyBuckets map[string]*bucket // key: scope|realm|keyID|model|rate
@@ -351,6 +352,8 @@ func (r *Recorder) flush(force bool) {
 	if r == nil || r.path == "" {
 		return
 	}
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	r.mu.Lock()
 	if !r.dirty && !force {
 		r.mu.Unlock()
@@ -371,19 +374,28 @@ func (r *Recorder) flush(force bool) {
 	r.dirty = false
 	r.mu.Unlock()
 
-	// 快照在锁外序列化/落盘：并发 flush 允许，随机 tmp 保证内容不会交错；
-	// 语义是 last-writer-wins（后 rename 的可能是稍旧快照，下一次 dirty 会再补）。
+	// 快照在 r.mu 外序列化/落盘，但 writeMu 保证同一时刻只有一个 writer；
+	// 失败时恢复 dirty，下一轮 ticker 会重试。
 	raw, err := json.Marshal(snap)
 	if err != nil {
 		log.Printf("[usage] 序列化失败: %v", err)
+		r.mu.Lock()
+		r.dirty = true
+		r.mu.Unlock()
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(r.path), 0o755); err != nil {
 		log.Printf("[usage] 建目录失败: %v", err)
+		r.mu.Lock()
+		r.dirty = true
+		r.mu.Unlock()
 		return
 	}
 	if err := atomicfile.Write(r.path, raw, 0o600); err != nil {
 		log.Printf("[usage] 落盘失败: %v", err)
+		r.mu.Lock()
+		r.dirty = true
+		r.mu.Unlock()
 	}
 }
 

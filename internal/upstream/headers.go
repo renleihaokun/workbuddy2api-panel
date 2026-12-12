@@ -97,8 +97,8 @@ type ChatMeta struct {
 	// 会话首个请求生成、整会话复用）。与轮级的 ConversationRequestID 是
 	// **不同层**的两个值。空则回落轮级值（头不丢）。
 	RootRequestID string
-	// TraceID 链路 trace：入站透传值；空则独立新值——**不回落**轮级 request id。
-	// 真机实测两族恒不相等，让它们恒等本身就是网关自造痕迹。
+	// TraceID 已废弃透传：入站 trace 可能来自反代/边缘层，ChatHeaders 会忽略此值
+	// 并生成新的 32 hex。字段保留仅用于兼容旧调用方。
 	TraceID string
 	// AgentType X-Agent-Type 场景枚举：空 = main（用户主对话）；网关自发任务
 	// （面板自动任务、夜猫子、标题摘要）填 auxiliary。
@@ -109,13 +109,13 @@ type ChatMeta struct {
 //
 // 这是唯一走「OpenAI Node SDK」形态的路径：带 x-stainless-*、X-Agent-*、
 // X-Requested-With、X-CodeBuddy-Request，且不带 Origin/Referer/Accept-Language。
-func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, meta ChatMeta) {
+func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, meta ChatMeta) {
 	c.CommonHeaders(req, a)
 	if c.identityModeIsLegacy() {
 		// 回退模式：CommonHeaders 已还原 chat 通用头，这里只补 chat 专属的账号头，
 		// 并沿用改造前的「旧 world」形态（会话 ID 走旧口径由 injectConversationHeaders
 		// 内部按模式分支处理）。
-		c.injectLegacyChatHeaders(req, a, clientIP, meta)
+		c.injectLegacyChatHeaders(req, a, meta)
 		return
 	}
 	// Accept 收窄成真机 chat 值（客户端只发 application/json，照样收 SSE 流）。
@@ -153,8 +153,6 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	req.Header.Set("X-Private-Data", privateDataHeaderValue(a))
 	// 身份头族（X-Auth-Method / X-Id-Source / X-Userinfo）：个人号三头全不发。
 	c.injectIdentityHeaders(req, a)
-	// 客户端 IP 透传（仅 PassthroughIP=true 且本次请求带 IP）。
-	c.injectClientIP(req, clientIP)
 	// 设备风控头：auth 每号 > config 全局 > 文件兜底；空则不注入。
 	c.injectDeviceToken(req, a)
 	// 会话头族（对话/请求/消息/B3 链路）。
@@ -172,8 +170,8 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 // injectConversationHeaders 注入官方客户端会话头族。
 //
 // 头族分层，各司其职（形态取自真机抓包）：
-//   - X-Conversation-ID：会话级，**带连字符 UUIDv7**（如 01a1815d-dacf-75f1-…）。
-//     多轮稳定。上游按三件套是否齐全做渠道校验，缺任一头即 400 / 11-128。
+//   - X-Conversation-ID：会话级 UUID；入站值经带盐派生，空值生成 UUIDv7。
+//     上游按三件套是否齐全做渠道校验，缺任一头即 400 / 11-128。
 //   - X-Conversation-Request-ID：轮级聚合主键，必发。
 //   - X-Conversation-Message-ID = X-Request-ID：消息级，**32 位 hex**，每条独立。
 //   - X-Root-Request-ID：会话级根（与轮级不是同一个值）。
@@ -184,24 +182,16 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 //
 // 返回最终生效的 (conversationID, conversationRequestID)，供 baggage 复用。
 func (c *Client) injectConversationHeaders(req *http.Request, a *auth.Auth, meta ChatMeta) (string, string) {
-	convReqID := meta.ConversationRequestID
+	convReqID := sanitizeConversationRequestID(meta.ConversationRequestID, a)
 	if convReqID == "" {
 		// 零值 meta（直接调 ChatHeaders 的调用方/测试）也要保证聚合主键必发。
 		convReqID = session.NewMessageID()
 	}
 	messageID := session.NewMessageID()
 
-	conversationID := meta.ConversationID
-	switch {
-	case conversationID == "":
-		// 客户端没声明会话：现造一个真机同形态的 UUIDv7。
-		conversationID = session.NewTimeOrderedID()
-	case strings.HasPrefix(conversationID, "d-"):
-		// 派生粘性键（d-<32hex>）不能原样发给上游：d- 前缀会暴露网关特征，且无
-		// 账号隔离段导致换号重试时多账号共用同一 X-Conversation-ID。按 uid+key
-		// 派生为标准 32 位 hex（保持同账号同会话稳定，跨账号隔离）。
-		conversationID = session.RequestIDForKey(uidOf(a) + "|" + conversationID)
-	}
+	// 入站会话 ID 可能来自客户端、反代或任意代理 trace；绝不原样发上游。
+	// 空值生成新的 UUIDv7；非空值用进程盐派生为 UUID 形态，保持稳定但不泄露原文。
+	conversationID := sanitizeConversationID(meta.ConversationID, a)
 
 	req.Header.Set("X-Conversation-ID", conversationID)
 	req.Header.Set("X-Conversation-Request-ID", convReqID)
@@ -209,24 +199,19 @@ func (c *Client) injectConversationHeaders(req *http.Request, a *auth.Auth, meta
 	req.Header.Set("X-Request-ID", messageID)
 
 	// X-Root-Request-ID：会话根，整会话复用；调用方给不出时回落轮级（头不丢）。
-	rootReqID := meta.RootRequestID
+	rootReqID := sanitizeRequestID("root-request", meta.RootRequestID, a)
 	if rootReqID == "" {
 		rootReqID = convReqID
 	}
 	req.Header.Set("X-Root-Request-ID", rootReqID)
 
 	// X-Trace-ID 与 request id **互不回落**：真机实测两者恒为不同的独立值。
-	traceID := meta.TraceID
-	if traceID == "" {
-		traceID = session.NewMessageID()
-	}
+	// 入站 trace 可能是反代/边缘生成的链路标识，不能透传；每个网关请求新建。
+	traceID := session.NewMessageID()
 	req.Header.Set("X-Trace-ID", traceID)
 
 	// B3 跟着 trace 走（官方 X-B3-TraceId == X-Trace-ID）。
 	b3Trace := traceID
-	if !validTraceID(b3Trace) {
-		b3Trace = messageID // 入站透传值非法（含横线/超长/非 hex）→ 回落恒 32 hex
-	}
 	req.Header.Set("X-B3-TraceId", b3Trace)
 	// SpanId 必须独立随机：真机 span 与 trace/request 均无关系。
 	spanID := session.NewSpanID()
@@ -241,6 +226,30 @@ func (c *Client) injectConversationHeaders(req *http.Request, a *auth.Auth, meta
 	req.Header.Set("traceparent", "00-"+b3Trace+"-"+spanID+"-01")
 
 	return conversationID, convReqID
+}
+
+// sanitizeConversationID 把任意入站会话键转成稳定的 UUID 形态；空值才新建。
+// d- 前缀是网关内部派生键，必须再叠加 uid 隔离，避免跨账号复用同一会话 ID。
+func sanitizeConversationID(raw string, a *auth.Auth) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return session.NewTimeOrderedID()
+	}
+	return session.DerivedUUID("conversation|" + uidOf(a) + "|" + raw)
+}
+
+// sanitizeConversationRequestID 对入站轮级聚合键做带盐派生。
+// 空值返回空串，由调用方生成新的随机值。
+func sanitizeConversationRequestID(raw string, a *auth.Auth) string {
+	return sanitizeRequestID("conversation-request", raw, a)
+}
+
+func sanitizeRequestID(scope, raw string, a *auth.Auth) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	return session.RequestIDForKey(scope + "|" + uidOf(a) + "|" + raw)
 }
 
 // uidOf 取账号 uid（nil 安全）。
@@ -264,35 +273,6 @@ func validTraceID(s string) bool {
 		}
 	}
 	return true
-}
-
-// injectClientIP 在 PassthroughIP 开启时把 clientIP 参数透传给上游（三等价头）。
-func (c *Client) injectClientIP(req *http.Request, clientIP string) {
-	if c == nil || !c.PassthroughIP || clientIP == "" {
-		return
-	}
-	req.Header.Set("X-Forwarded-For", clientIP)
-	req.Header.Set("X-Real-IP", clientIP)
-	req.Header.Set("X-Client-IP", clientIP)
-}
-
-// ExtractClientIP 从入站请求提取客户端 IP 首段（X-Forwarded-For 首段，回落 X-Real-IP）。
-func ExtractClientIP(r *http.Request) string {
-	if r == nil {
-		return ""
-	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		for i := 0; i < len(xff); i++ {
-			if xff[i] == ',' {
-				return strings.TrimSpace(xff[:i])
-			}
-		}
-		return strings.TrimSpace(xff)
-	}
-	if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); real != "" {
-		return real
-	}
-	return ""
 }
 
 // BillingHeaders billing 接口请求头。
@@ -319,7 +299,7 @@ func (c *Client) BillingHeaders(req *http.Request, a *auth.Auth) {
 		req.Header.Set("X-Tenant-Id", a.EnterpriseID)
 	}
 	// X-Domain：优先 auth 声明的 domain，空则回落 billing base 主机名。
-	if d := a.DomainValue(); d != "" {
+	if d := officialXDomain(a.DomainValue(), ""); d != "" {
 		req.Header.Set("X-Domain", d)
 	} else {
 		req.Header.Set("X-Domain", c.billingHost(a))
@@ -357,9 +337,9 @@ func (c *Client) RefreshHeaders(req *http.Request, a *auth.Auth) {
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
 	}
-	if d := a.DomainValue(); d != "" {
+	if d := officialXDomain(a.DomainValue(), ""); d != "" {
 		req.Header.Set("X-Domain", d)
 	} else {
-		req.Header.Set("X-Domain", c.chatHost(a))
+		req.Header.Set("X-Domain", c.chatDomain(a))
 	}
 }

@@ -223,6 +223,7 @@ func TestRequestMetricsCapturesClientInfo(t *testing.T) {
 	})
 	req := httptest.NewRequest("POST", "/v1/chat/completions",
 		strings.NewReader(`{"model":"glm-5.2","stream":true,"messages":[]}`))
+	req.RemoteAddr = "127.0.0.1:12345" // 本机 nginx 回环才信任反代头
 	req.Header.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.1")
 	req.Header.Set("User-Agent", "python-requests/2.31.0")
 	rec := httptest.NewRecorder()
@@ -277,12 +278,19 @@ func TestClientIPForLogFallsBackToRemoteAddr(t *testing.T) {
 	if got := clientIPForLog(req); got != "198.51.100.9" {
 		t.Errorf("got %q want 198.51.100.9", got)
 	}
-	// 代理头优先（X-Real-IP 兜底 XFF）。
+	// 非回环直连：伪造的代理头不可信，仍用 TCP 对端。
 	req.Header.Set("X-Real-IP", "192.0.2.5")
+	req.Header.Set("X-Forwarded-For", "192.0.2.9, 10.1.1.1")
+	if got := clientIPForLog(req); got != "198.51.100.9" {
+		t.Errorf("非回环直连不应信任代理头，got %q", got)
+	}
+
+	// 回环直连（本机 nginx）才信任反代头：X-Real-IP 优先，XFF 首段兜底。
+	req.RemoteAddr = "127.0.0.1:54321"
 	if got := clientIPForLog(req); got != "192.0.2.5" {
 		t.Errorf("X-Real-IP got %q want 192.0.2.5", got)
 	}
-	req.Header.Set("X-Forwarded-For", "192.0.2.9, 10.1.1.1")
+	req.Header.Del("X-Real-IP")
 	if got := clientIPForLog(req); got != "192.0.2.9" {
 		t.Errorf("XFF got %q want 192.0.2.9", got)
 	}
@@ -571,5 +579,13 @@ func TestHealthzDoesNotLogTableRow(t *testing.T) {
 	})
 	if strings.Contains(out, "| #") {
 		t.Errorf("healthz/models/status must not emit table rows:\n%s", out)
+	}
+}
+
+func TestChatStatsReaderRejectsOversizedSSELine(t *testing.T) {
+	line := "data: " + strings.Repeat("x", (1<<20)+1)
+	stats := newChatStatsReaderSince(strings.NewReader(line), time.Now())
+	if _, err := io.ReadAll(stats); err == nil {
+		t.Fatal("oversized SSE line should return an error before unbounded buffering")
 	}
 }

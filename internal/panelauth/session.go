@@ -6,6 +6,7 @@
 package panelauth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -65,6 +66,7 @@ type SessionStore struct {
 	max         int
 	persistPath string
 	dirty       bool
+	retryOnce   sync.Once
 }
 
 // NewSessionStore 创建纯内存会话表；max<=0 时使用默认上限。
@@ -234,6 +236,33 @@ func (s *SessionStore) Flush() {
 	s.persist()
 }
 
+// StartRetry 在持久化失败后定期重试写盘；ctx 取消即停。正常的 Create/Get
+// 请求仍会立即尝试写盘，这里只是为持续磁盘故障恢复后的 dirty 状态兜底。
+func (s *SessionStore) StartRetry(ctx context.Context, interval time.Duration) {
+	if s == nil || s.persistPath == "" || interval <= 0 {
+		return
+	}
+	s.retryOnce.Do(func() {
+		go func() {
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					s.mu.Lock()
+					dirty := s.dirty
+					s.mu.Unlock()
+					if dirty {
+						s.persist()
+					}
+				}
+			}
+		}()
+	})
+}
+
 func (s *SessionStore) sweepLocked(now time.Time, idle time.Duration) bool {
 	changed := false
 	for hash, ent := range s.sessions {
@@ -358,13 +387,22 @@ func (s *SessionStore) persist() {
 	}, "", "  ")
 	if err != nil {
 		log.Printf("panelauth: 序列化会话文件失败: %v", err)
+		s.mu.Lock()
+		s.dirty = true
+		s.mu.Unlock()
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(s.persistPath), 0o755); err != nil {
 		log.Printf("panelauth: 创建会话目录失败: %v", err)
+		s.mu.Lock()
+		s.dirty = true
+		s.mu.Unlock()
 		return
 	}
 	if err := atomicfile.Write(s.persistPath, raw, 0o600); err != nil {
 		log.Printf("panelauth: 写入会话文件 %s 失败: %v", s.persistPath, err)
+		s.mu.Lock()
+		s.dirty = true
+		s.mu.Unlock()
 	}
 }

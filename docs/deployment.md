@@ -85,7 +85,7 @@ sudo cat deploy-last-status   # 期望 DRY_RUN_OK version=<appVersion>
 
 ```bash
 cd ~/workbuddy2api-panel
-sudo env EXPECT='<sha256>' VER='<appVersion>' HEALTH_TIMEOUT=120 \
+sudo env EXPECT='<sha256>' VER='<appVersion>' HEALTH_TIMEOUT=160 \
   bash "$PWD/deploy-wb2api.sh"
 
 sudo cat deploy-last-status
@@ -110,10 +110,11 @@ sudo cat deploy-<时间戳>.log
 脚本行为：
 
 - 校验新二进制 sha256 与版本串；
-- 备份当前二进制为 `wb2api.bak-<时间戳>`；
+- 备份当前二进制为 `wb2api.bak-<时间戳>`，并备份 `auths/`、`data/`、`config.json` 为 0600 的 tar.gz；
 - 原子替换（同目录 `mv`）；
 - `systemctl restart workbuddy-panel`；
-- 轮询 `/healthz`，失败自动回滚到备份并再次重启；
+- 轮询 `/healthz`，校验 `X-Service=workbuddy2api` 与 `X-Version=<VER>`；失败自动回滚到备份并再次重启；
+- 可选 `VERIFY_KEY` 对 `/status` 做鉴权烟测；
 - 结果写入 `deploy-last-status` 与逐次日志。
 
 前提：当前运行的服务确实使用脚本里的 `BIN` 与 `SERVICE`。如果生产布局不同，显式传 `BIN=/path/to/wb2api SERVICE=...`，并在干跑后确认路径。
@@ -123,7 +124,7 @@ sudo cat deploy-<时间戳>.log
 `/healthz` 在空池或所有账号不可用时返回 503，这是 readiness 设计。因此：
 
 - 新版本发布后若账号池本来为空，部署脚本会判失败并回滚；首次部署请先完成登录，或在维护窗口临时使用其他探针；
-- 回滚只恢复**二进制**，不自动恢复外部状态文件；需要回滚配置或数据时按备份人工处理；
+- 回滚只恢复**二进制**；脚本会先创建外部状态备份，但不会自动覆盖 `auths/`、`data/`、`config.json`，需要时按备份人工处理；
 - 脚本不执行数据库迁移，也不删除 `auths/`、`data/`。
 
 ## 3. 时区与定时任务

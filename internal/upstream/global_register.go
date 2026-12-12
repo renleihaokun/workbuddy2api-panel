@@ -55,6 +55,7 @@ func (c *Client) globalRegisterReq(a *auth.Auth, method, path string, body any) 
 		rdr = bytes.NewReader(raw)
 	}
 	base := c.globalRegisterBaseFor(a)
+	origin := officialOrigin(base, originRefererFor(a))
 	req, err := http.NewRequest(method, base+path, rdr)
 	if err != nil {
 		return nil, err
@@ -62,8 +63,8 @@ func (c *Client) globalRegisterReq(a *auth.Auth, method, path string, body any) 
 	req.Header.Set("User-Agent", globalWebUA)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", base)
-	req.Header.Set("Referer", base+"/")
+	req.Header.Set("Origin", origin)
+	req.Header.Set("Referer", origin+"/")
 	if token := a.AccessTokenValue(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
