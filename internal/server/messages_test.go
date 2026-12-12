@@ -92,14 +92,18 @@ func TestMessagesSearchSuccess(t *testing.T) {
 			Type      string `json:"type"`
 			ToolUseID string `json:"tool_use_id"`
 			Content   []struct {
-				Type  string `json:"type"`
-				URL   string `json:"url"`
-				Title string `json:"title"`
+				Type             string `json:"type"`
+				URL              string `json:"url"`
+				Title            string `json:"title"`
+				EncryptedContent string `json:"encrypted_content"`
+				PageAge          any    `json:"page_age"`
 			} `json:"content"`
 			Citations []struct {
-				Type      string `json:"type"`
-				URL       string `json:"url"`
-				CitedText string `json:"cited_text"`
+				Type           string `json:"type"`
+				URL            string `json:"url"`
+				Title          string `json:"title"`
+				CitedText      string `json:"cited_text"`
+				EncryptedIndex string `json:"encrypted_index"`
 			} `json:"citations"`
 		} `json:"content"`
 		StopReason string `json:"stop_reason"`
@@ -126,7 +130,7 @@ func TestMessagesSearchSuccess(t *testing.T) {
 	if len(res.Content) != 2 {
 		t.Fatalf("results=%d want 2", len(res.Content))
 	}
-	if res.Content[0].URL != "https://go.dev" || res.Content[0].Title != "Go 官网" {
+	if res.Content[0].URL != "https://go.dev" || res.Content[0].Title != "Go 官网" || res.Content[0].EncryptedContent != "" || res.Content[0].PageAge != nil {
 		t.Errorf("results[0]=%+v", res.Content[0])
 	}
 	// 无标题时用 URL 兜底（客户端按 title ?? hostname 渲染）。
@@ -138,7 +142,7 @@ func TestMessagesSearchSuccess(t *testing.T) {
 	if text.Type != "text" {
 		t.Fatalf("content[1].type=%q want text", text.Type)
 	}
-	if len(text.Citations) != 1 || text.Citations[0].CitedText != "摘要一" || text.Citations[0].URL != "https://go.dev" {
+	if len(text.Citations) != 1 || text.Citations[0].CitedText != "摘要一" || text.Citations[0].URL != "https://go.dev" || text.Citations[0].Title != "Go 官网" || text.Citations[0].EncryptedIndex != "" {
 		t.Errorf("citations=%+v", text.Citations)
 	}
 }

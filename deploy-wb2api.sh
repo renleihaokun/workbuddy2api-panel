@@ -4,11 +4,12 @@
 # 必填：EXPECT=<新二进制 sha256>  VER=<appVersion，例如 1.27.1-panel>
 # 可选：NEW=./wb2api.new  BIN=./wb2api  SERVICE=workbuddy-panel
 #       HEALTH_URL=http://127.0.0.1:7863/healthz  HEALTH_TIMEOUT=160  DRY_RUN=1
+# 正式部署必填：VERIFY_KEY=<有效网关密钥>（/status 鉴权烟测；未设置则失败并回滚）
 #
 # 权限：生产机为「ubuntu 用户 + 免密 sudo」时可直接执行（脚本自动给 install / mv /
 #       systemctl 加 sudo 前缀）；root 执行则不加。不再要求必须 root 登录。
 #
-# DRY_RUN=1 只校验 sha256 / 版本串，不动文件、不重启服务。
+# DRY_RUN=1 仍执行配置/环境代理安全门禁与 sha256 / 版本校验，不动文件、不重启服务。
 set -Eeuo pipefail
 
 # 部署日志/状态/临时文件可能含账号、路径等信息：默认只给属主读写。
@@ -85,11 +86,6 @@ ACTUAL="$(sha256sum "$NEW" | awk '{print $1}')"
 grep -aFq -- "$VER" "$NEW" || { log "新二进制中找不到版本串：${VER}"; exit 1; }
 log "校验通过：sha256=${ACTUAL} version=${VER}"
 
-if [[ "$DRY_RUN" == "1" ]]; then
-  finish "DRY_RUN_OK version=${VER} at $(date '+%F %T') log=${LOG}"
-  exit 0
-fi
-
 [[ -f "$BIN" ]] || { log "找不到当前二进制：$BIN"; exit 1; }
 require_cmd python3
 if [[ -f config.json ]]; then
@@ -147,6 +143,23 @@ check_unsafe_outbound_env() {
     log "拒绝部署：systemd 服务环境含代理/透传变量；请先清理 drop-in 后再部署。"
     exit 1
   fi
+  # manager 级变量可能被服务继承，但不会出现在上面的 service Environment 属性里。
+  if ! manager_env="$($SUDO systemctl show-environment 2>/dev/null)"; then
+    log "拒绝部署：无法读取 systemd manager 环境，不能确认服务不会继承代理变量。"
+    exit 1
+  fi
+  if printf '%s\n' "$manager_env" | grep -Eiq '(^|[[:space:]])(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|WB2A_PASSTHROUGH_IP|WB2A_ENV_PROXY)='; then
+    log "拒绝部署：systemd manager 环境含代理/透传变量；请先清理后再部署。"
+    exit 1
+  fi
+  if ! default_env="$($SUDO systemctl show -p DefaultEnvironment --value 2>/dev/null)"; then
+    log "拒绝部署：无法读取 systemd DefaultEnvironment，不能确认服务不会继承代理变量。"
+    exit 1
+  fi
+  if printf '%s\n' "$default_env" | grep -Eiq '(^|[[:space:]])(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|WB2A_PASSTHROUGH_IP|WB2A_ENV_PROXY)='; then
+    log "拒绝部署：systemd DefaultEnvironment 含代理/透传变量；请先清理后再部署。"
+    exit 1
+  fi
   if ! env_files="$($SUDO systemctl show "$SERVICE" -p EnvironmentFiles --value 2>/dev/null)"; then
     log "拒绝部署：无法读取 systemd 服务 ${SERVICE} 的 EnvironmentFiles。"
     exit 1
@@ -161,17 +174,53 @@ check_unsafe_outbound_env() {
   fi
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
-    path="${line%% *}"
-    path="${path%\"}"; path="${path#\"}"
-    [[ "$path" == /* ]] || continue
-    if $SUDO grep -Eiq '(^|[[:space:]])(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|WB2A_PASSTHROUGH_IP|WB2A_ENV_PROXY)=' "$path" 2>/dev/null; then
-      log "拒绝部署：服务 EnvironmentFile ${path} 含代理/透传变量；请先清理。"
-      exit 1
-    fi
+    # EnvironmentFiles 可能输出 systemd 的可选文件前缀 `-/path`；必须先剥掉
+    # 前缀再检查，否则会跳过合法的 EnvironmentFile。含空格/转义/引号的路径
+    # 不尝试猜测分词，直接 fail-closed，避免漏检某个代理配置文件。
+    read -r -a env_paths <<< "$line"
+    for raw_path in "${env_paths[@]}"; do
+      path="${raw_path#-}"
+      path="${path%\"}"; path="${path#\"}"
+      if [[ "$path" != /* || "$raw_path" == \"* || "$raw_path" == *\\* || "$path" == *\"* ]]; then
+        log "拒绝部署：无法安全解析服务 EnvironmentFile 路径：${line}；请改用无空格路径。"
+        exit 1
+      fi
+      if ! $SUDO test -e "$path"; then
+        if [[ "$raw_path" == -* ]]; then
+          continue
+        fi
+        log "拒绝部署：服务 EnvironmentFile ${path} 不存在，不能确认代理变量已清理。"
+        exit 1
+      fi
+      if ! $SUDO test -r "$path"; then
+        log "拒绝部署：服务 EnvironmentFile ${path} 不可读，不能确认代理变量已清理。"
+        exit 1
+      fi
+      grep_rc=0
+      $SUDO grep -Eiq -- '(^|[[:space:]])(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|WB2A_PASSTHROUGH_IP|WB2A_ENV_PROXY)=' "$path" 2>/dev/null || grep_rc=$?
+      case "$grep_rc" in
+        0)
+          log "拒绝部署：服务 EnvironmentFile ${path} 含代理/透传变量；请先清理。"
+          exit 1
+          ;;
+        1) ;;
+        *)
+          log "拒绝部署：读取服务 EnvironmentFile ${path} 失败，不能确认代理变量已清理。"
+          exit 1
+          ;;
+      esac
+    done
   done <<< "$env_files"
 }
 
 check_unsafe_outbound_env
+
+# 安全检查必须先于 DRY_RUN_OK：干跑不能只证明 sha/版本，还必须证明
+# systemd/环境没有可能把反代或代理信息带到上游的变量。
+if [[ "$DRY_RUN" == "1" ]]; then
+  finish "DRY_RUN_OK version=${VER} at $(date '+%F %T') log=${LOG}"
+  exit 0
+fi
 
 health_response() {
   # 不用 -f：需要精确拿到状态码；3xx 不能被误当成健康。
@@ -215,12 +264,12 @@ health_ok() {
 
 verify_auth() {
   if [[ "$SKIP_AUTH_VERIFY" == "1" ]]; then
-    log "WARN: SKIP_AUTH_VERIFY=1，跳过 /status 鉴权烟测"
-    return 0
+    log "拒绝把未做鉴权烟测的部署标记为成功：SKIP_AUTH_VERIFY=1 仅用于人工应急排查，不能生成 SUCCESS。"
+    return 1
   fi
   if [[ -z "$VERIFY_KEY" ]]; then
-    log "WARN: 未设置 VERIFY_KEY，跳过 /status 鉴权烟测（生产发布建议设置）"
-    return 0
+    log "拒绝把未做鉴权烟测的部署标记为成功：正式部署必须设置 VERIFY_KEY。"
+    return 1
   fi
   local code
   code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$VERIFY_URL")"

@@ -397,12 +397,27 @@ func (p *Pool) BlockModelClear(uid, model string) {
 	p.dirty.Store(true)
 }
 
+// ModelBlockKind 区分“全池模型级阻塞”的可重试语义。
+//
+// 6004/6000 是模型级限流，等重置或切模型即可；11102/11158 是确定性模型
+// 不可用/无权限，继续重试同一模型没有意义。HTTP 层不能把两者都回成 400。
+type ModelBlockKind string
+
+const (
+	ModelBlockUnknown     ModelBlockKind = ""
+	ModelBlockRateLimit   ModelBlockKind = "rate_limit"
+	ModelBlockUnavailable ModelBlockKind = "unavailable"
+	ModelBlockMixed       ModelBlockKind = "mixed"
+)
+
 // ModelBlockStatus 描述某模型在全池范围内因模型级冷却而不可选的情况。
 type ModelBlockStatus struct {
-	Blocked bool      // true = 每个非禁用账号都对该模型处于冷却中
-	Reason  string    // 冷却原因（通常为上游原文，如 "11102 model ... not found"）
-	Until   time.Time // 最早解封时间（零值 = 上游未给重置时刻）
-	Count   int       // 因此被挡的账号数
+	Blocked        bool           // true = 每个非禁用账号都对该模型处于冷却中
+	Kind           ModelBlockKind // 全池阻塞的语义分类
+	Reason         string         // 冷却原因（通常为上游原文，如 "11102 model ... not found"）
+	Until          time.Time      // 所有冷却中的最早解封时间（零值 = 未知）
+	RateLimitUntil time.Time      // 仅 6004/6000 限流条目的最早解封时间（混合阻塞时用于 Retry-After）
+	Count          int            // 因此被挡的账号数
 }
 
 // ModelBlocked 报告该模型是否在全池范围内被模型级冷却挡住。
@@ -419,6 +434,18 @@ type ModelBlockStatus struct {
 //
 // 口径必须与选号一致：用 modelCooled 而非直接查 map，这样 AuditOnly 条目
 // （只审计不拦截）不会被误报成阻塞。
+func modelBlockKindForReason(reason string) ModelBlockKind {
+	reason = strings.TrimSpace(reason)
+	switch {
+	case strings.HasPrefix(reason, "6004"), strings.HasPrefix(reason, "6000"):
+		return ModelBlockRateLimit
+	case strings.HasPrefix(reason, "11102"), strings.HasPrefix(reason, "11158"):
+		return ModelBlockUnavailable
+	default:
+		return ModelBlockUnknown
+	}
+}
+
 func (p *Pool) ModelBlocked(model string) ModelBlockStatus {
 	return p.ModelBlockedForRealm(model, "")
 }
@@ -453,9 +480,22 @@ func (p *Pool) ModelBlockedForRealm(model, realm string) ModelBlockStatus {
 			if st.Reason == "" {
 				st.Reason = mc.Reason
 			}
+			kind := modelBlockKindForReason(mc.Reason)
+			switch {
+			case st.Kind == ModelBlockUnknown:
+				st.Kind = kind
+			case kind != ModelBlockUnknown && st.Kind != kind:
+				st.Kind = ModelBlockMixed
+			}
 			// 取最早解封：那才是"再等多久值得重试"的答案。
 			if !mc.Until.IsZero() && (st.Until.IsZero() || mc.Until.Before(st.Until)) {
 				st.Until = mc.Until
+			}
+			// 混合状态里只有限流条目能证明"等到这个时间后可重试"；
+			// 11102/11158 即使带 Until 也不能被用作 429 的 Retry-After。
+			if kind == ModelBlockRateLimit && !mc.Until.IsZero() &&
+				(st.RateLimitUntil.IsZero() || mc.Until.Before(st.RateLimitUntil)) {
+				st.RateLimitUntil = mc.Until
 			}
 		}
 	}

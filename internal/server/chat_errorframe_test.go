@@ -77,7 +77,7 @@ func TestChatNonStreamUpstreamErrorFrame(t *testing.T) {
 	}
 }
 
-// TestChatNonStreamHardCreditErrorFrame 200 + 余额不足错误帧：全池耗尽统一 503，
+// TestChatNonStreamHardCreditErrorFrame 200 + 余额不足错误帧：全池凭据耗尽统一 502，
 // 但上游 message 必须保留（与既有 HTTP 402 路径同一契约）。
 func TestChatNonStreamHardCreditErrorFrame(t *testing.T) {
 	up := newFakeUpstream(t, func(string) (int, string, bool) { return 200, sseErrorFrameHardCredit, true })
@@ -86,8 +86,8 @@ func TestChatNonStreamHardCreditErrorFrame(t *testing.T) {
 		Upstream: up,
 	})
 	rec := doChatRequest(t, h, `{"model":"glm-5.2","messages":[{"role":"user","content":"hi"}],"stream":false}`)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("code=%d body=%s want 503 (既有 no_healthy_account 契约)", rec.Code, rec.Body)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("code=%d body=%s want 502 (upstream_credentials_exhausted)", rec.Code, rec.Body)
 	}
 	if !strings.Contains(rec.Body.String(), "credits exhausted") {
 		t.Errorf("upstream message lost: %s", rec.Body)

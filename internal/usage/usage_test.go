@@ -54,6 +54,39 @@ func TestAddAndTotals(t *testing.T) {
 	}
 }
 
+// 搜索用量独立聚合：计入总量/域/账号/密钥/时序，但不进入模型与 Token 明细。
+func TestSearchUsageSeparatedFromModels(t *testing.T) {
+	r := New("")
+	now := time.Now()
+	r.Add(now, "cn", "u1", "glm-5.2", Delta{PromptTokens: 10, HasPromptTokens: true}, true)
+	r.Add(now, "cn", "u1", SearchModel, Delta{LatencyMs: 120, HasLatency: true, KeyID: "k1"}, true)
+	r.Add(now, "global", "", SearchModel, Delta{LatencyMs: 80, HasLatency: true}, false)
+
+	s := r.Snapshot(24, map[string]string{"u1": "昵称"})
+	if s.Totals.Requests != 3 || s.Totals.Errors != 1 {
+		t.Fatalf("totals requests/errors=%d/%d want 3/1", s.Totals.Requests, s.Totals.Errors)
+	}
+	if s.Search.Requests != 2 || s.Search.Errors != 1 || s.Search.SuccessRate != 50 || s.Search.AvgLatencyMs != 100 {
+		t.Fatalf("search=%+v want requests=2 errors=1 success=50 avg=100", s.Search)
+	}
+	for _, row := range s.ByModel {
+		if row.Key == SearchModel {
+			t.Fatalf("搜索内部键泄漏到模型明细: %+v", s.ByModel)
+		}
+	}
+	for _, row := range s.ByAccount {
+		if row.Key == "" {
+			t.Fatalf("空账号搜索桶不应出现在 by_account: %+v", s.ByAccount)
+		}
+	}
+	if len(s.ByKey) != 1 || s.ByKey[0].Key != "k1" || s.ByKey[0].Requests != 1 {
+		t.Fatalf("by_key=%+v want only k1 search bucket", s.ByKey)
+	}
+	if len(s.Series) != 1 || s.Series[0].Requests != 3 {
+		t.Fatalf("series=%+v want request count 3 (search included)", s.Series)
+	}
+}
+
 // Rollup 把超出 hourlyKeep 的小时桶折叠为日桶，且幂等：重复折叠不重复计数。
 // 窗口口径：24h 窗口不含 100 天前的日桶；hours=0（全部历史）才含日点。
 func TestRollupIdempotent(t *testing.T) {

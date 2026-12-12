@@ -137,8 +137,8 @@ python3 scripts/tps-report.py --dir data/request-logs \
 ### 请求体超限
 
 - chat：网关 64 MiB 安全网，超限直接 `413 request_too_large`；
-- search：1 MiB；
-- 不要按“网关无上限”排查，以 `internal/server/handler.go` 与 `internal/server/messages.go` 的常量 / 测试为准。
+- search（`/v1/search/messages`、`/v1/search`、`/v1/tools/search`）：1 MiB；
+- 不要按“网关无上限”排查，以 `internal/server/handler.go` 与 `internal/server/search.go` 的常量 / 测试为准。
 
 ### 定时任务整点偏 8 小时
 

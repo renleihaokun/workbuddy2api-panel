@@ -262,8 +262,8 @@ func TestModelRealmFallbackBothRealmsUnavailable(t *testing.T) {
 	rec, _ := chatOnce(t, h, "cn:deepseek-v4.1-flash", func(authz string) (int, string, bool) {
 		return 503, `{"code":500,"msg":"upstream down"}`, false
 	})
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("code=%d body=%s (want 503)", rec.Code, rec.Body)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("code=%d body=%s (want 502 upstream_server_error)", rec.Code, rec.Body)
 	}
 }
 
@@ -280,8 +280,8 @@ func TestModelRealmFallbackTargetErrorNotMaskedBySourceCooldown(t *testing.T) {
 	rec, calls := chatOnce(t, h, "cn:deepseek-v4.1-flash", func(authz string) (int, string, bool) {
 		return 503, `{"code":500,"msg":"global upstream temporary error"}`, false
 	})
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("code=%d body=%s (want 503: 不得用源域 6004 覆盖目标域 503)", rec.Code, rec.Body)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("code=%d body=%s (want 502: 目标域上游故障不能被源域模型冷却覆盖)", rec.Code, rec.Body)
 	}
 	if calls["Bearer at-cn"] != 0 || calls["Bearer at-gl"] == 0 {
 		t.Errorf("calls=%v want cn 0 次、global >= 1 次", calls)

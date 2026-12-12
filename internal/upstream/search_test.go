@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
@@ -248,5 +250,86 @@ func TestSearchHTTPErrorClassified(t *testing.T) {
 		if ue.Kind != tc.want {
 			t.Errorf("status=%d kind=%v want %v", tc.status, ue.Kind, tc.want)
 		}
+	}
+}
+
+// 搜索错误与 chat 同口径解析 Retry-After：模型级限流给客户端可执行的等待时间。
+func TestSearchErrorParsesRetryAfter(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		header string
+		body   string
+		want   time.Duration
+	}{
+		{"header", http.StatusTooManyRequests, "17", `{"code":6004,"msg":"model rate limit"}`, 17 * time.Second},
+		{"body", http.StatusTooManyRequests, "", `{"code":6004,"msg":"model rate limit","retry_after":23}`, 23 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := searchTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if tc.header != "" {
+					w.Header().Set("Retry-After", tc.header)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			_, err := c.Search(context.Background(), &auth.Auth{AccessToken: "at", UID: "u"}, "xy", 5, ChatMeta{})
+			var ue *Error
+			if !errors.As(err, &ue) {
+				t.Fatalf("err=%v want *Error", err)
+			}
+			if ue.RetryAfter != tc.want {
+				t.Fatalf("RetryAfter=%v want %v", ue.RetryAfter, tc.want)
+			}
+		})
+	}
+}
+
+// 搜索的 6004/6000 文案可能只给“将在 … 重置”墙钟而没有 retry_after 数值；
+// 也必须转换成 Retry-After，避免客户端在模型级限流时只能盲目重试。
+func TestSearchErrorParsesRateResetText(t *testing.T) {
+	reset := time.Now().In(softRateResetLoc).Add(30 * time.Second).Format(softRateTimeLayout)
+	body := fmt.Sprintf(`{"code":6004,"msg":"model rate limit; will reset at %s UTC+8"}`, reset)
+	c := searchTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(body))
+	})
+	_, err := c.Search(context.Background(), &auth.Auth{AccessToken: "at", UID: "u"}, "xy", 5, ChatMeta{})
+	var ue *Error
+	if !errors.As(err, &ue) {
+		t.Fatalf("err=%v want *Error", err)
+	}
+	if ue.RetryAfter < 20*time.Second || ue.RetryAfter > 40*time.Second {
+		t.Fatalf("RetryAfter=%v want roughly 30s", ue.RetryAfter)
+	}
+}
+
+// 2xx + 业务码也必须保留结构化分类：6004/14003/11102 不能因为状态码是 200
+// 被降级成普通客户端错误。
+func TestSearchBusinessErrorFrameKinds(t *testing.T) {
+	cases := []struct {
+		body string
+		kind ErrKind
+	}{
+		{`{"code":15003,"msg":"unsupported search type"}`, ErrClient},
+		{`{"code":6004,"msg":"model rate limit"}`, ErrSoftRate},
+		{`{"code":14003,"msg":"model busy"}`, ErrModelBusy},
+		{`{"code":11102,"msg":"model service info not found"}`, ErrModelBlocked},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprint(tc.kind), func(t *testing.T) {
+			c := searchTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			})
+			_, err := c.Search(context.Background(), &auth.Auth{AccessToken: "at", UID: "u"}, "xy", 5, ChatMeta{})
+			var ue *Error
+			if !errors.As(err, &ue) {
+				t.Fatalf("err=%v want *Error", err)
+			}
+			if ue.Kind != tc.kind {
+				t.Fatalf("kind=%v want %v", ue.Kind, tc.kind)
+			}
+		})
 	}
 }

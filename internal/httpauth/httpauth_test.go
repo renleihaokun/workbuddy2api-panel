@@ -50,6 +50,28 @@ func TestVerifyBearerWithoutHeaderStillCompares(t *testing.T) {
 	}
 }
 
+// TestExtractAPIKey Anthropic 搜索端点接受 x-api-key，并在缺失时回落 Bearer；
+// 其他端点仍只走 ExtractBearer，不扩大认证头范围。
+func TestExtractAPIKey(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/v1/search/messages", nil)
+	r.Header.Set("x-api-key", "anthropic-key")
+	if got, ok := ExtractAPIKey(r); !ok || got != "anthropic-key" {
+		t.Fatalf("x-api-key got=%q ok=%v", got, ok)
+	}
+
+	r = httptest.NewRequest(http.MethodPost, "/v1/search/messages", nil)
+	r.Header.Set("Authorization", "Bearer bearer-key")
+	if got, ok := ExtractAPIKey(r); !ok || got != "bearer-key" {
+		t.Fatalf("bearer fallback got=%q ok=%v", got, ok)
+	}
+
+	r = httptest.NewRequest(http.MethodPost, "/v1/search/messages", nil)
+	r.Header.Set("x-api-key", "  spaced  ")
+	if got, ok := ExtractAPIKey(r); !ok || got != "spaced" {
+		t.Fatalf("trimmed x-api-key got=%q ok=%v", got, ok)
+	}
+}
+
 func TestDigestIsFixedLength(t *testing.T) {
 	// 不同长度输入摘要后应等长（这是常量时间比较的前提）
 	if len(digest("")) != len(digest("a-much-longer-secret-value")) {

@@ -1,12 +1,12 @@
 # API 端点
 
-本文给客户端接入所需的稳定摘要。完整字段与行为差异见根 README 的 [API 端点](../README.md#-api-端点)、[不内置 Responses API](../README.md#不内置-responses-api)、[搜索端点](../README.md#搜索端点与余额刷新)。
+本文给客户端接入所需的稳定摘要。完整字段与行为差异见根 README 的 [API 端点](../README.md#-api-端点)、[不内置 Responses API](../README.md#不内置-responses-api)、[搜索端点](../README.md#搜索端点与余额刷新) 与 [客户端错误契约](../README.md#客户端错误契约)。
 
 ## 鉴权
 
 ### 网关端点
 
-- `/v1/*` 与 `/status` 支持两套并存密钥源：面板「**API 密钥**」创建的托管多密钥（`data/api-keys.json` 中存 SHA-256 摘要，带独立 `id`/`name` 归因），以及尚未清空时的顶层 `config.json` `api_key` / `WB2A_API_KEY` 兼容密钥。均通过 `Authorization: Bearer <secret>` 校验（常量时间比较）。
+- `/v1/*` 与 `/status` 支持两套并存密钥源：面板「**API 密钥**」创建的托管多密钥（`data/api-keys.json` 中存 SHA-256 摘要，带独立 `id`/`name` 归因），以及尚未清空时的顶层 `config.json` `api_key` / `WB2A_API_KEY` 兼容密钥。默认通过 `Authorization: Bearer <secret>` 校验（常量时间比较）；仅 `/v1/search/messages` 额外接受 Anthropic 风格的 `x-api-key: <secret>`，`x-api-key` 优先、缺失时回落 Bearer。
 - **fail-closed 边界**：只要存在至少一把托管密钥，即使全部被设为禁用，网关也会拒绝所有未携带启用中有效密钥的请求（401），不会回落到“开放不鉴权”；只有托管密钥为空且顶层 `api_key` 为空时才直接放行（只适合完全隔离的本机环境）。
 - 网关 API 密钥只拥有 `/v1/*` 与 `/status` 权限，在 `password` 模式下永远不能调用 `/panel/api/*`。
 - `/healthz` 恒无鉴权。
@@ -30,7 +30,9 @@
 |---|---|---|
 | `/v1/chat/completions` | POST | OpenAI 兼容聊天补全；流式 / 非流式 |
 | `/v1/models` | GET | 模型目录、能力、上下文 / 输出上限、思考档位 |
-| `/v1/search/messages` | POST | Anthropic Messages 形态的**搜索**端点 |
+| `/v1/search/messages` | POST | Anthropic Messages 形态的**搜索**端点；`x-api-key` 或 Bearer |
+| `/v1/search` | POST | 上游原文结构的搜索端点；Bearer |
+| `/v1/tools/search` | POST | DeepSeek Search 兼容搜索端点；Bearer |
 | `/status` | GET | 账号池状态、模型锁池等运维数据 |
 | `/healthz` | GET | readiness（空池 / 全不可用返回 503） |
 | `/panel/` | GET | 内嵌 Web 控制台（页面本身无秘密；登录层按模式显示） |
@@ -50,7 +52,7 @@
 
 ### 明确不支持
 
-- `/v1/messages` 不提供 Anthropic 模型对话。它是留给未来对话转发的路径；当前 `messages.go` 只实现 `/v1/search/messages` 搜索兼容壳。
+- `/v1/messages` 不提供 Anthropic 模型对话。它是留给未来对话转发的路径；当前 `messages.go` 实现 `/v1/search/messages` 搜索兼容壳；`/v1/search` 与 `/v1/tools/search` 在 `search_http.go` 中实现。
 - `/v1/responses` 不提供（`404`）。Responses ↔ chat 的协议转换交给用户自己的网关完成，见下文「不内置 Responses API」。
 
 ## 请求体限制
@@ -59,6 +61,8 @@
 |---|---|---|
 | `/v1/chat/completions` | 64 MiB | 网关直接 `413 request_too_large` |
 | `/v1/search/messages` | 1 MiB | 网关直接 413 |
+| `/v1/search` | 1 MiB | 网关直接 413 |
+| `/v1/tools/search` | 1 MiB | 网关直接 413 |
 
 这是进程内存安全网，不是可配置业务上限。多图 / 长上下文排障时先看实际字节数。
 
@@ -85,12 +89,84 @@ curl -sN http://127.0.0.1:7863/v1/chat/completions \
 
 ## 搜索端点
 
-`POST /v1/search/messages` 只处理 web_search 搜索，不调用模型对话。客户端（如 DSH 搜索 provider）把搜索 baseURL 指到 `<网关>/v1/search`。
+三个入口共享上游 `/agenttool/v1/search`、账号池选号 / 在途租约 / token 刷新 / 错误冷却，
+默认使用 CN；没有显式选域时，CN 可重试失败耗尽后回退 Global。显式 `realm` 或
+`model` 的 `cn:` / `global:` 前缀禁用回退；上游明确表示 `upstream_busy` / `model_busy`
+时按既有 fail-fast 语义不跨域放大请求。所有入口请求体上限均为 1 MiB。
 
-- `tools` 必须声明 web_search；
-- 搜索结果在 `web_search_tool_result` block；
-- 摘要走 `text.citations[].cited_text`；
-- `allowed_domains` / `freshness` / `blocked_domains` 上游静默失效，因此本端点不承诺支持。
+### `POST /v1/search/messages`（Anthropic Messages）
+
+- 鉴权：`x-api-key: <secret>` 或 `Authorization: Bearer <secret>`。
+- `tools` 必须声明 web_search（`type` 以 `web_search` 开头或 `name` 为 `web_search`）。
+- 搜索词取最后一条 user 消息；固定前缀 `Perform a web search for the query:` 会剥离。
+- 可额外发送网关扩展 `realm`（`cn` / `global`）；它与 `model` 的域前缀一样会禁用自动回退。
+- `max_uses` 可选且必须为正数；本端点每次只执行一次搜索。
+- `allowed_domains` / `blocked_domains` / `freshness` / `user_location` 上游未实现，
+  本端点返回 `400 unsupported_parameter`，不会静默失效。
+- 结果在 `web_search_tool_result.content[]`；摘要走 `text.citations[].cited_text`。
+- 这是面向搜索 provider 的兼容壳，不生成模型回答或完整 `server_tool_use` 序列；客户端消费结果块与 citations。
+
+### `POST /v1/search`（上游原文结构）
+
+请求示例：
+
+```json
+{"query":"golang","max_results":5,"realm":"cn"}
+```
+
+成功响应保持上游扁平结构（`query` / `type` / `results` / `total_results` / `provider` /
+`response_time_ms`）。`query` 使用上游原生 2–128 个 Unicode 字符；`max_results` 省略或 `0` 时回落 5，超过约 10 条上限会收敛到 10。
+
+### `POST /v1/tools/search`（DeepSeek Search 兼容）
+
+请求支持 `query`、`count`、`ori_question`、`localization`、`realm`、`model`：
+
+```json
+{"query":"OpenAI 最新模型","count":5}
+```
+
+- `query` 为 1–128 个 Unicode 字符；`count` 为 1–50，未传默认 10；显式 `0` 会返回 `400`，上游实际返回仍约受 10 条上限约束。
+- `ori_question` / `localization` 是 DeepSeek wire 字段，但上游搜索没有原始问题重排和地域参数；非空值明确返回 `400 unsupported_parameter`，空 `ori_question` 仍按非法请求返回 `400`，不会静默忽略。
+- `need_content=true` 返回 `400 unsupported_parameter`，请使用 `summary` / `snippet`。
+- 响应为 `{"results":[...]}`，每行包含 `rerank_score / title / url / snippet / summary /
+  content / site_name / site_icon / date / authority`。
+- 上游空 URL 卡片会改写为 Bing 查询链接并带 `#card-N`，避免客户端丢弃卡片。
+
+### 搜索用量
+
+搜索用量按**认证通过的客户端请求**计数，重试不重复计数；参数校验失败计失败，鉴权失败
+不计。`GET /panel/api/usage` 的 `search` 字段返回 `requests / errors / success_rate /
+avg_latency_ms`；搜索同时进入总量、域、账号、密钥和时序，但不进入模型明细、token 或
+积分统计。
+
+## 错误契约
+
+所有主路由错误带 `X-Request-Id`。OpenAI 形状：
+
+```json
+{"error":{"message":"...","type":"invalid_request_error","param":"query","code":"invalid_request"}}
+```
+
+Anthropic 搜索错误：
+
+```json
+{"type":"error","error":{"type":"invalid_request_error","message":"...","details":{"error_code":"unsupported_parameter","param":"allowed_domains"}},"request_id":"..."}
+```
+
+DeepSeek 搜索错误使用标准 `error.type/param/code`，网关稳定码放在 `error.gateway_code`。
+
+| HTTP | 语义 / 常见 code |
+|---|---|
+| 400 | 请求参数或模型确定性不可用：`invalid_request`、`unsupported_parameter`、`model_unavailable` |
+| 401 | `invalid_api_key` |
+| 413 | `request_too_large` |
+| 429 | 可重试限流：`rate_limit_exceeded` / `model_busy`，读 `Retry-After` |
+| 502 | 上游凭据/服务端/网络：`upstream_credentials_exhausted`、`upstream_server_error`、`upstream_not_found`、`upstream_unavailable` |
+| 503 | 本地无可用账号或上游容量/风控：`no_healthy_account`、`upstream_busy`、`upstream_waf_blocked` |
+| 504 | `upstream_timeout` |
+
+模型级全池 `6004/6000` 是 `429 rate_limit_exceeded`（可重试）；`11102/11158` 是
+`400 model_unavailable`（换模型/排查权限）。两者混合时按可重试的 `429` 处理。
 
 ## 健康检查
 

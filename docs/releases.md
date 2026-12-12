@@ -22,6 +22,17 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.46.0-panel（三协议搜索 / 统一错误契约 / 搜索用量面板）
+
+- **版本**：`appVersion = "1.46.0-panel"`，tag `v1.46.0`。
+- **性质**：功能版本，**不是**重要迁移版本；不改 `config.json`、`auths/`、`state.json`、`usage.json`、`credit-history.json` 的磁盘格式，正常执行单文件替换即可。
+- **搜索协议**：新增 `POST /v1/search`（上游原文结构）与 `POST /v1/tools/search`（DeepSeek Search 兼容形状），并增强 `POST /v1/search/messages` 的 Anthropic `x-api-key` 鉴权；三个入口共享账号池、租约、token 刷新与冷却。默认 CN，CN 可重试失败后回退 Global；显式 `realm` / `model` 域前缀禁用回退；上游明确 `upstream_busy` / `model_busy` 时 fail-fast，不跨域放大请求。上游未实现的过滤参数和非空 `ori_question` / `localization` 明确返回 `400 unsupported_parameter`，不再静默忽略。
+- **错误语义**：OpenAI / Anthropic / DeepSeek 错误信封统一，增加 `X-Request-Id`、Anthropic `request_id`、稳定 `code` / `param` / `gateway_hint` / `Retry-After`。模型级 `6004/6000` 全池限流返回 `429 rate_limit_exceeded`；`11102/11158` 返回 `400 model_unavailable`；混合锁按可重试的 `429` 处理。2xx 但 `code != 0` 的普通业务错误不再进入账号轮转。部分客户端可见状态会从旧的笼统 `503` 收敛为 `400` / `429` / `502`，调用方应以 HTTP 状态码与稳定 `code` 为准。客户端主动取消搜索不罚号。
+- **搜索用量**：按认证通过的客户端请求计数，重试不重复计数；进入总量、域、账号、API Key 与时序，不进入模型 token、模型明细或积分统计。面板用量页新增独立“联网搜索”区块。
+- **部署门禁**：`deploy-wb2api.sh` 在 `DRY_RUN=1` 时也检查 `config.json`、服务 / manager / `DefaultEnvironment` / `EnvironmentFile` 中的代理与透传开关；正式部署必须提供 `VERIFY_KEY`，并校验无 key `/status` 为 `401`、正确 key 为 `200`，否则回滚且不写 `SUCCESS`。
+- **升级步骤**：① 备份 `auths/`、`data/`、`config.json`；② 按 [deployment.md](deployment.md) 先干跑并确认 `DRY_RUN_OK`；③ 使用 `VERIFY_KEY` 正式执行；④ 校验 `deploy-last-status`、`/healthz` 的 `X-Service` / `X-Version=1.46.0-panel` 与 `/status` 鉴权烟测。
+- **回滚**：切回 `v1.45.0` 二进制并重启；本次不改磁盘格式，回滚不需要自动覆盖 `auths/`、`data/`、`config.json`。回滚前仍保持 `passthrough_ip=false` 与 `env_proxy=false`，避免旧二进制重新启用透传。
+
 ## 1.45.0-panel（反代信息零出站 / 凭据合并写 / 状态写入重试）
 
 - **版本**：`appVersion = "1.45.0-panel"`，tag `v1.45.0`。
@@ -179,7 +190,7 @@ Release 资产含二进制、`config.example.json`、README 与 `deploy-wb2api.s
 ## 回滚
 
 - Git tag 回退不能覆盖已发布资产；回滚以部署上一版本二进制 / 镜像为准。
-- 单文件部署使用 `deploy-wb2api.sh`；发布前先 `DRY_RUN=1` 校验，再正式执行。
+- 单文件部署使用 `deploy-wb2api.sh`；发布前先执行带安全门禁的 `DRY_RUN=1` 校验，正式部署必须提供 `VERIFY_KEY`。
 - 生产回滚步骤与备份边界见 [deployment.md](deployment.md) 与 [operations.md](operations.md)。
 
 ## 版本记录

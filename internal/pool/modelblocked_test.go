@@ -36,12 +36,48 @@ func TestModelBlockedAllAccountsCooled(t *testing.T) {
 	if st.Count != 2 {
 		t.Errorf("Count=%d want 2", st.Count)
 	}
+	if st.Kind != ModelBlockUnavailable {
+		t.Errorf("Kind=%q want unavailable", st.Kind)
+	}
 	if st.Reason == "" {
 		t.Errorf("Reason 应带出上游原因，得到空")
 	}
 	// 最早解封应接近 1h 后（u2），不是 2h（u1）。
 	if d := time.Until(st.Until); d > 70*time.Minute || d < 50*time.Minute {
 		t.Errorf("Until=%v 应取最早解封（约 1h 后），得到 %v", st.Until, d)
+	}
+}
+
+// TestModelBlockedKindRateLimitAndMixed 6004/6000 全限流必须归 rate_limit；
+// 同一域同时出现限流与确定性不可用时归 mixed，供 handler 优先按可重试语义返回 429。
+func TestModelBlockedKindRateLimitAndMixed(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.Add(&auth.Auth{UID: "u2"})
+	until := time.Now().Add(time.Hour)
+	p.mu.Lock()
+	p.byUID["u1"].modelCooldowns = map[string]modelCooldown{
+		"glm-5.3": {Until: until, Reason: "6004 model rate limit"},
+	}
+	p.byUID["u2"].modelCooldowns = map[string]modelCooldown{
+		"glm-5.3": {Until: until, Reason: "6000 model rate limit"},
+	}
+	p.mu.Unlock()
+	if st := p.ModelBlocked("glm-5.3"); !st.Blocked || st.Kind != ModelBlockRateLimit {
+		t.Fatalf("6004/6000 应归 rate_limit，得到 %+v", st)
+	}
+
+	// 让不可用条目的 Until 比限流条目更早：handler 的 Retry-After 只能取
+	// RateLimitUntil，不能取这个更早的 Until。
+	p.mu.Lock()
+	p.byUID["u2"].modelCooldowns["glm-5.3"] = modelCooldown{
+		Until: until.Add(-30 * time.Minute), Reason: "11102 model [glm-5.3] service info not found",
+	}
+	p.mu.Unlock()
+	if st := p.ModelBlocked("glm-5.3"); !st.Blocked || st.Kind != ModelBlockMixed {
+		t.Fatalf("限流+不可用应归 mixed，得到 %+v", st)
+	} else if st.RateLimitUntil.IsZero() || !st.RateLimitUntil.Equal(until) {
+		t.Fatalf("mixed 的 RateLimitUntil 必须取限流条目的解锁时间：%+v", st)
 	}
 }
 
@@ -83,6 +119,8 @@ func TestModelBlockedForRealmIgnoresOtherRealm(t *testing.T) {
 		t.Fatalf("global 域应判定为全锁，得到 %+v", st)
 	} else if !strings.HasPrefix(st.Reason, "11158") {
 		t.Fatalf("模型锁原因应保留 11158，得到 %q", st.Reason)
+	} else if st.Kind != ModelBlockUnavailable {
+		t.Fatalf("11158 应归 unavailable，得到 %q", st.Kind)
 	}
 	if st := p.ModelBlockedForRealm("gpt-5.6-sol", "cn"); st.Blocked {
 		t.Fatalf("cn 域仍有可用账号，不应判定为全锁：%+v", st)

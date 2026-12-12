@@ -32,6 +32,18 @@ func ExtractBearer(r *http.Request) (string, bool) {
 	return tok, true
 }
 
+// ExtractAPIKey 提取 Anthropic 风格 x-api-key；没有时回落到 Bearer。
+// Anthropic 客户端通常只发 x-api-key，搜索端点需要与官方协议兼容；
+// 其他端点仍使用 ExtractBearer，不扩大认证头的适用范围。
+func ExtractAPIKey(r *http.Request) (string, bool) {
+	if r != nil {
+		if tok := strings.TrimSpace(r.Header.Get("x-api-key")); tok != "" {
+			return tok, true
+		}
+	}
+	return ExtractBearer(r)
+}
+
 // VerifyBearer 校验请求头是否携带正确的 Bearer 密钥。
 //
 // key 为空表示"未启用鉴权"，恒返回 true（调用方据此放行）。

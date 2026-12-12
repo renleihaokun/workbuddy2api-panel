@@ -2461,6 +2461,16 @@ button.ghost.danger:hover:not(:disabled) {
         </div>
       </div>
 
+      <!-- 搜索用量：按客户端请求计数，不计入模型 token/积分明细 -->
+      <div class="box" id="usSearchBox">
+        <header>
+          <h3>联网搜索<span class="hint">按客户端请求计数</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="usSearchNote">—</span>
+        </header>
+        <div class="kpis" id="usSearchStats"></div>
+      </div>
+
       <!-- 已省：同样这些 token 走厂商官方 API 要付多少钱（只读统计，不参与计费） -->
       <div class="box sav">
         <header>

@@ -6803,6 +6803,28 @@ function renderCreditDim() {
   });
 }
 
+/* renderSearchUsage 搜索独立区块：搜索没有 token/积分，不能混进模型明细。 */
+function renderSearchUsage(d) {
+  const host = $('usSearchStats');
+  const note = $('usSearchNote');
+  if (!host) return;
+  const s = (d && d.search) || {};
+  const reqs = Number(s.requests || 0);
+  const errs = Number(s.errors || 0);
+  const rate = reqs ? Number(s.success_rate || 0) : null;
+  if (!reqs) {
+    host.innerHTML = '<div class="empty inline">暂无搜索请求。发起一次搜索后再刷新。</div>';
+    if (note) note.textContent = '按客户端请求计数 · 含参数校验失败 · 不含鉴权失败';
+    return;
+  }
+  host.innerHTML =
+    usKpi(fmtTok(reqs), '搜索请求', 'c-accent', '含失败请求') +
+    usKpi(fmtTok(errs), '失败', errs ? 'c-warn' : 'c-mute', errs ? '含参数校验与上游失败' : '全部成功') +
+    usKpi(rate == null ? '—' : rate.toFixed(1) + '%', '成功率', 'c-ok', '按客户端请求口径') +
+    usKpi(fmtMs(s.avg_latency_ms), '平均延迟', 'c-soft', '端到端请求耗时');
+  if (note) note.textContent = '按客户端请求计数 · 含参数校验失败 · 不含鉴权失败 · 搜索不计模型 token';
+}
+
 function renderUsage(d) {
   usageData = d || {};
   const t = usageData.totals || {};
@@ -6865,6 +6887,7 @@ function renderUsage(d) {
     (usageData.credit_by_account || []).length + ' 个账号 · ' +
     (usageData.credit_by_model || []).length + ' 个模型·域·倍率分组 · 仅统计与积分同时观测到的 Token';
 
+  renderSearchUsage(usageData);
   renderSaveStats(usageData);
   renderUsageDim();
   renderCreditDim();

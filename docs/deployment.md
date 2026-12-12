@@ -85,7 +85,7 @@ sudo cat deploy-last-status   # 期望 DRY_RUN_OK version=<appVersion>
 
 ```bash
 cd ~/workbuddy2api-panel
-sudo env EXPECT='<sha256>' VER='<appVersion>' HEALTH_TIMEOUT=160 \
+sudo env EXPECT='<sha256>' VER='<appVersion>' VERIFY_KEY='<有效网关密钥>' HEALTH_TIMEOUT=160 \
   bash "$PWD/deploy-wb2api.sh"
 
 sudo cat deploy-last-status
@@ -109,12 +109,12 @@ sudo cat deploy-<时间戳>.log
 
 脚本行为：
 
-- 校验新二进制 sha256 与版本串；
+- 校验新二进制 sha256 与版本串，并在 `DRY_RUN=1` 时也执行配置与 systemd 环境代理安全检查；
 - 备份当前二进制为 `wb2api.bak-<时间戳>`，并备份 `auths/`、`data/`、`config.json` 为 0600 的 tar.gz；
 - 原子替换（同目录 `mv`）；
 - `systemctl restart workbuddy-panel`；
 - 轮询 `/healthz`，校验 `X-Service=workbuddy2api` 与 `X-Version=<VER>`；失败自动回滚到备份并再次重启；
-- 可选 `VERIFY_KEY` 对 `/status` 做鉴权烟测；
+- `VERIFY_KEY` 正式部署必填：先确认无 key 的 `/status` 返回 `401`，再确认正确 key 返回 `200`；未通过会回滚且不会写 `SUCCESS`；
 - 结果写入 `deploy-last-status` 与逐次日志。
 
 前提：当前运行的服务确实使用脚本里的 `BIN` 与 `SERVICE`。如果生产布局不同，显式传 `BIN=/path/to/wb2api SERVICE=...`，并在干跑后确认路径。

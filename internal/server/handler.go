@@ -288,7 +288,9 @@ func NewHandler(cfg Config) *Handler {
 	// 改写，再把请求打到 /v1/chat/completions。本网关只提供 chat 补全与搜索两个端点。
 	// 联网搜索（Anthropic Messages 兼容形态，见 messages.go）。路径刻意不占用
 	// /v1/messages——那是 Anthropic 模型对话的标准路径，留给未来的 chat 转发。
-	h.mux.HandleFunc("POST /v1/search/messages", h.withAuth(h.messages))
+	h.mux.HandleFunc("POST /v1/search/messages", h.withAuthAnthropic(h.messages))
+	h.mux.HandleFunc("POST /v1/search", h.withAuth(h.searchDirect))
+	h.mux.HandleFunc("POST /v1/tools/search", h.withAuthDeepSeek(h.searchDeepSeek))
 	h.mux.HandleFunc("GET /v1/models", h.withAuth(h.models))
 	h.mux.HandleFunc("GET /status", h.withAuth(h.status))
 	h.mux.HandleFunc("GET /healthz", h.healthz)
@@ -299,8 +301,13 @@ func NewHandler(cfg Config) *Handler {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 所有主路由都生成关联 ID；未启用请求日志的鉴权/参数错误也要能追踪。
+	requestID := reqlog.NewRequestID()
+	w.Header().Set("X-Request-Id", requestID)
+	r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, requestID))
+
 	if h.cfg.RequestLog != nil && h.tracedRequest(r) {
-		trace := &requestTrace{id: reqlog.NewRequestID(), start: time.Now(), path: r.URL.Path}
+		trace := &requestTrace{id: requestID, start: time.Now(), path: r.URL.Path}
 		if isSearchPath(r.URL.Path) {
 			// 搜索不是模型调用，但面板「模型」列空着无法区分这类流量；
 			// 用产品名标注（与 chat 的 model 字段并列展示）。
@@ -345,14 +352,38 @@ func (h *Handler) tracedRequest(r *http.Request) bool {
 
 // isSearchPath 判断是否为搜索端点。
 func isSearchPath(path string) bool {
-	return path == "/v1/search/messages"
+	switch path {
+	case "/v1/search/messages", "/v1/search", "/v1/tools/search":
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return h.withAuthUsing(next, httpauth.ExtractBearer, protocolOpenAI)
+}
+
+func (h *Handler) withAuthAnthropic(next http.HandlerFunc) http.HandlerFunc {
+	return h.withAuthUsing(next, httpauth.ExtractAPIKey, protocolAnthropic)
+}
+
+func (h *Handler) withAuthDeepSeek(next http.HandlerFunc) http.HandlerFunc {
+	return h.withAuthUsing(next, httpauth.ExtractBearer, protocolDeepSeek)
+}
+
+func (h *Handler) withAuthUsing(next http.HandlerFunc, extract func(*http.Request) (string, bool), protocol apiProtocol) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		vk, ok := h.verifyAPIKey(r)
+		vk, ok := h.verifyAPIKeyWith(r, extract)
 		if !ok {
-			writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "missing or invalid API key")
+			switch protocol {
+			case protocolAnthropic:
+				writeAnthropicError(w, r, http.StatusUnauthorized, "invalid_api_key", "api_key", "missing or invalid API key", "")
+			case protocolDeepSeek:
+				writeDeepSeekError(w, r, http.StatusUnauthorized, "invalid_api_key", "api_key", "missing or invalid API key", "", 0)
+			default:
+				writeOpenAIErrorParam(w, r, http.StatusUnauthorized, "invalid_api_key", "api_key", "missing or invalid API key")
+			}
 			return
 		}
 		if vk.ID != "" {
@@ -366,13 +397,17 @@ func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (h *Handler) verifyAPIKey(r *http.Request) (apikeys.VerifiedKey, bool) {
+	return h.verifyAPIKeyWith(r, httpauth.ExtractBearer)
+}
+
+func (h *Handler) verifyAPIKeyWith(r *http.Request, extract func(*http.Request) (string, bool)) (apikeys.VerifiedKey, bool) {
 	live := h.loadLive()
 	legacyKey := live.APIKey
 	hasManaged := h.cfg.APIKeys != nil && h.cfg.APIKeys.HasAny()
 	if !hasManaged && legacyKey == "" {
 		return apikeys.VerifiedKey{}, true
 	}
-	tok, hasTok := httpauth.ExtractBearer(r)
+	tok, hasTok := extract(r)
 	if !hasTok {
 		if legacyKey != "" {
 			_ = httpauth.VerifySecret("", legacyKey)
@@ -506,7 +541,7 @@ func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
 	if q := strings.TrimSpace(r.URL.Query().Get("style")); q != "" {
 		s, err := modelid.ParseStyle(q)
 		if err != nil {
-			writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "style: "+err.Error())
+			writeOpenAIErrorParam(w, r, http.StatusBadRequest, "invalid_request", "style", "style: "+err.Error())
 			return
 		}
 		style = s
@@ -821,10 +856,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeOpenAIError(w, http.StatusRequestEntityTooLarge, "request_too_large", bodyTooLargeMsg())
+			writeOpenAIError(w, r, http.StatusRequestEntityTooLarge, "request_too_large", bodyTooLargeMsg())
 			return
 		}
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "read body: "+err.Error())
+		writeOpenAIError(w, r, http.StatusBadRequest, "invalid_request", "read body: "+err.Error())
 		return
 	}
 	var peek struct {
@@ -832,11 +867,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		Model  string `json:"model"`
 	}
 	if err := json.Unmarshal(body, &peek); err != nil {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
+		writeOpenAIError(w, r, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
 		return
 	}
 	if len(peek.Model) > maxModelFieldBytes {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "model field is too long")
+		writeOpenAIError(w, r, http.StatusBadRequest, "invalid_request", "model field is too long")
 		return
 	}
 
@@ -911,7 +946,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// models.hidden 黑名单：点名调用直接拒绝，不打上游、不占选号。
 	// 与 /v1/models 的列表过滤对称（只藏列表不够，知道名字仍可硬调）。
 	if _, hide := h.loadLive().HiddenModels[modelid.Key(realm, bareModel)]; hide {
-		writeOpenAIErrorHint(w, http.StatusBadRequest, "model_unavailable",
+		writeOpenAIErrorHint(w, r, http.StatusBadRequest, "model_unavailable",
 			"model is hidden by gateway configuration, try another model", "")
 		st.status = http.StatusBadRequest
 		st.outcome = reqlog.OutcomeHTTPError
@@ -1384,7 +1419,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					// 空 body 兜底：无上游原文可透传，保留可读分类文案（不编造原文）。
 					msg = "content blocked by upstream content firewall"
 				}
-				writeOpenAIErrorHint(w, http.StatusBadRequest, "content_blocked", msg,
+				writeOpenAIErrorHint(w, r, http.StatusBadRequest, "content_blocked", msg,
 					h.hintOf(upstream.ErrContentBlocked, string(respBody), bareModel, reqHasImage, uerr))
 				st.status = http.StatusBadRequest
 				st.outcome = reqlog.OutcomeHTTPError
@@ -1400,7 +1435,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if kind == upstream.ErrPromptTooLong {
 				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
 				fail(acct.UID)
-				writeOpenAIErrorHint(w, http.StatusBadRequest, "prompt_too_long", promptTooLongMessage(string(respBody)),
+				writeOpenAIErrorHint(w, r, http.StatusBadRequest, "prompt_too_long", promptTooLongMessage(string(respBody)),
 					h.hintOf(upstream.ErrPromptTooLong, string(respBody), bareModel, reqHasImage, uerr))
 				st.status = http.StatusBadRequest
 				st.outcome = reqlog.OutcomeHTTPError
@@ -1416,7 +1451,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				if strings.TrimSpace(msg) == "" {
 					msg = "image request was rejected by upstream"
 				}
-				writeOpenAIErrorHint(w, http.StatusBadRequest, "image_invalid", msg,
+				writeOpenAIErrorHint(w, r, http.StatusBadRequest, "image_invalid", msg,
 					h.hintOf(upstream.ErrImageInvalid, string(respBody), bareModel, reqHasImage, uerr))
 				st.status = http.StatusBadRequest
 				st.outcome = reqlog.OutcomeHTTPError
@@ -1435,7 +1470,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				if strings.TrimSpace(msg) == "" {
 					msg = "chat request body was rejected by upstream"
 				}
-				writeOpenAIErrorHint(w, http.StatusBadRequest, "bad_params", msg,
+				writeOpenAIErrorHint(w, r, http.StatusBadRequest, "bad_params", msg,
 					h.hintOf(upstream.ErrBadParams, string(respBody), bareModel, reqHasImage, uerr))
 				st.status = http.StatusBadRequest
 				st.outcome = reqlog.OutcomeHTTPError
@@ -1456,7 +1491,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					msg = "upstream model is busy (14003); switch models or retry after the indicated delay"
 				}
 				w.Header().Set("Retry-After", strconv.Itoa(int(modelBusyRetryAfter(uerr)/time.Second)))
-				writeOpenAIErrorHint(w, http.StatusTooManyRequests, "model_busy", msg,
+				writeOpenAIErrorHint(w, r, http.StatusTooManyRequests, "model_busy", msg,
 					h.hintOf(upstream.ErrModelBusy, string(respBody), bareModel, reqHasImage, uerr))
 				st.status = http.StatusTooManyRequests
 				st.outcome = reqlog.OutcomeHTTPError
@@ -1475,7 +1510,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				if strings.TrimSpace(msg) == "" {
 					msg = "upstream capacity is full (queue.full); retry after a short wait"
 				}
-				writeOpenAIErrorHint(w, http.StatusServiceUnavailable, "upstream_busy", msg,
+				writeOpenAIErrorHint(w, r, http.StatusServiceUnavailable, "upstream_busy", msg,
 					h.hintOf(upstream.ErrUpstreamBusy, string(respBody), bareModel, reqHasImage, uerr))
 				st.status = http.StatusServiceUnavailable
 				st.outcome = reqlog.OutcomeHTTPError
@@ -1661,8 +1696,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				fail(acct.UID)
 				if terminalUpstreamError(ue.Kind) {
 					status, code := upstreamErrorStatus(ue.Kind)
-					writeOpenAIErrorHint(w, status, code, ue.Msg,
-						h.hintOf(ue.Kind, upstreamBody(ue), bareModel, reqHasImage, ue))
+					hint := h.hintOf(ue.Kind, upstreamBody(ue), bareModel, reqHasImage, ue)
+					if ue.Kind == upstream.ErrModelBusy {
+						writeOpenAIErrorHintRetry(w, r, status, code, ue.Msg, hint, modelBusyRetryAfter(ue))
+					} else {
+						writeOpenAIErrorHint(w, r, status, code, ue.Msg, hint)
+					}
 					st.status = status
 					st.outcome = reqlog.OutcomeHTTPError
 					st.fail(ue.Kind.String())
@@ -1675,7 +1714,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			// 上游流解析失败：客户端还没看到任何输出，回 502 并告知原因。
-			writeOpenAIError(w, http.StatusBadGateway, "upstream_parse", err.Error())
+			writeOpenAIError(w, r, http.StatusBadGateway, "upstream_parse", err.Error())
 			st.status = http.StatusBadGateway
 			st.outcome = reqlog.OutcomeHTTPError
 			st.fail("upstream_parse")
@@ -1738,11 +1777,19 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusServiceUnavailable
 	code := "no_healthy_account"
 	msg := "all accounts are temporarily unavailable, please retry later"
+	var retryAfter time.Duration
+	var ue *upstream.Error
 	// 上游超时：轮转已在传输层分支止损（见 isUpstreamTimeout），这里给一条**能区分**
 	// 的文案，别混进"没有可用账号"——两者的排查方向完全不同。
 	if errors.Is(lastErr, errUpstreamTimeout) {
+		status = http.StatusGatewayTimeout
 		code = "upstream_timeout"
 		msg = "upstream timed out: rotation stopped (another account would hit the same slow upstream), please retry later"
+	} else if lastErr != nil && !errors.As(lastErr, &ue) {
+		// 非上游业务信封：连接失败/解析前的传输层错误。
+		status = http.StatusBadGateway
+		code = "upstream_unavailable"
+		msg = "upstream is unreachable; check the gateway network/proxy configuration and retry later"
 	}
 	// gateway_hint（末端透传）：上游错误按 Kind + 原文 + 请求形态判定；本地调度类
 	// 错误（无上游原文）固定 no_healthy_account hint。
@@ -1750,7 +1797,6 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// upstreamMsgPassed 记录 error.message 是否已被上游原文占据：模型级阻塞分支
 	// 据此决定要不要覆盖 msg（上游原文优先，含 requestId）。
 	upstreamMsgPassed := false
-	var ue *upstream.Error
 	if errors.As(lastErr, &ue) {
 		hint = h.hintOf(ue.Kind, upstreamBody(ue), bareModel, reqHasImage, ue)
 		// system→user 伪装已尝试仍被拒：指纹在 assistant/tool 历史里搬不走，
@@ -1759,6 +1805,32 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			hint += "; the system prompt was moved into a user message but the request was still rejected — the fingerprint is likely in assistant/tool history; trim those messages or keep fingerprint sanitizing enabled"
 		}
 		switch ue.Kind {
+		case upstream.ErrHardCredit, upstream.ErrSessionDead, upstream.ErrAccountFault:
+			status = http.StatusBadGateway
+			code = "upstream_credentials_exhausted"
+			msg = "upstream account pool has no usable credentials; relogin or add credits before retrying"
+		case upstream.ErrNotFound:
+			status = http.StatusBadGateway
+			code = "upstream_not_found"
+			msg = "upstream endpoint returned 404; check the configured upstream base URL"
+		case upstream.ErrServer:
+			status = http.StatusBadGateway
+			code = "upstream_server_error"
+			msg = "upstream returned a server error; retry after a short wait"
+		case upstream.ErrClient:
+			if ue.Status == http.StatusBadRequest || ue.Status == http.StatusUnprocessableEntity {
+				status = http.StatusBadRequest
+				code = "upstream_request_rejected"
+			} else if ue.Status == http.StatusUnauthorized || ue.Status == http.StatusForbidden {
+				status = http.StatusBadGateway
+				code = "upstream_credentials_exhausted"
+			} else if ue.Status == http.StatusNotFound {
+				status = http.StatusBadGateway
+				code = "upstream_not_found"
+			} else {
+				status = http.StatusBadGateway
+				code = "upstream_error"
+			}
 		case upstream.ErrContentBlocked:
 			// 降级重试已排队但循环耗尽（MaxRotate=1 / 抢不到号）：这是确定的
 			// 内容拦截，换号无意义，回 400 而不是 503「无号可用」。
@@ -1768,13 +1840,23 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusTooManyRequests
 			code = "rate_limit_exceeded"
 			msg = "rate limited: all accounts are cooling down, please wait a moment and try again"
+			if ue.RetryAfter > 0 {
+				retryAfter = ue.RetryAfter
+			}
 		case upstream.ErrWafBlock:
+			status = http.StatusServiceUnavailable
 			if h.wafIP.active() {
 				// IP 级拦截措辞（fail-fast 终止路径）：网关出口 IP 被 WAF 拦截、
 				// 轮转已止损、窗口过后自动解除。客户端提前重试无意义（换号不换 IP）；
 				// 有上游原文时原文优先（下方统一）。
 				code = "waf_ip_blocked"
 				msg = "waf ip-level block: upstream firewall is blocking the gateway IP, rotation stopped; retry after the block window expires"
+			} else {
+				code = "upstream_waf_blocked"
+				msg = "upstream WAF rejected the request; the account pool is cooling down"
+			}
+			if ue.RetryAfter > 0 {
+				retryAfter = ue.RetryAfter
 			}
 		case upstream.ErrUpstreamBusy:
 			// 6021 queue.full 渠道级容量满载（防御路径：正常已在轮转循环内
@@ -1789,6 +1871,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusTooManyRequests
 			code = "model_busy"
 			msg = "upstream model is busy (14003); switch models or retry after the indicated delay"
+			retryAfter = modelBusyRetryAfter(ue)
 		case upstream.ErrUpstreamInfra:
 			// 502001 上游内部鉴权失败：502 Bad Gateway + 可重试语义。不罚号、不熔断，
 			// 由客户端按 SDK 退避重试（上游恢复即自愈）。
@@ -1816,27 +1899,64 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	// 模型级阻塞覆盖上面的通用文案（放在最后 = 优先级最高）。
 	//
-	// 为什么能覆盖 code 而不丢信息：modelBlock.Reason 就是 BlockModelBackoff 存下的
-	// 上游原因，已在 hint 里原样带出，所以覆盖 message 不会丢掉上游信息，反而补上
-	// 了上游不会告诉客户端的两件事——「有几个号被挡」和「最早什么时候解封」。
-	//
-	// 用 400 而非 503：这是"你选的这个模型当前不可用"，不是"服务端暂时过载"。
-	// 换号重试必然同样失败，客户端不该按可重试错误处理。
+	// 6004/6000 是模型级限流：全池都锁住时仍是**可重试**语义，返回 429；
+	// 11102/11158 才是确定性模型不可用，返回 400。把两者都压成 400 会让客户端
+	// 把“等一会儿可能恢复”误读成“请求参数错了”。
+	// MaxRotate 很小（例如 1）时，最后一次上游 6004/11102 之后没有下一轮
+	// 选号机会，不能只靠 acct==nil 分支填充 modelBlock；这里按最终域补一次
+	// 快照，保证“全池模型不可用”的语义仍能覆盖最后一跳。仅在最后一跳属于
+	// 模型级分类或根本没有上游错误时补判，避免用模型冷却掩盖真实的 5xx/传输故障。
+	finalModelError := lastErr == nil
+	var finalUE *upstream.Error
+	if errors.As(lastErr, &finalUE) {
+		finalModelError = finalUE.Kind == upstream.ErrSoftRate || finalUE.Kind == upstream.ErrModelBlocked
+	}
+	if !modelBlock.Blocked && bareModel != "" && finalModelError {
+		modelBlock = h.cfg.Pool.ModelBlockedForRealm(bareModel, pickRealm)
+	}
 	if modelBlock.Blocked {
-		code = "model_unavailable"
-		// 有上游原文时保留它（含 requestId，用户要拿去向上游反馈），只把"有几个号
-		// 被挡、最早何时解封"这类本地调度信息放进 gateway_hint。
-		if !upstreamMsgPassed {
-			msg = "model is unavailable on every account (per-model cooldown), try another model"
-		}
 		hint = fmt.Sprintf("model_blocked: %d account(s) cooling down this model", modelBlock.Count)
-		if !modelBlock.Until.IsZero() {
-			hint += "; earliest unblock at " + modelBlock.Until.Format(time.RFC3339)
+		// mixed 状态下 Until 可能来自不可用的 11102/11158 条目；对可重试的
+		// 429 只展示限流条目的最早解锁时间，避免 hint 与 Retry-After 矛盾。
+		hintUntil := modelBlock.Until
+		if modelBlock.Kind == pool.ModelBlockMixed {
+			hintUntil = modelBlock.RateLimitUntil
+		}
+		if !hintUntil.IsZero() {
+			hint += "; earliest unblock at " + hintUntil.Format(time.RFC3339)
 		}
 		if s := strings.TrimSpace(modelBlock.Reason); s != "" {
 			hint += "; upstream: " + s
 		}
-		status = http.StatusBadRequest
+		switch modelBlock.Kind {
+		case pool.ModelBlockRateLimit, pool.ModelBlockMixed:
+			status = http.StatusTooManyRequests
+			code = "rate_limit_exceeded"
+			if !upstreamMsgPassed {
+				msg = "model is rate-limited on every account in this realm; retry after the earliest unblock or switch models"
+			}
+			// 混合阻塞时 Until 可能来自不可用的 11102/11158 条目；
+			// 只有 6004/6000 的限流解锁时间才适合作为 Retry-After。
+			retryUntil := modelBlock.RateLimitUntil
+			if retryUntil.IsZero() && modelBlock.Kind == pool.ModelBlockRateLimit {
+				retryUntil = modelBlock.Until
+			}
+			if !retryUntil.IsZero() {
+				retryAfter = time.Until(retryUntil)
+			}
+		case pool.ModelBlockUnavailable:
+			status = http.StatusBadRequest
+			code = "model_unavailable"
+			if !upstreamMsgPassed {
+				msg = "model is unavailable on every account; switch to another model"
+			}
+		default:
+			status = http.StatusServiceUnavailable
+			code = "no_healthy_account"
+			if !upstreamMsgPassed {
+				msg = "model is temporarily unavailable and no healthy account can serve it"
+			}
+		}
 	}
 	// 归一化失败分类（面板「反代劣化」看板按它分桶）：末端透传给客户端的那一类
 	// 才是归因——上游分类优先，其次本地合成类（超时 / 传输层 / 无号）。
@@ -1845,8 +1965,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		st.fail(ue.Kind.String())
 	case errors.Is(lastErr, errUpstreamTimeout):
 		st.fail("timeout")
-	case modelBlock.Blocked:
+	case modelBlock.Blocked && (modelBlock.Kind == pool.ModelBlockRateLimit || modelBlock.Kind == pool.ModelBlockMixed):
+		st.fail(upstream.ErrSoftRate.String())
+	case modelBlock.Blocked && modelBlock.Kind == pool.ModelBlockUnavailable:
 		st.fail(upstream.ErrModelBlocked.String())
+	case modelBlock.Blocked:
+		st.fail("no_healthy_account")
 	case lastErr != nil:
 		// 传输层错误（连不上上游，没有分类信封）：与「号全挂了」区分开。
 		st.fail("transport_error")
@@ -1854,7 +1978,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 一个号都没选到（账号级冷却/在途占满/积分保底），且没有任何上游错误。
 		st.fail("no_healthy_account")
 	}
-	writeOpenAIErrorHint(w, status, code, msg, hint)
+	if retryAfter > 0 {
+		writeOpenAIErrorHintRetry(w, r, status, code, msg, hint, retryAfter)
+	} else {
+		writeOpenAIErrorHint(w, r, status, code, msg, hint)
+	}
 	st.status = status
 	st.outcome = reqlog.OutcomeHTTPError
 }
@@ -2214,18 +2342,34 @@ func upstreamBody(ue *upstream.Error) string {
 // 的 code)；仅用于 200+error 帧的 terminal 分支（轮转耗尽仍沿用既有 503 契约）。
 func upstreamErrorStatus(kind upstream.ErrKind) (int, string) {
 	switch kind {
+	case upstream.ErrHardCredit, upstream.ErrSessionDead, upstream.ErrAccountFault:
+		return http.StatusBadGateway, "upstream_credentials_exhausted"
+	case upstream.ErrSoftRate:
+		return http.StatusTooManyRequests, "rate_limit_exceeded"
+	case upstream.ErrNotFound:
+		return http.StatusBadGateway, "upstream_not_found"
+	case upstream.ErrServer:
+		return http.StatusBadGateway, "upstream_server_error"
 	case upstream.ErrContentBlocked:
 		return http.StatusBadRequest, "content_blocked"
-	case upstream.ErrPromptTooLong:
-		return http.StatusBadRequest, "prompt_too_long"
-	case upstream.ErrImageInvalid:
-		return http.StatusBadRequest, "image_invalid"
 	case upstream.ErrBadParams:
 		return http.StatusBadRequest, "bad_params"
 	case upstream.ErrChannelRefused:
 		return http.StatusBadRequest, "channel_refused"
+	case upstream.ErrModelBlocked:
+		return http.StatusBadRequest, "model_unavailable"
+	case upstream.ErrWafBlock:
+		return http.StatusServiceUnavailable, "upstream_waf_blocked"
+	case upstream.ErrPromptTooLong:
+		return http.StatusBadRequest, "prompt_too_long"
+	case upstream.ErrImageInvalid:
+		return http.StatusBadRequest, "image_invalid"
 	case upstream.ErrUpstreamBusy:
 		return http.StatusServiceUnavailable, "upstream_busy"
+	case upstream.ErrModelBusy:
+		return http.StatusTooManyRequests, "model_busy"
+	case upstream.ErrUpstreamInfra:
+		return http.StatusBadGateway, "upstream_infra_error"
 	default:
 		return http.StatusBadGateway, "upstream_error"
 	}
@@ -2255,16 +2399,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_, _ = w.Write(raw)
 }
 
-func writeOpenAIError(w http.ResponseWriter, status int, code, msg string) {
-	writeJSON(w, status, map[string]any{
-		"error": map[string]any{
-			"message": msg,
-			"type":    "api_error",
-			"code":    code,
-		},
-	})
-}
-
 // modelBusyRetryAfter 返回回给客户端的 Retry-After 时长：优先采信上游明示值
 // （14003 把 retry_after 写在 body 的 retry_policy 里，由 ParseRetryAfterBody
 // 解析进 uerr.RetryAfter），缺失时回落上游在此码上惯用的 30s。
@@ -2282,24 +2416,6 @@ func modelBusyRetryAfter(uerr *upstream.Error) time.Duration {
 // （账号本身健康），但比 404 重（带粘性会连环）；60s 级的快速避让已足够让频控窗口
 // 滑过。抖动复用 backoff.go jitterDur（单一来源）。
 const wafCooldownBase = 60 * time.Second
-
-// writeOpenAIErrorHint 同 writeOpenAIError，另在 error 对象上附加
-// error.gateway_hint（hint 为空串时不带字段——未覆盖形态不编造）。
-// message 仍是上游原文透传（hint 只做并列补充，绝不替换/包装 message）。
-func writeOpenAIErrorHint(w http.ResponseWriter, status int, code, msg, hint string) {
-	if hint == "" {
-		writeOpenAIError(w, status, code, msg)
-		return
-	}
-	writeJSON(w, status, map[string]any{
-		"error": map[string]any{
-			"message":      msg,
-			"type":         "api_error",
-			"code":         code,
-			"gateway_hint": hint,
-		},
-	})
-}
 
 // hasImagePart 报告聊天请求体是否携带多模态 image_url part（OpenAI 兼容形态
 // messages[].content[] {type:"image_url"}）。畸形/其他形态一律 false（hint 侧

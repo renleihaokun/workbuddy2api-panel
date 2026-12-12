@@ -85,11 +85,13 @@ func TestSeriesDailyIncludesToday(t *testing.T) {
 
 func TestRollupFoldsOldHourly(t *testing.T) {
 	l := New("")
-	old := time.Now().Add(-120 * 24 * time.Hour)
+	// 固定到中午，避免测试在晚间跨本地日界：两个旧小时桶必须落在同一天。
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	old := now.Add(-120 * 24 * time.Hour)
 	l.AddAt(old, "channel_refused", 2)
 	l.AddAt(old.Add(30*time.Minute), "sys_as_user", 1)
 	l.mu.Lock()
-	l.rollupLocked(time.Now())
+	l.rollupLocked(now)
 	scopes := len(l.buckets)
 	l.mu.Unlock()
 

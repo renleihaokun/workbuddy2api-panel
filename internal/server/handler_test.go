@@ -981,7 +981,7 @@ func TestChat6004WithoutResetFallsBackToBackoff(t *testing.T) {
 	}
 }
 
-func TestChatAllUnavailableReturns503(t *testing.T) {
+func TestChatAllUnavailableReturns502(t *testing.T) {
 	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
 		return 402, `{"code":1,"msg":"余额不足"}`, false
 	})
@@ -992,7 +992,7 @@ func TestChatAllUnavailableReturns503(t *testing.T) {
 	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != 503 {
+	if rec.Code != 502 {
 		t.Errorf("code=%d body=%s", rec.Code, rec.Body)
 	}
 	var e map[string]any
@@ -1015,7 +1015,7 @@ func TestChatSessionDeadNeedsThreshold(t *testing.T) {
 	for i := 1; i < pool.SessionDeadThreshold(); i++ {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
-		if rec.Code != 503 {
+		if rec.Code != 502 {
 			t.Fatalf("第 %d 次: code=%d body=%s", i, rec.Code, rec.Body)
 		}
 		if st, _ := p.Status("u1"); st.Disabled {
@@ -1046,7 +1046,7 @@ func TestChatTransportErrorDoesNotPenalize(t *testing.T) {
 	h := NewHandler(Config{Pool: p, Upstream: up})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
-	if rec.Code != 503 {
+	if rec.Code != 502 {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
 	}
 	st, _ := p.Status("u1")
@@ -1065,7 +1065,7 @@ func TestChatHTTP5xxPenalizes(t *testing.T) {
 	h := NewHandler(Config{Pool: p, Upstream: up})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
-	if rec.Code != 503 {
+	if rec.Code != 502 {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
 	}
 	st, _ := p.Status("u1")
@@ -1082,7 +1082,7 @@ func TestChatHTTP4xxClientDoesNotPenalize(t *testing.T) {
 	h := NewHandler(Config{Pool: p, Upstream: up})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
-	if rec.Code != 503 {
+	if rec.Code != 400 {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
 	}
 	st, _ := p.Status("u1")

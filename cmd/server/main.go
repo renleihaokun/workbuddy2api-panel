@@ -51,7 +51,8 @@ import (
 // 验证命令见 docs/releases.md。
 // 1.45.0-panel 是重要迁移版本：上游反代信息强制零出站、凭据合并写、
 // 状态文件失败重试与环境代理默认直连。
-const appVersion = "1.45.0-panel"
+// 1.46.0-panel 增加三协议搜索入口、统一客户端错误契约与搜索用量面板。
+const appVersion = "1.46.0-panel"
 
 // configSaveMu 串行化面板并发保存，避免两个标签页各自基于旧文件合并后互相覆盖。
 var configSaveMu sync.Mutex

@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
@@ -48,6 +49,11 @@ const (
 
 	// SearchMinQueryLen 官方 zod schema 的 query.min(2)。
 	SearchMinQueryLen = 2
+
+	// SearchMaxQueryRunes DeepSeek Search API 的 query 上限。WorkBuddy 原生
+	// 搜索只声明 min(2)，新协议入口在 handler 侧复用这个上限；messages 入口
+	// 保持历史行为，不额外截断已有 DSH 查询。
+	SearchMaxQueryRunes = 128
 )
 
 // SearchResult 单条搜索结果。
@@ -63,6 +69,7 @@ type SearchResult struct {
 // SearchOutcome 一次搜索的完整结果，字段名与上游响应一致，便于直接透出。
 type SearchOutcome struct {
 	Query          string         `json:"query"`
+	Type           string         `json:"type,omitempty"`
 	Results        []SearchResult `json:"results"`
 	TotalResults   int            `json:"total_results"`
 	Provider       string         `json:"provider,omitempty"`
@@ -129,9 +136,19 @@ type searchRequestBody struct {
 // 返回的 error 在 HTTP 非 2xx 或业务 code != 0 时是 *Error（带 Kind，供 handler
 // 决定是否罚号），其余（序列化/读体失败）是普通 error（传输层故障不罚号）。
 func (c *Client) Search(ctx context.Context, a *auth.Auth, query string, maxResults int, meta ChatMeta) (*SearchOutcome, error) {
+	return c.SearchWithMinQueryLen(ctx, a, query, maxResults, meta, SearchMinQueryLen)
+}
+
+// SearchWithMinQueryLen 与 Search 相同，但允许入口按自己的协议声明最小 query 长度。
+// WorkBuddy 原生搜索要求至少 2 个 rune；DeepSeek Search 标准允许 1 个 rune，
+// 由 /v1/tools/search 显式传入 1，同时仍由同一上游调用路径负责限流与错误分类。
+func (c *Client) SearchWithMinQueryLen(ctx context.Context, a *auth.Auth, query string, maxResults int, meta ChatMeta, minQueryLen int) (*SearchOutcome, error) {
 	query = strings.TrimSpace(query)
-	if len(query) < SearchMinQueryLen {
-		return nil, &Error{Kind: ErrClient, Msg: fmt.Sprintf("search query must be at least %d characters", SearchMinQueryLen)}
+	if minQueryLen <= 0 {
+		minQueryLen = SearchMinQueryLen
+	}
+	if utf8.RuneCountInString(query) < minQueryLen {
+		return nil, &Error{Kind: ErrClient, Status: http.StatusBadRequest, Msg: fmt.Sprintf("search query must be at least %d characters", minQueryLen)}
 	}
 	body, err := json.Marshal(searchRequestBody{
 		Query:      query,
@@ -149,6 +166,25 @@ func (c *Client) Search(ctx context.Context, a *auth.Auth, query string, maxResu
 	}
 	c.SearchHeaders(req, a, meta)
 	return c.doSearch(req)
+}
+
+// searchRetryAfter 从搜索响应头或 body 解析上游明示等待时长；两者都没有时返回 0，
+// 由 handler 对模型忙等已知类别使用自己的安全默认值，绝不凭空猜限流重置时间。
+func searchRetryAfter(resp *http.Response, raw []byte) time.Duration {
+	if resp != nil {
+		if d, ok := ParseRetryAfter(resp.Header); ok {
+			return d
+		}
+	}
+	if d, ok := ParseRetryAfterBody(string(raw)); ok {
+		return d
+	}
+	if reset, ok := ParseRateReset(string(raw)); ok {
+		if d := time.Until(reset); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 // doSearch 发搜索请求并解析扁平响应。
@@ -169,7 +205,8 @@ func (c *Client) doSearch(req *http.Request) (*SearchOutcome, error) {
 	}
 	if resp.StatusCode >= 400 {
 		kind := Classify(resp.StatusCode, string(raw))
-		return nil, &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
+		return nil, &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200), Raw: string(raw),
+			RetryAfter: searchRetryAfter(resp, raw)}
 	}
 	// 成功响应没有 data 包裹：code/msg 与结果字段同级，用嵌入结构一次性解出。
 	var parsed struct {
@@ -181,11 +218,24 @@ func (c *Client) doSearch(req *http.Request) (*SearchOutcome, error) {
 		return nil, fmt.Errorf("parse failed: %w (body: %s)", err, truncate(string(raw), 120))
 	}
 	if parsed.Code != 0 {
-		kind := Classify(resp.StatusCode, parsed.Msg)
+		// 2xx + 业务 code != 0 不能当成成功，也不能一律按传输错误处理。
+		// 用完整 raw 重新分类，保留 6004/11102/14003 等已有语义；普通业务码
+		// （例如 15003 unsupported search type）属于确定性的请求级拒绝，标记
+		// 成 400 让 handler 立即返回，不轮转、不罚健康账号。
+		// 200+error 帧的分类与 FrameKind 共用业务码表；它覆盖 6004/14003/
+		// 11102 等状态码不在 4xx/429 时的形态，再回退到通用 Classify。
+		kind := FrameKind(string(raw))
+		if kind == ErrNone {
+			kind = Classify(resp.StatusCode, string(raw))
+		}
 		if kind == ErrNone {
 			kind = ErrClient
 		}
-		return nil, &Error{Kind: kind, Status: resp.StatusCode,
+		status := resp.StatusCode
+		if kind == ErrClient {
+			status = http.StatusBadRequest
+		}
+		return nil, &Error{Kind: kind, Status: status, Raw: string(raw), RetryAfter: searchRetryAfter(resp, raw),
 			Msg: fmt.Sprintf("code=%d msg=%s", parsed.Code, truncate(parsed.Msg, 160))}
 	}
 	out := parsed.SearchOutcome

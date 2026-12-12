@@ -78,7 +78,7 @@ func TestChatSessionDeadVerifyAliveDoesNotCount(t *testing.T) {
 	h := NewHandler(Config{Pool: p, Upstream: up, VerifySessionOn401: true})
 
 	rec := doChat(h)
-	if rec.Code != 503 {
+	if rec.Code != 502 {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
 	}
 	st, _ := p.Status("u1")
@@ -270,8 +270,8 @@ func TestChatPreRefreshSessionDeadCountsWhenAccessExpired(t *testing.T) {
 	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at-old", RefreshToken: "rt-old", ExpiresAt: 1})
 	h := NewHandler(Config{Pool: p, Upstream: up, VerifySessionOn401: true})
 
-	if rec := doChat(h); rec.Code != 503 {
-		t.Fatalf("AT 过期且刷新失败应换号至 503，code=%d body=%s", rec.Code, rec.Body)
+	if rec := doChat(h); rec.Code != 502 {
+		t.Fatalf("AT 过期且刷新失败应返回 502 upstream_credentials_exhausted，code=%d body=%s", rec.Code, rec.Body)
 	}
 	st, _ := p.Status("u1")
 	if st.Disabled {

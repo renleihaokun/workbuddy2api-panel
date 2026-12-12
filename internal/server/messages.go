@@ -26,12 +26,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
-
-// messagesBodyLimit Messages 请求体上限：只含 query 与工具声明，1MB 富余。
-const messagesBodyLimit = 1 << 20
 
 // messagesQueryPrefix 辅助搜索模型收到的固定指令前缀（DSH/官方 CLI 的约定）。
 // 它是给模型看的指令，不是搜索词的一部分，必须剥掉后再送去搜索。
@@ -40,6 +38,7 @@ const messagesQueryPrefix = "Perform a web search for the query:"
 // messagesRequest Anthropic Messages 请求里本端点关心的字段。
 type messagesRequest struct {
 	Model    string             `json:"model"`
+	Realm    string             `json:"realm,omitempty"` // 网关扩展：显式域，和 model 前缀一样禁用自动回退
 	Tools    []messagesTool     `json:"tools"`
 	Messages []messagesTurnItem `json:"messages"`
 }
@@ -47,8 +46,13 @@ type messagesRequest struct {
 // messagesTool 工具声明。搜索工具两种形态都认：`{type:"web_search_20250305"}`
 // 与 `{name:"web_search"}`（后者是部分客户端的简化形态）。
 type messagesTool struct {
-	Type string `json:"type"`
-	Name string `json:"name"`
+	Type           string          `json:"type"`
+	Name           string          `json:"name"`
+	MaxUses        *int            `json:"max_uses,omitempty"`
+	AllowedDomains []string        `json:"allowed_domains,omitempty"`
+	BlockedDomains []string        `json:"blocked_domains,omitempty"`
+	Freshness      string          `json:"freshness,omitempty"`
+	UserLocation   json.RawMessage `json:"user_location,omitempty"`
 }
 
 // messagesTurnItem 单条消息。content 既可能是字符串，也可能是 block 数组，
@@ -68,12 +72,21 @@ type messagesContentBlock struct {
 // 判定口径与 DSH 内置 provider 的客户端实现一致：type 以 "web_search" 开头，
 // 或 name 恰为 "web_search"。
 func declaresWebSearch(tools []messagesTool) bool {
-	for _, t := range tools {
-		if strings.HasPrefix(t.Type, "web_search") || t.Name == "web_search" {
-			return true
+	return findWebSearchTool(tools) != nil
+}
+
+func findWebSearchTool(tools []messagesTool) *messagesTool {
+	for i := range tools {
+		if isWebSearchTool(&tools[i]) {
+			return &tools[i]
 		}
 	}
-	return false
+	return nil
+}
+
+func isWebSearchTool(t *messagesTool) bool {
+	return t != nil && (strings.HasPrefix(strings.ToLower(strings.TrimSpace(t.Type)), "web_search") ||
+		strings.EqualFold(strings.TrimSpace(t.Name), "web_search"))
 }
 
 // extractMessagesQuery 从 Messages 请求里还原真实搜索词。
@@ -88,6 +101,10 @@ func declaresWebSearch(tools []messagesTool) bool {
 func extractMessagesQuery(items []messagesTurnItem) string {
 	joined := ""
 	for _, m := range items {
+		// 标准 Messages 搜索请求的查询在 user 消息里；空 role 兼容早期测试/简化客户端。
+		if m.Role != "" && !strings.EqualFold(m.Role, "user") {
+			continue
+		}
 		if len(m.Content) == 0 {
 			continue
 		}
@@ -125,9 +142,11 @@ func extractMessagesQuery(items []messagesTurnItem) string {
 // messagesSearchResultItem 响应里 `web_search_tool_result.content[]` 的单项。
 // 注意：Anthropic 原生不带 snippet，摘要走 text 块的 citations，故这里只有 url/title。
 type messagesSearchResultItem struct {
-	Type  string `json:"type"`
-	URL   string `json:"url"`
-	Title string `json:"title,omitempty"`
+	Type             string `json:"type"`
+	URL              string `json:"url"`
+	Title            string `json:"title"`
+	EncryptedContent string `json:"encrypted_content"`
+	PageAge          any    `json:"page_age"`
 }
 
 // messagesToolResultBlock 搜索结果块。
@@ -139,9 +158,11 @@ type messagesToolResultBlock struct {
 
 // messagesCitation 引用条目（snippet 的唯一承载处）。
 type messagesCitation struct {
-	Type      string `json:"type"`
-	URL       string `json:"url"`
-	CitedText string `json:"cited_text"`
+	Type           string `json:"type"`
+	URL            string `json:"url"`
+	Title          string `json:"title,omitempty"`
+	CitedText      string `json:"cited_text"`
+	EncryptedIndex string `json:"encrypted_index"`
 }
 
 // messagesTextBlock 承载 citations 的文本块。
@@ -181,20 +202,28 @@ func buildMessagesSearchResponse(query, model string, out *upstream.SearchOutcom
 	items := make([]messagesSearchResultItem, 0, len(out.Results))
 	citations := make([]messagesCitation, 0, len(out.Results))
 	for _, r := range out.Results {
+		if strings.TrimSpace(r.URL) == "" {
+			// Anthropic 的 web_search_result.url 必填；空 URL 卡片不伪造网页来源。
+			continue
+		}
 		title := r.Title
 		if title == "" {
-			title = r.URL // 无标题时用 URL 兜底，客户端渲染 title ?? hostname 才不会空
+			title = r.URL
 		}
 		items = append(items, messagesSearchResultItem{
-			Type:  "web_search_result",
-			URL:   r.URL,
-			Title: title,
+			Type:             "web_search_result",
+			URL:              r.URL,
+			Title:            title,
+			EncryptedContent: "",
+			PageAge:          nil,
 		})
 		if r.Snippet != "" {
 			citations = append(citations, messagesCitation{
-				Type:      "web_search_result_location",
-				URL:       r.URL,
-				CitedText: r.Snippet,
+				Type:           "web_search_result_location",
+				URL:            r.URL,
+				Title:          title,
+				CitedText:      r.Snippet,
+				EncryptedIndex: "",
 			})
 		}
 	}
@@ -239,67 +268,105 @@ func randomHex(n int) string {
 // idSeq 熵源故障时的兜底计数器（正常路径不使用）。
 var idSeq uint64
 
-// writeMessagesError 按 Anthropic 错误形态写出（与 OpenAI 形态分开，客户端各自解析）。
-func writeMessagesError(w http.ResponseWriter, status int, errType, msg string) {
-	writeJSON(w, status, map[string]any{
-		"type": "error",
-		"error": map[string]any{
-			"type":    errType,
-			"message": msg,
-		},
-	})
-}
-
 // messages 处理 POST /v1/search/messages（Anthropic Messages 兼容搜索端点）。
 func (h *Handler) messages(w http.ResponseWriter, r *http.Request) {
-	// 超限回 413 而不是让 LimitReader 静默截断（截断后只会得到「body must be a
-	// JSON object」这种误导性错误，客户端根本看不出是自己传大了）。
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, messagesBodyLimit))
+	started := time.Now()
+	usageMeta := searchResultMeta{Realm: "cn"}
+	ok := false
+	defer func() { h.recordSearchUsage(r, started, usageMeta, ok) }()
+
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, searchBodyLimit))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeMessagesError(w, http.StatusRequestEntityTooLarge, "request_too_large",
-				fmt.Sprintf("request body exceeds the %d KiB limit", messagesBodyLimit>>10))
+			writeAnthropicError(w, r, http.StatusRequestEntityTooLarge, "request_too_large", "body",
+				fmt.Sprintf("request body exceeds the %d KiB limit", searchBodyLimit>>10), "")
 			return
 		}
-		writeMessagesError(w, http.StatusBadRequest, "invalid_request_error", "failed to read request body")
+		writeAnthropicError(w, r, http.StatusBadRequest, "invalid_request", "body", "failed to read request body", "")
 		return
 	}
 	var req messagesRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
-		writeMessagesError(w, http.StatusBadRequest, "invalid_request_error", "request body must be a JSON object")
-		return
-	}
-	// 只服务搜索：没有声明 web_search 的 Messages 请求属于模型对话，不该打到本端点
-	// （打错端点时给明确错误，而不是静默把用户消息当搜索词）。
-	if !declaresWebSearch(req.Tools) {
-		writeMessagesError(w, http.StatusBadRequest, "invalid_request_error",
-			"request does not declare the web_search tool; this endpoint only serves web search, not chat")
-		return
-	}
-	query := extractMessagesQuery(req.Messages)
-	if len(query) < upstream.SearchMinQueryLen {
-		writeMessagesError(w, http.StatusBadRequest, "invalid_request_error",
-			fmt.Sprintf("could not read a search query from the request (need at least %d characters)", upstream.SearchMinQueryLen))
+		writeAnthropicError(w, r, http.StatusBadRequest, "invalid_request", "body", "request body must be a JSON object", "")
 		return
 	}
 
-	out, fail := h.runSearch(r.Context(), query, 0, searchMetaFromRequest(r))
-	if fail != nil {
-		// Anthropic 错误类型映射：限流用 rate_limit_error，其余用 api_error，
-		// 与真实 Anthropic 的错误词表保持可识别。
-		errType := "api_error"
-		if fail.status == http.StatusTooManyRequests {
-			errType = "rate_limit_error"
-		} else if fail.status == http.StatusBadRequest {
-			errType = "invalid_request_error"
+	realm, explicit, rerr := resolveSearchRealm(req.Realm, req.Model)
+	if rerr != nil {
+		param := "model"
+		if strings.TrimSpace(req.Realm) != "" {
+			param = "realm"
 		}
-		msg := fail.msg
-		if fail.hint != "" {
-			msg = msg + " (" + fail.hint + ")"
-		}
-		writeMessagesError(w, fail.status, errType, msg)
+		writeAnthropicError(w, r, http.StatusBadRequest, "invalid_request", param, rerr.Error(), "")
 		return
 	}
+	usageMeta.Realm = realm
+
+	// 只服务搜索：没有声明 web_search 的 Messages 请求属于模型对话，不该打到本端点。
+	if findWebSearchTool(req.Tools) == nil {
+		writeAnthropicError(w, r, http.StatusBadRequest, "invalid_request", "tools",
+			"request does not declare the web_search tool; this endpoint only serves web search, not chat", "")
+		return
+	}
+	// 客户端可能声明多个 web_search 工具；任何一个带未实现参数都必须拒绝，
+	// 不能只检查第一个，否则后续工具的过滤条件会被静默忽略。
+	for i := range req.Tools {
+		tool := &req.Tools[i]
+		if !isWebSearchTool(tool) {
+			continue
+		}
+		if tool.MaxUses != nil && *tool.MaxUses < 1 {
+			writeAnthropicError(w, r, http.StatusBadRequest, "invalid_request", "max_uses",
+				"max_uses must be at least 1 when provided", "")
+			return
+		}
+		if len(tool.AllowedDomains) > 0 {
+			writeAnthropicError(w, r, http.StatusBadRequest, "unsupported_parameter", "allowed_domains",
+				"allowed_domains is not supported by the upstream WorkBuddy search service", "")
+			return
+		}
+		if len(tool.BlockedDomains) > 0 {
+			writeAnthropicError(w, r, http.StatusBadRequest, "unsupported_parameter", "blocked_domains",
+				"blocked_domains is not supported by the upstream WorkBuddy search service", "")
+			return
+		}
+		if strings.TrimSpace(tool.Freshness) != "" {
+			writeAnthropicError(w, r, http.StatusBadRequest, "unsupported_parameter", "freshness",
+				"freshness is not supported by the upstream WorkBuddy search service", "")
+			return
+		}
+		if len(tool.UserLocation) > 0 && strings.TrimSpace(string(tool.UserLocation)) != "null" {
+			writeAnthropicError(w, r, http.StatusBadRequest, "unsupported_parameter", "user_location",
+				"user_location is not supported by the upstream WorkBuddy search service", "")
+			return
+		}
+	}
+
+	query := extractMessagesQuery(req.Messages)
+	if utf8.RuneCountInString(query) < upstream.SearchMinQueryLen {
+		writeAnthropicError(w, r, http.StatusBadRequest, "invalid_request", "messages",
+			fmt.Sprintf("could not read a search query from the request (need at least %d characters)", upstream.SearchMinQueryLen), "")
+		return
+	}
+
+	out, meta, fail := h.runSearch(r.Context(), searchOptions{
+		Query:         query,
+		Realm:         realm,
+		AllowFallback: !explicit,
+	}, searchMetaFromRequest(r))
+	if meta != nil {
+		usageMeta = *meta
+	}
+	if fail != nil {
+		usageMeta.Realm = fail.realm
+		usageMeta.UID = fail.uid
+		if fail.retryAfter > 0 {
+			w.Header().Set("Retry-After", fmt.Sprintf("%d", int((fail.retryAfter+time.Second-1)/time.Second)))
+		}
+		writeAnthropicError(w, r, fail.status, fail.code, fail.param, fail.msg, fail.hint)
+		return
+	}
+	ok = true
 	writeJSON(w, http.StatusOK, buildMessagesSearchResponse(query, req.Model, out))
 }

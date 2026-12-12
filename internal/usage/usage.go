@@ -39,6 +39,10 @@ const flushInterval = 30 * time.Second
 // maxBuckets 桶数硬上限。超过时立即触发一次折叠，避免异常流量把内存/文件撑爆。
 const maxBuckets = 400_000
 
+// SearchModel 是搜索用量在既有 usage 桶里的内部保留模型键。
+// 它不展示为真实模型；Snapshot 会把它单独聚合成 Search，并跳过模型明细。
+const SearchModel = "__wb2api_search__"
+
 // keySep 查询期复合聚合键（域 / 模型 / 倍率）的分隔符。这三个字段都不会含 NUL
 // 字节，用 "\x00" 拼键不会被内容撞开；它只在内存聚合里用，不进落盘格式。
 const keySep = "\x00"
@@ -405,6 +409,15 @@ func (r *Recorder) Save() { r.flush(true) }
 // ---------------------------------------------------------------- 聚合 ----
 
 // Agg 一组累计量。
+// SearchAgg 搜索端点的基础用量画像。搜索不消耗模型 token，因此只统计
+// 客户端请求、失败、成功率和端到端延迟。
+type SearchAgg struct {
+	Requests     int64   `json:"requests"`
+	Errors       int64   `json:"errors"`
+	SuccessRate  float64 `json:"success_rate"`
+	AvgLatencyMs float64 `json:"avg_latency_ms"`
+}
+
 type Agg struct {
 	Requests           int64   `json:"requests"`
 	Errors             int64   `json:"errors"`
@@ -601,6 +614,7 @@ type Snapshot struct {
 	// 因为两域的牌价与额度口径不同。ByModel 仍是跨域合并口径（见 SnapshotWindowPricing）。
 	ByModelRealm    []KeyedAgg  `json:"by_model_realm,omitempty"`
 	ByKey           []KeyedAgg  `json:"by_key,omitempty"`
+	Search          SearchAgg   `json:"search"`
 	Series          []Point     `json:"series"`
 	CreditByAccount []CreditAgg `json:"credit_by_account"`
 	CreditByModel   []CreditAgg `json:"credit_by_model"`
@@ -723,6 +737,7 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 	r.mu.Unlock()
 
 	var total aggAcc
+	var search aggAcc
 	realmAgg := map[string]*aggAcc{}
 	acctAgg := map[string]*aggAcc{}
 	acctRealm := map[string]string{}
@@ -798,6 +813,10 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 		}
 		matched++
 		total.add(b)
+		isSearch := b.Model == SearchModel
+		if isSearch {
+			search.add(b)
+		}
 		if calc != nil {
 			total.addCost(yuan, priced, tokens)
 			if !priced && tokens > 0 {
@@ -813,12 +832,16 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 			realmAgg[realm].addCost(yuan, priced, tokens)
 		}
 
-		if acctAgg[b.UID] == nil {
-			acctAgg[b.UID] = &aggAcc{}
-		}
-		acctAgg[b.UID].add(b)
-		if calc != nil {
-			acctAgg[b.UID].addCost(yuan, priced, tokens)
+		// 搜索请求在选号前失败时没有 UID；这种请求只进总量/域/时序和
+		// 独立搜索区块，不制造一行空账号。
+		if b.UID != "" {
+			if acctAgg[b.UID] == nil {
+				acctAgg[b.UID] = &aggAcc{}
+			}
+			acctAgg[b.UID].add(b)
+			if calc != nil {
+				acctAgg[b.UID].addCost(yuan, priced, tokens)
+			}
 		}
 		// 一个账号只属于一个 realm，这里记下来供前端展示「域」列；
 		// keyed() 的 Realm 字段默认是空的（它按 key 分组，不知道 realm）。
@@ -826,27 +849,30 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 			acctRealm[b.UID] = realm
 		}
 
-		// ByModel 是跨域合并口径（同一模型在 cn/global 只算一行）。
-		if modelAgg[b.Model] == nil {
-			modelAgg[b.Model] = &aggAcc{}
-		}
-		modelAgg[b.Model].add(b)
-		if calc != nil {
-			modelAgg[b.Model].addCost(yuan, priced, tokens)
-		}
-		// 再按「归一域 + 裸模型名」聚合一层：两域的牌价/额度口径不同，面板要看分域
-		// 明细；键用归一后的模型名，避免 cn:/cn/ 等写法在同一域内又裂成多行。
-		if modelRealms[b.Model] == nil {
-			modelRealms[b.Model] = map[string]struct{}{}
-		}
-		modelRealms[b.Model][realm] = struct{}{}
-		mrKey := realm + keySep + model
-		if modelRealmAgg[mrKey] == nil {
-			modelRealmAgg[mrKey] = &aggAcc{}
-		}
-		modelRealmAgg[mrKey].add(b)
-		if calc != nil {
-			modelRealmAgg[mrKey].addCost(yuan, priced, tokens)
+		// 搜索不是模型；不要让它出现在模型明细或模型价格账本里。
+		if !isSearch {
+			// ByModel 是跨域合并口径（同一模型在 cn/global 只算一行）。
+			if modelAgg[b.Model] == nil {
+				modelAgg[b.Model] = &aggAcc{}
+			}
+			modelAgg[b.Model].add(b)
+			if calc != nil {
+				modelAgg[b.Model].addCost(yuan, priced, tokens)
+			}
+			// 再按「归一域 + 裸模型名」聚合一层：两域的牌价/额度口径不同，面板要看分域
+			// 明细；键用归一后的模型名，避免 cn:/cn/ 等写法在同一域内又裂成多行。
+			if modelRealms[b.Model] == nil {
+				modelRealms[b.Model] = map[string]struct{}{}
+			}
+			modelRealms[b.Model][realm] = struct{}{}
+			mrKey := realm + keySep + model
+			if modelRealmAgg[mrKey] == nil {
+				modelRealmAgg[mrKey] = &aggAcc{}
+			}
+			modelRealmAgg[mrKey].add(b)
+			if calc != nil {
+				modelRealmAgg[mrKey].addCost(yuan, priced, tokens)
+			}
 		}
 
 		if strings.HasPrefix(b.Scope, "h:") {
@@ -929,6 +955,15 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 	}
 
 	totals := total.finish()
+	searchAgg := search.finish()
+	searchOut := SearchAgg{
+		Requests:     searchAgg.Requests,
+		Errors:       searchAgg.Errors,
+		AvgLatencyMs: searchAgg.AvgLatencyMs,
+	}
+	if searchOut.Requests > 0 {
+		searchOut.SuccessRate = float64(searchOut.Requests-searchOut.Errors) / float64(searchOut.Requests) * 100
+	}
 	snap := Snapshot{
 		Totals: totals,
 		ByRealm: keyed(realmAgg, func(k string) (string, string) {
@@ -940,6 +975,7 @@ func (r *Recorder) SnapshotWindowPricing(w Window, nicks map[string]string, curr
 		ByModel:         keyed(modelAgg, func(k string) (string, string) { return k, "" }),
 		ByModelRealm:    modelRealmKeyed(modelRealmAgg, prices),
 		ByKey:           keyed(keyAgg, func(k string) (string, string) { return k, "" }),
+		Search:          searchOut,
 		CreditByAccount: creditKeyed(creditAcctAgg),
 		CreditByModel:   creditKeyed(creditModelAgg),
 		Buckets:         matched,

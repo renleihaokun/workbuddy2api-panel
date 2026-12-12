@@ -104,8 +104,10 @@
 
 - `/v1/chat/completions`：**64 MiB**；超限网关返回 `413 request_too_large`。
 - `/v1/search/messages`：**1 MiB**。
+- `/v1/search`：**1 MiB**。
+- `/v1/tools/search`：**1 MiB**。
 
-这不是“无上限”。多图 / 长上下文排障时以代码常量为准：`internal/server/handler.go` 的 `maxChatBodyBytes`、`internal/server/messages.go` 的 `messagesBodyLimit`。
+这不是“无上限”。多图 / 长上下文排障时以代码常量为准：`internal/server/handler.go` 的 `maxChatBodyBytes`、`internal/server/search.go` 的 `searchBodyLimit`（`messagesBodyLimit` 仅保留旧测试兼容别名）。
 
 ### 超时边界
 
