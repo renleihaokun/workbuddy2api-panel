@@ -274,6 +274,10 @@ func TestWebV7RealmColorsAndAccountLayout(t *testing.T) {
 		".grp-badge.realm-global",
 		".acct-pane.grp-cn .acct-pane-hd::before",
 		".acct-pane.grp-global .acct-pane-hd::before",
+		".switch input[type=\"checkbox\"] {",
+		"height: 22px;",
+		"border-radius: var(--r-pill);",
+		"button[disabled] { opacity: .65; cursor: not-allowed; }",
 	} {
 		if !strings.Contains(components, want) {
 			t.Errorf("components.css missing %q", want)
@@ -282,6 +286,9 @@ func TestWebV7RealmColorsAndAccountLayout(t *testing.T) {
 	pages := read("styles/pages.css")
 	for _, want := range []string{
 		"position: static;",
+		".acct-pane .acc.pool.compact th:last-child {",
+		"position: sticky;",
+		"top: 0;",
 		"white-space: normal; overflow-wrap: anywhere;",
 		".acct-pane .acc.pool.compact td:nth-child(3) .rate-limit span {",
 		"display: grid !important;",
@@ -293,7 +300,7 @@ func TestWebV7RealmColorsAndAccountLayout(t *testing.T) {
 		}
 	}
 	responsive := read("styles/responsive.css")
-	for _, want := range []string{"grid-row: 2;", "grid-row: 4;"} {
+	for _, want := range []string{"grid-row: 2;", "grid-row: 4;", ".switch input[type=\"checkbox\"] {", "min-height: 22px;"} {
 		if !strings.Contains(responsive, want) {
 			t.Errorf("responsive.css missing %q", want)
 		}

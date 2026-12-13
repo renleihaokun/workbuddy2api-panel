@@ -295,14 +295,20 @@ button.primary:active:not(:disabled) { transform: none !important; box-shadow: i
 /* The compact pool fits at desktop widths; do not inherit the legacy sticky
    action column, whose shadow/overlap makes the right column look detached. */
 @media (min-width: 1001px) {
-  .acct-pane .acc.pool.compact th:last-child,
   .acct-pane .acc.pool.compact td:last-child {
     position: static;
     right: auto;
     box-shadow: none;
     background: transparent;
   }
-  .acct-pane .acc.pool.compact thead th:last-child { background: var(--paper-2); }
+  .acct-pane .acc.pool.compact th:last-child {
+    position: sticky;
+    top: 0;
+    right: auto;
+    z-index: 1;
+    box-shadow: none;
+    background: var(--paper-2);
+  }
   .acct-pane .acc.pool.compact tbody tr:hover td:last-child { background: transparent; }
 }
 }

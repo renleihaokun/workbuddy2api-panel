@@ -27,6 +27,11 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnAdd 
   .fbar button, .acct-actions button, .row-actions button, .account-drawer .drawer-actions button { min-height: 44px; }
   .acc.pool tbody tr > td.acts button { min-height: 44px !important; }
   input, select, textarea { min-height: 44px; }
+  .switch input[type="checkbox"] {
+    width: 40px;
+    height: 22px;
+    min-height: 22px;
+  }
   .workspace-rail { width: 280px; max-width: 86vw; padding: 20px 14px 14px; }
   .workspace-rail.open { transform: none; }
   .workspace-rail .workspace-link { min-height: 46px; }

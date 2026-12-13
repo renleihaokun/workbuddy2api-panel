@@ -22,12 +22,21 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.47.2-panel（账号池内部滚动表头修复）
+
+- **版本**：`appVersion = "1.47.2-panel"`，tag `v1.47.2`。
+- **性质**：bugfix 补丁版本，**不是**重要迁移版本；不改 `/panel/api/*`、配置、凭据或数据格式。
+- **账号池**：紧凑表最后一列表头保持 sticky，正文操作列保持 static；滚动 Global / CN 卡片内部时，右侧操作列不再与 sticky 表头分离，也不会让行内容穿入表头区域。
+- **深色控件**：修复全局 input 重置覆盖开关样式的问题；开关恢复 40×22 胶囊、选中焦橙底和可见滑块，标签使用高对比墨色；禁用按钮透明度从 .48 提升到 .65，避免深色下文字不可读。
+- **验证**：1281/1400/1440/1920 内部滚动 fixture 检查表头与正文列几何对齐；`node --check`、`node --test`、`go test ./...`、`go vet ./...`、`node scripts/check-docs.js`。
+- **发布**：继续 preview-first；`/panel/` 保持 classic，`/panel/preview/` 承接新版。
+
 ## 1.47.1-panel（账号池域色与右列布局修复）
 
 - **版本**：`appVersion = "1.47.1-panel"`，tag `v1.47.1`。
 - **性质**：bugfix 补丁版本，**不是**重要迁移版本；不改 `/panel/api/*`、`config.json`、`auths/`、`data/` 或磁盘格式。
 - **账号池**：CN 使用蓝灰 `--realm-cn`，Global 使用焦橙 `--realm-global`；域色只用于身份，不复用 `ok / warn / bad` 状态色。模型列表、模型详情和积分构成同步使用同一组域色。
-- **布局**：单域筛选在宽屏保持半栏密度，1280px 以下占满/堆叠；1281–1400px 调整操作列预算；紧凑账号表取消 legacy sticky 操作列及其阴影，状态限流详情允许折行；移动端操作列改为整行 grid，390/320 不再与名称/状态重叠。
+- **布局**：单域筛选在宽屏保持半栏密度，1280px 以下占满/堆叠；1281–1400px 调整操作列预算；紧凑账号表正文操作列取消 legacy sticky，仅表头保持 sticky 并对齐内部滚动内容；状态限流详情允许折行；移动端操作列改为整行 grid，390/320 不再与名称/状态重叠。
 - **验证**：`node --check` 全部新 JS、`node --test internal/panel/web_tests/*.test.mjs`、`go test ./...`、`go vet ./...`、`node scripts/check-docs.js`；fixture 覆盖 1281/1400/1440/1024/390/320，桌面 `scrollWidth <= clientWidth`，移动端无横向溢出。
 - **发布**：继续 preview-first；`/panel/` 保持 classic，`/panel/preview/` 承接新版，`/panel/classic/` 保留回退。
 

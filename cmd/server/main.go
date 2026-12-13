@@ -54,7 +54,8 @@ import (
 // 1.46.0-panel 增加三协议搜索入口、统一客户端错误契约与搜索用量面板。
 // 1.47.0-panel 重构为编辑式数据账本：四工作区、行详情、预览/classic 路由。
 // 1.47.1-panel 修复账号池 CN/Global 域色、单域/窄屏列布局与移动端操作列重叠。
-const appVersion = "1.47.1-panel"
+// 1.47.2-panel 修复账号池内部滚动后右侧操作表头脱离、正文列与表头错位。
+const appVersion = "1.47.2-panel"
 
 // configSaveMu 串行化面板并发保存，避免两个标签页各自基于旧文件合并后互相覆盖。
 var configSaveMu sync.Mutex
