@@ -1812,13 +1812,19 @@ func TestIndexHTMLThemeFollowsSystem(t *testing.T) {
 	if strings.Contains(htmlTag, "data-theme") {
 		t.Fatalf("<html> 写死了 data-theme，会破坏「跟随系统」：%s", htmlTag)
 	}
+	cssRec := httptest.NewRecorder()
+	p.ServeHTTP(cssRec, httptest.NewRequest("GET", "/panel/assets/styles/tokens.css", nil))
+	if cssRec.Code != 200 {
+		t.Fatalf("tokens.css code=%d", cssRec.Code)
+	}
+	css := cssRec.Body.String()
 	for _, want := range []string{
-		"@media (prefers-color-scheme: light)",
+		"@media (prefers-color-scheme: dark)",
 		`[data-theme="light"]`,
 		`[data-theme="dark"]`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("index.html 缺少 %s", want)
+		if !strings.Contains(css, want) {
+			t.Fatalf("tokens.css 缺少 %s", want)
 		}
 	}
 }

@@ -22,6 +22,16 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.47.0-panel（面板 v7 编辑式数据账本）
+
+- **版本**：`appVersion = "1.47.0-panel"`，tag `v1.47.0`。
+- **性质**：前端重构版本，**不是**重要迁移版本；不改 `config.json`、`auths/`、`state.json`、`usage.json`、`credit-history.json` 的磁盘格式，也不改 `/panel/api/*` 契约。
+- **面板**：9 个入口重组为总览 / 账号 / 观测 / 系统四个工作区；默认进入 `#overview`；旧 hash 全部兼容。账号池改为 CN / Global 双栏主列 + 行详情抽屉，使用原生表单控件。
+- **视觉**：编辑式数据账本，暖纸 / 墨黑 / 焦橙、IBM Plex Sans + Mono、自托管字体、无玻璃拟态与渐变按钮；严格 CSP 新增 `font-src 'self'`。
+- **资源**：新前端位于 `internal/panel/web/`，零构建原生 ES Modules；`core / components / pages / charts` 分层，CSS 使用 cascade layers 拆成 `legacy / tokens / base / layout / components / pages / responsive`；`ui.js` 承接移动端字段标签、抽屉焦点和图表可读性；静态资源继续 `go:embed` + ETag + no-cache。
+- **发布与回退**：发布时 `/panel/preview/` 先承接新版，`/panel/` 继续 classic；验收后把 `newPanelDefault` 改为 `true` 再发一次，`/panel/classic/` 保留旧面板一个发布周期。发布前备份 `auths/`、`data/`、`config.json`，按单文件流程部署；回滚切回上一版二进制即可，不需要回滚数据文件。
+- **验证**：`node --check internal/panel/web/assets/js/*.js`、`go test ./internal/panel`、`go test ./...`、`go vet ./...`、`node scripts/check-docs.js`；并在 1440 / 1024 / 768 / 390 / 320 视口检查浅深色、无横向溢出、键盘焦点和行详情抽屉。
+
 ## 1.46.0-panel（三协议搜索 / 统一错误契约 / 搜索用量面板）
 
 - **版本**：`appVersion = "1.46.0-panel"`，tag `v1.46.0`。

@@ -1,0 +1,268 @@
+@layer tokens {
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("../fonts/IBMPlexSans-Variable.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("../fonts/IBMPlexMono-Regular.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("../fonts/IBMPlexMono-Medium.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+}
+
+:root,
+:root:not([data-theme]),
+[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #f3eee5;
+  --paper: #fbf8f2;
+  --paper-2: #f6f0e6;
+  --paper-3: #eee6d9;
+  --ink: #171411;
+  --ink-2: #5e574d;
+  --ink-3: #746b5e;
+  --rule: #d9d0c2;
+  --rule-strong: #b8aa96;
+  --accent: #b4512b;
+  --accent-strong: #8f3e20;
+  --accent-soft: #f1ded2;
+  --accent-ring: rgba(180, 81, 43, .24);
+  --ok: #376b4b;
+  --ok-soft: rgba(55, 107, 75, .10);
+  --warn: #9b651d;
+  --warn-soft: rgba(155, 101, 29, .10);
+  --bad: #a53b33;
+  --bad-soft: rgba(165, 59, 51, .09);
+  --info: #35637a;
+  --info-soft: rgba(53, 99, 122, .09);
+  --chart-1: #3c5664;
+  --chart-2: #b4512b;
+  --chart-3: #6d8158;
+  --chart-4: #b78a3c;
+  --chart-5: #846b92;
+  --chart-6: #5a7f8a;
+  --chart-7: #9b5b4c;
+  --chart-8: #8c795d;
+  --chart-9: #5f6673;
+  --chart-10: #a66a4a;
+  --chart-11: #4f8079;
+  --chart-12: #6a657f;
+
+  /* Legacy token bridge: old components inherit the new ledger language. */
+  --bg: var(--canvas);
+  --surface: var(--paper);
+  --surface-2: var(--paper-2);
+  --raise: #fffdf8;
+  --line: var(--rule);
+  --line-soft: #e6ded2;
+  --accent-solid: var(--accent);
+  --accent-solid-hover: var(--accent-strong);
+  --accent-ink: #fffaf3;
+  --btn-pri-1: var(--accent);
+  --btn-pri-2: var(--accent-strong);
+  --btn-pri-1-hover: #c5653b;
+  --btn-pri-2-hover: var(--accent-strong);
+  --btn-pri-brd: var(--accent-strong);
+  --btn-pri-brd-hover: var(--accent-strong);
+  --brand-1: var(--ink);
+  --brand-2: var(--accent);
+  --glass: rgba(251, 248, 242, .98);
+  --glass-strong: #fbf8f2;
+  --glass-brd: var(--rule);
+  --glass-blur: 0px;
+  --glow-1: transparent;
+  --glow-2: transparent;
+  --sh-1: 0 1px 0 rgba(23, 20, 17, .04);
+  --sh-2: 0 1px 0 rgba(23, 20, 17, .04);
+  --sh-3: 0 24px 70px rgba(23, 20, 17, .16);
+  --sh-accent: none;
+  --sheen: none;
+  --zebra: #f7f1e7;
+
+  --sans: "IBM Plex Sans", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  --font-num: var(--mono);
+  --fs-kicker: 10px;
+  --fs-label: 11px;
+  --fs-meta: 12px;
+  --fs-ctl: 13px;
+  --fs-table: 13px;
+  --fs-emph: 14px;
+  --fs-body: 14px;
+  --fs-title: 16px;
+  --fs-dialog: 17px;
+  --fs-page: 28px;
+  --fs-num: 28px;
+  --fs-hero: 38px;
+  --h-xs: 30px;
+  --h-ctl: 36px;
+  --h-btn: 38px;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+  --pad-x: 24px;
+  --pad-cell-x: 14px;
+  --gap-box: 18px;
+  --r-xs: 2px;
+  --r-sm: 3px;
+  --r-md: 5px;
+  --r-lg: 8px;
+  --r-xl: 10px;
+  --r-inner: 3px;
+  --r-pill: 999px;
+  --dur-1: 120ms;
+  --dur-2: 180ms;
+  --dur-3: 240ms;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --canvas: #12110f;
+    --paper: #1c1915;
+    --paper-2: #24211b;
+    --paper-3: #2d2821;
+    --ink: #f2ebdd;
+    --ink-2: #c8beaf;
+    --ink-3: #a79b8b;
+    --rule: #3c352b;
+    --rule-strong: #5c5041;
+    --accent: #e18a5a;
+    --accent-strong: #f0a27a;
+    --accent-soft: rgba(225, 138, 90, .14);
+    --accent-ring: rgba(225, 138, 90, .30);
+    --ok: #80b18c;
+    --ok-soft: rgba(128, 177, 140, .12);
+    --warn: #d4a04a;
+    --warn-soft: rgba(212, 160, 74, .12);
+    --bad: #e07b70;
+    --bad-soft: rgba(224, 123, 112, .12);
+    --info: #7da6b2;
+    --info-soft: rgba(125, 166, 178, .12);
+    --chart-1: #8ca9b5;
+    --chart-2: #e18a5a;
+    --chart-3: #9ab37c;
+    --chart-4: #d6ac5c;
+    --chart-5: #b69ac5;
+    --chart-6: #8ab0ba;
+    --chart-7: #d98c7b;
+    --chart-8: #b8a487;
+    --chart-9: #a6acb8;
+    --chart-10: #d19a78;
+    --chart-11: #81b4a9;
+    --chart-12: #aaa1c4;
+    --bg: var(--canvas);
+    --surface: var(--paper);
+    --surface-2: var(--paper-2);
+    --raise: #2b261f;
+    --line: var(--rule);
+    --line-soft: #302a23;
+    --accent-solid: var(--accent);
+    --accent-solid-hover: var(--accent-strong);
+    --accent-ink: #21130c;
+    --btn-pri-1: var(--accent);
+    --btn-pri-2: var(--accent-strong);
+    --btn-pri-1-hover: #eca078;
+    --btn-pri-2-hover: var(--accent-strong);
+    --btn-pri-brd: var(--accent-strong);
+    --btn-pri-brd-hover: var(--accent-strong);
+    --brand-1: var(--ink);
+    --brand-2: var(--accent);
+    --glass: rgba(28, 25, 21, .98);
+    --glass-strong: #1c1915;
+    --glass-brd: var(--rule);
+    --glass-blur: 0px;
+    --glow-1: transparent;
+    --glow-2: transparent;
+    --sh-1: 0 1px 0 rgba(0, 0, 0, .22);
+    --sh-2: 0 1px 0 rgba(0, 0, 0, .22);
+    --sh-3: 0 24px 70px rgba(0, 0, 0, .46);
+    --sh-accent: none;
+    --sheen: none;
+    --zebra: #201d18;
+  }
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #12110f;
+  --paper: #1c1915;
+  --paper-2: #24211b;
+  --paper-3: #2d2821;
+  --ink: #f2ebdd;
+  --ink-2: #c8beaf;
+  --ink-3: #a79b8b;
+  --rule: #3c352b;
+  --rule-strong: #5c5041;
+  --accent: #e18a5a;
+  --accent-strong: #f0a27a;
+  --accent-soft: rgba(225, 138, 90, .14);
+  --accent-ring: rgba(225, 138, 90, .30);
+  --ok: #80b18c;
+  --ok-soft: rgba(128, 177, 140, .12);
+  --warn: #d4a04a;
+  --warn-soft: rgba(212, 160, 74, .12);
+  --bad: #e07b70;
+  --bad-soft: rgba(224, 123, 112, .12);
+  --info: #7da6b2;
+  --info-soft: rgba(125, 166, 178, .12);
+  --chart-1: #8ca9b5;
+  --chart-2: #e18a5a;
+  --chart-3: #9ab37c;
+  --chart-4: #d6ac5c;
+  --chart-5: #b69ac5;
+  --chart-6: #8ab0ba;
+  --chart-7: #d98c7b;
+  --chart-8: #b8a487;
+  --chart-9: #a6acb8;
+  --chart-10: #d19a78;
+  --chart-11: #81b4a9;
+  --chart-12: #aaa1c4;
+  --bg: var(--canvas);
+  --surface: var(--paper);
+  --surface-2: var(--paper-2);
+  --raise: #2b261f;
+  --line: var(--rule);
+  --line-soft: #302a23;
+  --accent-solid: var(--accent);
+  --accent-solid-hover: var(--accent-strong);
+  --accent-ink: #21130c;
+  --btn-pri-1: var(--accent);
+  --btn-pri-2: var(--accent-strong);
+  --btn-pri-1-hover: #eca078;
+  --btn-pri-2-hover: var(--accent-strong);
+  --btn-pri-brd: var(--accent-strong);
+  --btn-pri-brd-hover: var(--accent-strong);
+  --brand-1: var(--ink);
+  --brand-2: var(--accent);
+  --glass: rgba(28, 25, 21, .98);
+  --glass-strong: #1c1915;
+  --glass-brd: var(--rule);
+  --glass-blur: 0px;
+  --glow-1: transparent;
+  --glow-2: transparent;
+  --sh-1: 0 1px 0 rgba(0, 0, 0, .22);
+  --sh-2: 0 1px 0 rgba(0, 0, 0, .22);
+  --sh-3: 0 24px 70px rgba(0, 0, 0, .46);
+  --sh-accent: none;
+  --sheen: none;
+  --zebra: #201d18;
+}
+
+}

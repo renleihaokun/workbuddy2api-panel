@@ -1,0 +1,1434 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="WorkBuddy2API 控制台：账号池、用量、积分构成、任务中心、模型档位与运行配置">
+<title>总览 · WorkBuddy2API</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23B4512B'/%3E%3Cpath d='M7 10h18M7 16h12M7 22h18M19 13l4 4 4-7' fill='none' stroke='%23FBF8F2' stroke-width='2' stroke-linecap='square'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/panel/assets/styles/layers.css">
+<link rel="stylesheet" href="/panel/assets/styles/legacy.css">
+<link rel="stylesheet" href="/panel/assets/styles/legacy-mobile.css">
+<link rel="stylesheet" href="/panel/assets/styles/tokens.css">
+<link rel="stylesheet" href="/panel/assets/styles/base.css">
+<link rel="stylesheet" href="/panel/assets/styles/layout.css">
+<link rel="stylesheet" href="/panel/assets/styles/components.css">
+<link rel="stylesheet" href="/panel/assets/styles/pages.css">
+<link rel="stylesheet" href="/panel/assets/styles/responsive.css">
+</head>
+<body data-workspace="overview" data-view="overview">
+<div class="app-shell">
+  <aside class="nav workspace-rail" id="navDrawer">
+    <div class="brand">
+      <span class="logo ledger-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="square"><path d="M5 9h22M5 15h13M5 21h22M18 12l4 4 5-8"/></svg>
+      </span>
+      <div class="brand-copy"><div class="name">WorkBuddy2API</div><div class="sub" id="navSub">v—</div></div>
+    </div>
+    <nav class="workspace-nav" aria-label="工作区">
+      <a href="#overview" class="workspace-link on" data-workspace="overview"><span class="ws-no">01</span><span>总览</span></a>
+      <a href="#accounts/pool" class="workspace-link" data-workspace="accounts"><span class="ws-no">02</span><span>账号</span></a>
+      <a href="#observability/usage" class="workspace-link" data-workspace="observability"><span class="ws-no">03</span><span>观测</span></a>
+      <a href="#system/keys" class="workspace-link" data-workspace="system"><span class="ws-no">04</span><span>系统</span></a>
+    </nav>
+    <div class="rail-spacer"></div>
+    <div class="sig">
+      <div class="nav-status">
+        <div class="row"><span class="pulse" id="navPulse"></span><span id="navState">连接中</span></div>
+        <div class="row"><span id="navRedis">-</span></div>
+        <div class="row nav-auth-actions">
+          <button type="button" class="xs" id="btnSecurity">控制台安全</button>
+          <button type="button" class="xs" id="btnLogout">退出登录</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <button class="icon ghost nav-btn" id="navBtn" aria-label="打开导航" aria-controls="navDrawer" aria-expanded="false">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
+        </button>
+        <div class="page-context"><div class="eyebrow" id="wsEyebrow">WORKSPACE 01 / OVERVIEW</div><h2 id="ttl">总览</h2></div>
+        <label class="mobile-workspace-picker"><span class="sr-only">切换工作区</span>
+          <select id="mobileWorkspace" aria-label="切换工作区">
+            <option value="overview">总览</option>
+            <option value="accounts">账号</option>
+            <option value="observability">观测</option>
+            <option value="system">系统</option>
+          </select>
+        </label>
+        <span class="meta" id="subMeta">—</span>
+        <div class="grow"></div>
+        <button class="icon ghost" id="btnTheme" title="主题：跟随系统（点击切换：跟随系统 → 浅色 → 深色）" aria-label="切换主题" aria-live="polite">
+          <svg id="icoTheme" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/></svg>
+        </button>
+        <button id="btnRefresh" title="异步串行向全池查询真实余额并回写（防多号并发暴露）">刷新余额</button>
+        <button class="primary" id="btnAdd">添加账号</button>
+      </div>
+    </header>
+    <nav class="subnav" id="subnav" aria-label="二级导航"></nav>
+    <div class="legacy-banner" id="legacyBanner" hidden>
+      <span class="grow">控制台仍在复用网关 <code>api_key</code> 登录。设置独立密码后，API 密钥将不能再进入控制台。</span>
+      <button type="button" class="xs" id="btnLegacySetup">设置控制台密码</button>
+    </div>
+    <div class="legacy-banner" id="batchGateBanner" hidden>
+      <span class="grow" id="batchGateText">批量掉号风控闸门已触发，后台定时任务已自动暂停。</span>
+      <button type="button" class="xs primary" id="btnResumeGate">恢复后台调度</button>
+    </div>
+    <main class="workspace-content">
+    <section class="workspace" id="workspace-overview" data-workspace="overview">
+      <section class="view" id="view-overview">
+        <div class="ledger-intro">
+          <div>
+            <div class="eyebrow">LIVE LEDGER / 总览</div>
+            <h1>今天，系统运行得怎么样</h1>
+            <p id="ovStatusSub">正在读取运行摘要…</p>
+          </div>
+          <div class="ledger-stamp">
+            <span id="ovUpdated">等待数据</span>
+            <span id="ovVersion">—</span>
+          </div>
+        </div>
+        <div class="ledger-strip" id="ovKpis" aria-live="polite"></div>
+        <div class="ledger-grid">
+          <section class="box ledger-attention">
+            <header><h3>需要处理</h3><span class="grow"></span><span class="note" id="ovAttentionNote">—</span></header>
+            <div id="ovAttention" class="ledger-list"></div>
+          </section>
+          <section class="box ledger-actions">
+            <header><h3>快捷动作</h3><span class="grow"></span><span class="note">不离开当前页</span></header>
+            <div id="ovQuick" class="quick-actions">
+              <button type="button" class="action-link" data-ov-action="add">添加账号 <span>→</span></button>
+              <button type="button" class="action-link" data-ov-action="balance">刷新余额 <span>→</span></button>
+              <button type="button" class="action-link" data-ov-action="tasks">扫描任务 <span>→</span></button>
+              <button type="button" class="action-link" data-ov-action="logs">查看日志 <span>→</span></button>
+            </div>
+          </section>
+        </div>
+        <section class="box ledger-trend-box">
+          <header><h3>最近 7 天</h3><span class="grow"></span><span class="note" id="ovTrendNote">请求与 token</span></header>
+          <div id="ovTrend" class="ledger-chart"></div>
+        </section>
+        <section class="box ledger-activity-box">
+          <header><h3>最近活动</h3><span class="grow"></span><span class="note">最近请求 / 余额变化</span></header>
+          <div id="ovActivity" class="ledger-activity"></div>
+        </section>
+      </section>
+    </section>
+    <section class="workspace" id="workspace-accounts" data-workspace="accounts" hidden>
+    <section class="view" id="view-accounts">
+      <div class="stats">
+        <div class="stat"><div class="k">账号总数</div><div class="v" id="sTotal">-</div></div>
+        <div class="stat good"><div class="k">可用</div><div class="v" id="sHealthy">-</div><div class="s" id="sHealthySub">可用率 —</div></div>
+        <div class="stat warn"><div class="k">冷却中</div><div class="v" id="sCooling">-</div></div>
+        <div class="stat bad"><div class="k">已禁用</div><div class="v" id="sDisabled">-</div><div class="s" id="sDisabledSub"></div></div>
+        <div class="stat warn"><div class="k">已暂停选号</div><div class="v" id="sPaused">-</div></div>
+        <div class="stat"><div class="k">积分剩余 / 总额</div><div class="v" id="sCredits">-</div><div class="s" id="sCreditsSub">—</div></div>
+        <div class="stat"><div class="k">粘性会话</div><div class="v" id="sSticky">-</div></div>
+      </div>
+
+      <!-- 卡片默认可见：此前 hidden + 「仅点检查才渲染」形成死锁（按钮藏在隐藏卡片里，
+           用户看不到也就点不到，issue #137）。现在进页面即用 /overview 的到期快照渲染
+           （数据来自 state.json，不经上游），「检查」按钮改为拉取逐包明细的增强入口。 -->
+      <div class="box" id="expBox">
+        <header>
+          <h3>积分到期提醒<span class="hint" title="按最近到期批次估算：日均需耗 = 批次剩余 ÷ 距到期天数；上游按失效时刻先后自动优先扣减（FEFO）。">按最近到期批次估算 · FEFO 先到期先扣</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="expNote"></span>
+          <button class="xs" id="btnExpFold" aria-expanded="true" aria-controls="expPad">收起明细</button>
+          <button class="xs" id="btnExp">刷新明细</button>
+        </header>
+        <div class="pad" id="expPad">
+          <div class="exp-bar" id="expBar">
+            <label class="flab"><input type="checkbox" id="expUrgentOnly"> 仅看 7 天内临期 / 异常</label>
+            <span class="note" id="expFilterNote"></span>
+          </div>
+          <div id="expList" class="exp-list-scroll"></div>
+        </div>
+      </div>
+
+      <!-- 官方补偿活动（issue #189）：「模型服务异常额外补偿 N 积分」这类限时补偿在账号侧
+           可见，但网关原先只在每日签到后盲领一次，「没有 / 已领过 / 领取真失败」三态在
+           日志里同构，补偿带截止日时签到一停就静默过期。这里把它显式摆出来：截止倒计时 +
+           逐号领取 + 全部领取。无生效活动时整卡隐藏——隐藏的是卡片本身、且渲染不依赖用户
+           点它，故不构成 issue #137 那种「入口藏在自己隐藏卡片里」的死锁。 -->
+      <div class="box" id="compBox" hidden>
+        <header>
+          <h3>官方补偿<span class="hint">服务异常等限时补偿 · 查状态后按需领取 · 不占用每日签到</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="compNote"></span>
+          <button class="xs" id="btnCompFold" aria-expanded="true" aria-controls="compPad">收起明细</button>
+          <button class="xs" id="btnCompRefresh">检查</button>
+          <button class="xs" id="btnCompClaimAll">全部领取</button>
+        </header>
+        <div class="pad" id="compPad">
+          <div class="exp-bar" id="compBar">
+            <label class="flab"><input type="checkbox" id="compActionableOnly"> 仅看待领 / 失败</label>
+            <span class="note" id="compFilterNote"></span>
+          </div>
+          <div id="compList" class="comp-list-scroll"></div>
+        </div>
+      </div>
+
+      <div class="box">
+        <header>
+          <h3>账号池<span class="hint">CN / Global 双栏分屏 · 可切换只看单域</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="accNote"></span>
+        </header>
+        <!-- 账号池工具栏：先分域筛选，再放全池动作。按钮从 header 移到这里，
+             1024 下 header 不再被 7 个按钮挤成两行；域筛选只影响账号列表，不影响顶部 KPI。 -->
+        <div class="acct-bar">
+          <span class="vtabs" id="accRealmTabs" role="group" aria-label="按域查看账号">
+            <button type="button" data-realm="" class="on" aria-pressed="true" aria-controls="accBody" title="CN / Global 双栏同时显示">全部<span class="cnt" id="accCntAll"></span></button>
+            <button type="button" data-realm="cn" aria-pressed="false" aria-controls="accBody" title="只看国内版账号；签到 / 旅行 / 补偿仅 CN 适用">CN<span class="cnt" id="accCntCn"></span></button>
+            <button type="button" data-realm="global" aria-pressed="false" aria-controls="accBody" title="只看国际版账号；国际版无 CN 签到 / 旅行 / 补偿">Global<span class="cnt" id="accCntGl"></span></button>
+          </span>
+          <div class="acct-actions">
+            <button class="xs" id="btnRemarks" title="编辑本机账号备注（只存 localStorage，不写回服务器）">备注</button>
+            <button class="xs" id="btnCompCheck" title="串行检查全池 CN 个人号是否有待领官方补偿（国际版 / 企业版无补偿体系）">检查补偿</button>
+            <button class="xs" id="btnNickSync" title="串行同步账号昵称（CN + Global，跳过 24h 内已同步过的账号）">同步昵称</button>
+            <button class="xs" id="btnCheckinAll" title="CN 账号签到；国际版无签到体系，自动跳过（串行防探测）">全部签到</button>
+            <button class="xs" id="btnTravelAll" title="CN 账号猫猫旅行巡检；国际版自动跳过（串行防探测）">旅行巡检</button>
+            <button class="xs" id="btnActivityAll" title="CN 与 Global 账号都会上报（串行防探测）">活跃上报</button>
+            <button class="xs" id="btnKeepaliveAll" title="全池 token 保活，含国际版（仅刷临期，串行）">全部保活</button>
+          </div>
+        </div>
+        <div class="fbar acct-fbar" id="accFilterBar">
+          <input id="accQ" type="search" placeholder="搜索昵称 / 备注 / UID / 原因" aria-label="搜索账号">
+          <select id="accStatus" aria-label="按状态筛选">
+            <option value="">全部状态</option>
+            <option value="available">可用</option>
+            <option value="abnormal">异常优先（非可用）</option>
+            <option value="cooling">冷却中</option>
+            <option value="disabled">已禁用</option>
+            <option value="relogin">待重登 / 死号</option>
+            <option value="paused">已暂停选号</option>
+            <option value="zero">零积分</option>
+            <option value="ratelimited">模型限流中</option>
+          </select>
+          <select id="accSort" aria-label="账号排序">
+            <option value="">默认顺序</option>
+            <option value="abnormal">异常优先</option>
+            <option value="cred_desc">剩余积分 高→低</option>
+            <option value="cred_asc">剩余积分 低→高</option>
+            <option value="usage_desc">窗口用量 高→低</option>
+            <option value="success_desc">最近成功 新→旧</option>
+          </select>
+          <select id="accPageSize" aria-label="每栏显示条数">
+            <option value="25">每栏 25 条</option>
+            <option value="50" selected>每栏 50 条</option>
+            <option value="100">每栏 100 条</option>
+            <option value="0">显示全部</option>
+          </select>
+          <span class="fbar-end">
+            <button type="button" class="xs ghost" id="accReset">重置</button>
+            <button type="button" class="xs" id="btnAccDense" aria-pressed="false" title="切换紧凑行高以同屏查看更多账号">紧凑</button>
+            <button type="button" class="xs" id="btnAccPause" aria-pressed="false" title="暂停/恢复 5 秒自动刷新，操作大批账号时防跳动">自动刷新：开</button>
+          </span>
+        </div>
+        <!-- 账号池：CN / Global 各一栏，各自独立滚动。每栏 5 个数据列，
+             「成功/失败、最近成功」收进账号副行，「在途」收进状态格，操作列只留
+             一个主操作 + ⋯ 菜单，保证 1440 宽下两栏都不横向滚动。 -->
+        <div id="accBody" class="acct-split" role="region" aria-label="账号池"></div>
+      </div>
+
+      <div class="box">
+        <header>
+          <h3>模型锁池 <span class="hint">哪些模型不能用、还要锁多久</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="mlNote"></span>
+        </header>
+        <div class="tbl-wrap tall ml-tall">
+        <table class="acc">
+          <thead><tr>
+            <th>模型</th><th>域</th><th>状态</th><th class="num">可选 / 总数</th>
+            <th class="num">锁定账号</th><th class="num">最早解锁</th><th class="num">全池解锁</th><th>原因</th>
+          </tr></thead>
+          <tbody id="mlBody"></tbody>
+        </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-packages" hidden>
+      <!-- 剩余积分走势：全池合计 + 分域。数据来自余额后台刷新/签到结束时的采样
+           （credit-trend.json），本卡不打上游；空态会说明采样依赖哪个开关。 -->
+      <div class="box" id="ctBox">
+        <header>
+          <h3>剩余积分走势<span class="hint" title="余额后台刷新（或签到）结束时采样一次：全池合计 + cn/global 分域；企业版不限量账号不计入合计。">全池合计 · 分域 · 余额刷新时采样</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="ctNote">—</span>
+          <span class="trange" id="ctRange"></span>
+          <button class="xs" id="btnCt">刷新</button>
+        </header>
+        <div class="pad">
+          <div class="uschart">
+            <div class="uschart-hd">
+              <span class="lb">剩余积分</span>
+              <span class="note" id="ctChartNote">—</span>
+              <span class="grow"></span>
+              <span class="legend">
+                <i class="sw sw-total"></i>合计<i class="sw sw-cn"></i>CN<i class="sw sw-gl"></i>Global
+              </span>
+            </div>
+            <div id="ctChart" class="uschart-body"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="box" id="pkBox">
+        <header>
+          <h3>账号对比</h3>
+          <span class="grow"></span>
+          <span class="note" id="pkNote">—</span>
+          <select id="pkAcctSel" class="xs" aria-label="查看账号逐包明细"></select>
+          <select id="pkSort" class="xs" title="逐包明细的排序规则">
+            <option value="end_asc" selected>按到期时间</option>
+            <option value="size_desc">按面额大小</option>
+          </select>
+          <button class="xs" id="btnPk">刷新</button>
+        </header>
+        <div class="pk-banner" id="pkBanner" hidden></div>
+        <div class="fbar" id="pkFilterBar">
+          <input type="search" id="pkQ" placeholder="搜账号 / 备注 / UID…">
+          <select id="pkRealm" aria-label="域筛选">
+            <option value="">全部域</option>
+            <option value="cn">CN</option>
+            <option value="global">Global</option>
+          </select>
+          <select id="pkAcctSort" aria-label="账号排序">
+            <option value="default">默认顺序</option>
+            <option value="remain_desc">余额高→低</option>
+            <option value="remain_asc">余额低→高</option>
+            <option value="expiry_asc">最快到期</option>
+            <option value="name_asc">名称 A→Z</option>
+          </select>
+        </div>
+        <div class="pad">
+          <div class="pk-split">
+            <div class="pk-list" id="pkSummary" aria-label="账号对比列表"></div>
+            <div class="pk-detail" id="pkDetail" aria-label="当前账号逐包明细"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="box">
+        <header>
+          <h3>积分到期分布</h3>
+          <span class="grow"></span>
+          <span class="note">按批次到期日聚合，条长=该档积分合计</span>
+        </header>
+        <div class="pad"><div id="pkExpiry"></div></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-taskscenter" hidden>
+      <div class="box">
+        <header>
+          <h3>成长任务队列 <span class="hint" id="qcSummary"></span></h3>
+          <span class="grow"></span>
+          <button class="xs" id="btnSchoolVouchers" title="开学季抽奖抽中的第三方券码（活动已结束，历史券码仍可查）">查询券码</button>
+          <label class="sel-note">并发
+            <select id="qcConc"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option></select>
+          </label>
+          <button class="xs" id="btnScanAll">扫描待办</button>
+          <button class="xs primary" id="btnRunQueue" disabled title="扫描出待办后才可执行">执行全部待办</button>
+        </header>
+        <div class="qprog" id="qProg" hidden>
+          <div class="qbar"><i id="qBarFill"></i></div>
+          <span class="note" id="qProgText"></span>
+        </div>
+        <div class="qc-err" id="qcErrBox" hidden></div>
+        <div class="fbar" id="qcFilterBar">
+          <input type="search" id="qcQ" placeholder="搜账号 / 任务码 / 名称 / 信息…">
+          <select id="qcStatus" aria-label="任务状态">
+            <option value="">全部状态</option>
+            <option value="scan">待执行</option>
+            <option value="pending">排队</option>
+            <option value="running">执行中</option>
+            <option value="done">完成</option>
+            <option value="error">失败</option>
+          </select>
+          <button type="button" class="xs ghost" id="btnQcFoldAll">全部折叠</button>
+        </div>
+        <div class="empty" id="tcEmpty">
+          <div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="2" width="8" height="12" rx="1.2"/><path d="M4.8 5.2h3.4M4.8 8h3.4M4.8 10.8h2"/><circle cx="11.4" cy="10.8" r="2.6"/><path d="m13.3 12.7 1.4 1.4"/></svg></div>
+          <div class="big">还没有扫描过</div>
+          <div class="d">扫描所有账号的成长任务与开学季待办，把没做的排成一列，一键执行。</div>
+        </div>
+        <div class="qc-wrap"><div id="qcList"></div></div>
+      </div>
+    </section>
+
+    </section>
+    <section class="workspace" id="workspace-observability" data-workspace="observability" hidden>
+    <section class="view" id="view-usage" hidden>
+      <div class="box">
+        <header>
+          <h3>用量总览</h3>
+          <span class="grow"></span>
+          <span class="note" id="usNote">—</span>
+          <span class="trange" id="usRange"></span>
+          <button class="xs" id="btnUsage">刷新</button>
+        </header>
+        <div class="kpis" id="usStats"></div>
+        <div class="pad">
+          <div class="uschart">
+            <div class="uschart-hd">
+              <span class="lb">Token 时序</span>
+              <span class="note" id="usChartNote">—</span>
+              <span class="grow"></span>
+              <span class="legend">
+                <i class="sw sw-p"></i>prompt<i class="sw sw-c"></i>completion
+                <span class="sep"></span><i class="sw sw-t"></i>均值
+              </span>
+            </div>
+            <div id="usChart" class="uschart-body"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 搜索用量：按客户端请求计数，不计入模型 token/积分明细 -->
+      <div class="box" id="usSearchBox">
+        <header>
+          <h3>联网搜索<span class="hint">按客户端请求计数</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="usSearchNote">—</span>
+        </header>
+        <div class="kpis" id="usSearchStats"></div>
+      </div>
+
+      <!-- 已省：同样这些 token 走厂商官方 API 要付多少钱（只读统计，不参与计费） -->
+      <div class="box sav">
+        <header>
+          <h3>已省<span class="hint">官方 API 价折算</span></h3>
+          <span class="grow"></span>
+          <button class="xs ghost" id="usSaveMore" hidden></button>
+          <span class="note" id="usSaveMeta">—</span>
+        </header>
+        <div class="sav-body">
+          <div class="sav-hero">
+            <div class="sav-label">本区间已省</div>
+            <div class="sav-num" id="usSaveNum">—</div>
+            <div class="sav-sub" id="usSaveSub">—</div>
+            <div class="sav-cov"><i id="usSaveCovBar"></i></div>
+            <div class="sav-covtxt" id="usSaveCovTxt">—</div>
+          </div>
+          <div class="sav-list">
+            <div class="tbl-wrap">
+              <table class="acc sav-tbl">
+                <thead>
+                  <tr>
+                    <th>模型</th>
+                    <th class="num">请求</th>
+                    <th class="num">Token</th>
+                    <th class="num">折算</th>
+                    <th>占比</th>
+                  </tr>
+                </thead>
+                <tbody id="usSaveRows"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="sav-foot" id="usSaveFoot">—</div>
+      </div>
+
+      <!-- 积分单价（峰谷/综合/走势）已移到「模型与价格」页：用量页只保留
+           token 与积分消耗统计，避免两个页面各自维护一套模型列表。 -->
+      <div class="mdv-moved">
+        <span class="note">积分单价、峰谷时段与价格走势已移到「模型与价格」页。</span>
+        <button type="button" class="xs ghost" data-goto="models">查看模型与价格 →</button>
+      </div>
+
+      <div class="box">
+        <header>
+          <h3>用量明细</h3>
+          <span class="vtabs" id="usDimTabs">
+            <button data-dim="account" class="on">按账号</button>
+            <button data-dim="model">按模型</button>
+            <button data-dim="realm">按域</button>
+            <button data-dim="key">按密钥</button>
+          </span>
+          <span class="grow"></span>
+          <span class="note" id="usDimNote">—</span>
+          <label class="sel-note">排序
+            <select id="usSort">
+              <option value="total">合计 Token</option>
+              <option value="requests">请求数</option>
+              <option value="errors">失败数</option>
+              <option value="latency">平均延迟</option>
+            </select>
+          </label>
+        </header>
+        <div class="fbar" id="usDimFilterBar">
+          <input type="search" id="usDimQ" placeholder="搜账号 / 模型 / 密钥 / UID…">
+          <select id="usDimRealm" aria-label="域筛选">
+            <option value="">全部域</option>
+            <option value="cn">CN</option>
+            <option value="global">Global</option>
+          </select>
+          <select id="usDimPageSize" aria-label="每页条数">
+            <option value="25" selected>每页 25 条</option>
+            <option value="50">每页 50 条</option>
+            <option value="100">每页 100 条</option>
+            <option value="0">全部显示</option>
+          </select>
+        </div>
+        <div class="tbl-wrap tall">
+          <table class="acc zebra">
+            <thead id="usDimHead"></thead>
+            <tbody id="usDimBody"></tbody>
+          </table>
+        </div>
+        <div id="usDimPager"></div>
+      </div>
+
+      <div class="box">
+        <header>
+          <h3>积分扣除历史</h3>
+          <span class="vtabs" id="usCreditTabs">
+            <button data-dim="account" class="on">按账号</button>
+            <button data-dim="model">按模型</button>
+          </span>
+          <span class="grow"></span>
+          <span class="note" id="usCreditNote">—</span>
+        </header>
+        <div class="kpis k5" id="usCreditStats"></div>
+        <div class="fbar" id="usCreditFilterBar">
+          <input type="search" id="usCreditQ" placeholder="搜账号 / 模型 / UID…">
+          <select id="usCreditRealm" aria-label="域筛选">
+            <option value="">全部域</option>
+            <option value="cn">CN</option>
+            <option value="global">Global</option>
+          </select>
+          <select id="usCreditPageSize" aria-label="每页条数">
+            <option value="25" selected>每页 25 条</option>
+            <option value="50">每页 50 条</option>
+            <option value="100">每页 100 条</option>
+            <option value="0">全部显示</option>
+          </select>
+        </div>
+        <div class="tbl-wrap tall">
+          <table class="acc zebra">
+            <thead id="usCreditHead"></thead>
+            <tbody id="usCreditBody"></tbody>
+          </table>
+        </div>
+        <div id="usCreditPager"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-channel" hidden>
+      <div class="box">
+        <header class="ch-hd">
+          <h3>通道健康<span class="hint" title="上游怎么对待我们：11-128 通道校验、内容拦截、模型下线、限流、WAF、流中断；以及我们为了让请求过通道做了多少出站改写。">上游拦截与出站改写</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="dgUpdated">—</span>
+          <span class="trange" id="dgRange"></span>
+          <label class="ch-auto"><span class="lb">自动刷新</span>
+            <select id="dgAuto" class="xs" aria-label="自动刷新间隔">
+              <option value="0">关</option>
+              <option value="30">30 秒</option>
+              <option value="60" selected>60 秒</option>
+              <option value="300">5 分钟</option>
+            </select>
+          </label>
+          <button type="button" class="xs ghost" id="btnDgErrReqs">查看错误请求 →</button>
+          <button class="xs" id="btnDg">刷新</button>
+        </header>
+        <div class="ch-cover" id="dgCover">—</div>
+        <div class="ch-state" id="dgState"></div>
+        <div class="kpis k6 ch-kpis" id="dgStats"></div>
+        <div class="pad">
+          <div class="uschart">
+            <div class="uschart-hd">
+              <span class="lb">趋势</span>
+              <span class="seg" id="dgMeasure" role="group" aria-label="度量">
+                <button type="button" data-m="intercept" class="on">拦截事件</button>
+                <button type="button" data-m="rewrite">出站改写</button>
+              </span>
+              <span class="seg" id="dgMode" role="group" aria-label="量纲">
+                <button type="button" data-mode="abs" class="on">绝对量</button>
+                <button type="button" data-mode="per1k">每千请求</button>
+              </span>
+              <span class="grow"></span>
+              <span class="note" id="dgTrendNote">—</span>
+            </div>
+            <div class="legend ch-legend" id="dgTrendLegend"></div>
+            <div id="dgTrendChart" class="uschart-body"></div>
+          </div>
+          <div class="uschart">
+            <div class="uschart-hd">
+              <span class="lb">失败率</span>
+              <span class="grow"></span>
+              <span class="note" id="dgRateNote">—</span>
+              <span class="legend" id="dgRateLegend"></span>
+            </div>
+            <div id="dgRateChart" class="uschart-body"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="box">
+        <header>
+          <h3>上游模型与不一致<span class="hint" title="上游在 usage.quota.model 里报告的实际模型；与请求模型不一致时单独列出。">请求模型 → 实际应答</span></h3>
+          <span class="grow"></span>
+          <input type="search" id="dgUpQ" class="xs" placeholder="筛选模型…" aria-label="筛选上游模型">
+          <span class="seg" id="dgUpTabs" role="group" aria-label="上游模型视图">
+            <button type="button" data-uptab="dist" class="on">上游分布</button>
+            <button type="button" data-uptab="diff">请求 → 实际 <span class="cnt" id="dgUpDiffCnt"></span></button>
+          </span>
+          <span class="note" id="dgUpNote">—</span>
+        </header>
+        <div class="tbl-wrap tall">
+          <table class="acc zebra">
+            <thead id="dgUpHead"></thead>
+            <tbody id="dgUpBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="box">
+        <header>
+          <h3>事件分类</h3>
+          <span class="grow"></span>
+          <span class="note" id="dgKindNote">—</span>
+        </header>
+        <div class="tbl-wrap">
+          <table class="acc zebra" id="dgKindTable">
+            <thead><tr>
+              <th data-sort="label">类型</th>
+              <th class="num" data-sort="count">次数</th>
+              <th class="num" data-sort="per1k">每千请求</th>
+              <th data-sort="last">最近一次</th>
+              <th>说明</th>
+            </tr></thead>
+            <tbody id="dgKindBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="box">
+        <header>
+          <h3>分域对比</h3>
+          <span class="grow"></span>
+          <span class="note" id="dgRealmNote">—</span>
+        </header>
+        <div class="tbl-wrap">
+          <table class="acc zebra">
+            <thead><tr>
+              <th>域</th><th class="num">请求</th><th class="num">成功</th>
+              <th class="num">成功率</th><th class="num">跨域回退</th>
+            </tr></thead>
+            <tbody id="dgRealmBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="view mdv" id="view-models" hidden>
+      <div class="box mdv-head">
+        <header>
+          <h3>模型与价格<span class="hint">目录能力 · 思考档位 · 实测积分单价</span></h3>
+          <span class="grow"></span>
+          <span class="trange" id="mdRange"></span>
+          <button class="xs" id="btnMdReload" title="重新读取价格账本与目录缓存（不打上游）">刷新</button>
+          <button class="xs" id="btnModels" title="向上游重新拉取模型目录（60 秒冷却）">重新获取</button>
+        </header>
+        <div class="box-sub" id="mdSum">正在读取模型目录与价格账本…</div>
+        <div class="fbar" id="mdFilter">
+          <input id="mdQ" type="search" placeholder="搜索模型 ID / 名称 / 描述 / 厂商" aria-label="搜索模型">
+          <span class="vtabs mdv-realms" id="mdRealmTabs" role="group" aria-label="按域筛选">
+            <button type="button" data-realm="" class="on" aria-pressed="true">全部<span class="cnt" id="mdCntAll"></span></button>
+            <button type="button" data-realm="cn" aria-pressed="false">CN<span class="cnt" id="mdCntCn"></span></button>
+            <button type="button" data-realm="global" aria-pressed="false">Global<span class="cnt" id="mdCntGl"></span></button>
+          </span>
+          <select id="mdCap" aria-label="按能力筛选">
+            <option value="">全部能力</option>
+            <option value="tool">支持工具调用</option>
+            <option value="vision">支持视觉</option>
+            <option value="reasoning">支持思考</option>
+            <option value="default">默认模型</option>
+          </select>
+          <select id="mdEffort" aria-label="按思考档位筛选">
+            <option value="">全部档位</option>
+            <option value="off">可关闭思考</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
+          </select>
+          <select id="mdPromo" aria-label="按价格筛选">
+            <option value="">全部价格</option>
+            <option value="split">有峰谷价差</option>
+            <option value="priced">有实测价</option>
+            <option value="free">限时免费</option>
+            <option value="discount">打折（非免费）</option>
+            <option value="none">无积分样本</option>
+          </select>
+          <select id="mdSort" aria-label="排序方式">
+            <option value="usage" selected>使用频率 高 → 低（默认）</option>
+            <option value="default">推荐（目录顺序）</option>
+            <option value="spend">区间扣费 高 → 低</option>
+            <option value="priceout">输出价 低 → 高</option>
+            <option value="priceeff">有效价 低 → 高</option>
+            <option value="rate">积分倍率 低 → 高</option>
+            <option value="context">上下文长度 大 → 小</option>
+            <option value="output">最大输出 大 → 小</option>
+            <option value="name">模型 ID A → Z</option>
+          </select>
+          <span class="fbar-end"><span class="note" id="mdCount"></span><button class="xs ghost" id="mdReset" title="清空全部筛选条件">重置</button></span>
+        </div>
+        <div class="fbar mdv-basebar" id="mdBaseBar">
+          <label class="mdv-base"><span class="lb">基准定价模型</span>
+            <select id="mdBase" aria-label="基准定价模型"></select>
+          </label>
+          <span class="note" id="mdBaseNote">—</span>
+          <span class="grow"></span>
+          <span class="note">相对倍率按当前生效上游积分倍率折算 · 实测有效价比值见详情</span>
+        </div>
+      </div>
+
+      <div class="mdv-split" id="mdSplit">
+        <div class="box mdv-list-box">
+          <div class="mdv-list-hd">
+            <span class="mdv-list-title">模型</span>
+            <span class="note" id="mdListNote">—</span>
+          </div>
+          <ul class="mdv-list" id="mdList" aria-label="模型列表"></ul>
+          <div class="mdv-list-foot note" id="mdListFoot">—</div>
+        </div>
+        <div class="mdv-detail" id="mdDetail">
+          <button type="button" class="xs ghost mdv-back" id="mdBack">← 模型列表</button>
+          <div id="mdDetailBody"><div class="mdv-empty">正在读取模型目录…</div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-logs" hidden>
+      <div class="vtabs log-tabs" id="logTabs" role="tablist" aria-label="日志分类">
+        <button type="button" data-logtab="req" class="on" aria-pressed="true">请求记录<span class="cnt" id="logTabCntReq"></span></button>
+        <button type="button" data-logtab="log" aria-pressed="false">服务日志<span class="cnt" id="logTabCntLog"></span></button>
+        <button type="button" data-logtab="credit" aria-pressed="false">积分历史<span class="cnt" id="logTabCntCredit"></span></button>
+      </div>
+      <div class="box log-sec" data-logsec="req">
+        <header>
+          <h3>请求记录 <span class="hint" title="回环反代时来源 IP 取 X-Real-IP / X-Forwarded-For 首段；非回环直连回落 TCP 对端。该 IP 只进本地日志，不会传给上游。点击任意行可展开完整取证详情。">来源 IP / User-Agent · 点击行看详情</span></h3>
+          <span class="grow"></span>
+          <button type="button" class="xs" id="btnReqPause" aria-pressed="false" title="暂停/恢复 5 秒自动刷新（翻页、展开详情或选中文本时自动暂停）">自动刷新：开</button>
+        </header>
+        <div class="box-sub"><span id="reqSummary">—</span><span id="reqNote">—</span></div>
+        <div class="fbar" id="reqFilter">
+          <input id="reqQ" type="search" placeholder="搜索 IP / UA / 模型 / 实际模型 / 账号 / 密钥 / 请求 ID" aria-label="搜索请求记录">
+          <select id="reqKey" aria-label="按密钥筛选">
+            <option value="">全部密钥</option>
+          </select>
+          <select id="reqOutcome" aria-label="按结果筛选">
+            <option value="">全部结果</option>
+            <option value="success">成功</option>
+            <option value="http_error">HTTP 错误</option>
+            <option value="stream_error">流错误</option>
+            <option value="interrupted">中断</option>
+          </select>
+          <select id="reqRealm" aria-label="按域筛选">
+            <option value="">全部域</option>
+            <option value="cn">CN</option>
+            <option value="global">Global</option>
+          </select>
+          <label class="flab"><input type="checkbox" id="reqMismatch"> 只看模型不一致 <span id="reqMismatchCount"></span></label>
+          <span class="trange" id="reqRange"></span>
+          <select id="reqLimit" aria-label="每页条数">
+            <option value="50" selected>每页 50 条</option>
+            <option value="100">每页 100 条</option>
+            <option value="200">每页 200 条</option>
+          </select>
+          <span class="fbar-end"><span class="note" id="reqCount">—</span><button class="xs" id="btnReqReload">重新读取</button></span>
+        </div>
+        <div class="tbl-wrap req-wrap">
+          <table class="acc req">
+            <thead><tr>
+              <th class="num">时间</th><th>结果</th><th>模型</th><th>账号</th>
+              <th>来源 IP</th><th>User-Agent</th>
+              <th class="num">耗时</th><th class="num">Token</th><th class="num">积分</th><th>请求 ID</th>
+            </tr></thead>
+            <tbody id="reqBody"></tbody>
+          </table>
+        </div>
+        <div id="reqPager"></div>
+        <div class="req-more-wrap"><button class="xs" id="btnReqMore" hidden>加载更多</button></div>
+      </div>
+
+      <div class="box log-sec" data-logsec="log">
+        <header>
+          <h3>服务日志</h3>
+          <span class="grow"></span>
+          <span class="chips" id="logChips">
+            <button class="xs chip on" data-ch="all" aria-pressed="true">全部</button>
+            <button class="xs chip" data-ch="task" aria-pressed="false">任务</button>
+            <button class="xs chip" data-ch="chat" aria-pressed="false">对话</button>
+            <button class="xs chip" data-ch="sys" aria-pressed="false">系统</button>
+          </span>
+          <span class="note" id="logNote">每频道最近 500 行</span>
+          <button class="xs" id="btnLogPause" aria-pressed="false">自动刷新：开</button>
+          <button class="xs" id="btnLogPin">自动滚动：开</button>
+        </header>
+        <div class="fbar" id="logFilterBar">
+          <input id="logQ" type="search" placeholder="搜索日志关键词 / UID / 模型" aria-label="搜索服务日志">
+          <select id="logLevel" aria-label="按级别筛选">
+            <option value="">全部级别</option>
+            <option value="warn">告警与错误</option>
+            <option value="err">仅错误</option>
+          </select>
+        </div>
+        <pre id="logBox"></pre>
+      </div>
+
+      <div class="box log-sec" data-logsec="credit">
+        <header>
+          <h3>积分历史 <span class="hint">每次真实查到余额与上次比对，变动即留痕</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="creditNote">—</span>
+        </header>
+        <div class="fbar" id="creditFilterBar">
+          <input id="creditQ" type="search" placeholder="搜索账号 / UID" aria-label="搜索积分历史">
+          <select id="creditDir" aria-label="按变动方向筛选">
+            <option value="">全部变动</option>
+            <option value="in">仅增加 (+)</option>
+            <option value="out">仅扣减 (−)</option>
+          </select>
+          <select id="creditLimit" aria-label="每页条数">
+            <option value="50" selected>每页 50 条</option>
+            <option value="100">每页 100 条</option>
+            <option value="200">每页 200 条</option>
+          </select>
+          <button class="xs" id="btnCreditReload">重新读取</button>
+        </div>
+        <div class="tbl-wrap tall">
+          <table class="acc">
+            <thead><tr>
+              <th>时间</th><th>账号</th><th class="num">变动</th><th class="num">变动后余额</th><th>说明</th>
+            </tr></thead>
+            <tbody id="creditBody"></tbody>
+          </table>
+        </div>
+        <div id="creditPager"></div>
+      </div>
+    </section>
+    </section>
+    <section class="workspace" id="workspace-system" data-workspace="system" hidden>
+    <section class="view" id="view-keys" hidden>
+      <div class="box" id="keysLegacyCard" hidden>
+        <header><h3>旧版兼容单密钥状态</h3><span class="grow"></span><span class="tag warn" id="keysLegacyTag">兼容模式启用中</span></header>
+        <div class="pad">
+          <div class="hint" id="keysLegacyDesc">—</div>
+          <div class="row-actions">
+            <button type="button" class="xs danger" id="btnClearLegacyKey" hidden>清空 config.json 中的旧 api_key</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="box">
+        <header>
+          <h3>多 API 密钥<span class="hint">仅用于网关 /v1/* 与 /status 鉴权，不可打开控制台 · 服务端仅存 SHA-256 哈希</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="keysNote">—</span>
+          <button type="button" class="xs" id="btnKeysRefresh">刷新</button>
+          <button type="button" class="xs primary" id="btnKeyAdd">新建密钥</button>
+        </header>
+        <div class="fbar" id="keysFilterBar">
+          <input type="search" id="keysQ" placeholder="搜名称 / 备注 / 前缀 / ID…">
+          <select id="keysStatus" aria-label="密钥状态">
+            <option value="">全部状态</option>
+            <option value="enabled">启用中</option>
+            <option value="disabled">已停用</option>
+          </select>
+          <select id="keysSort" aria-label="排序方式">
+            <option value="default">默认顺序</option>
+            <option value="requests_desc">调用次数高→低</option>
+            <option value="last_used_desc">最近使用</option>
+            <option value="created_desc">创建时间</option>
+          </select>
+        </div>
+        <div class="tbl-wrap tall">
+          <table class="acc">
+            <thead><tr>
+              <th>名称 / 备注</th><th>前缀</th><th>状态</th><th class="num">调用次数</th><th class="num">最近使用</th><th class="num">创建时间</th><th class="c-acts"><span class="sr-only">操作</span></th>
+            </tr></thead>
+            <tbody id="keysBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-config" hidden>
+      <!-- 独立密码表单：避免浏览器把“修改控制台密码”的自动保存/回填误绑定到 cfgForm 里的 user_agent 等文本字段 -->
+      <form id="cfgForm" autocomplete="off">
+        <div class="box">
+          <header><h3>服务</h3><span class="grow"></span><span class="note" id="cfgPath"></span></header>
+          <div class="pad">
+            <div class="grid2">
+              <label class="fld"><span class="lb">监听地址</span>
+                <input name="listen" placeholder=":7863" autocomplete="off" spellcheck="false">
+                <span class="hint">改动需重启进程</span></label>
+              <div class="fld"><span class="lb">网关 API 密钥</span>
+                <div class="inline"><button type="button" class="xs" data-goto="keys">前往「API 密钥」管理多密钥 →</button></div>
+                <span class="hint">API 密钥已拆分为多把独立密钥管理（仅用于 <code>/v1</code> 与 <code>/status</code>），与此处配置保存互不干扰</span></div>
+            </div>
+            <!-- v5：这一项原来是整行 label.fld，1–2 位数的输入框被拉到 1112px。
+                 放进 .grid2 并用 .fld-num 收口，现在只有 180px。 -->
+            <div class="grid2">
+              <label class="fld fld-num"><span class="lb">单账号明细默认展示条数</span>
+                <input name="package_detail_limit" type="number" min="1" placeholder="5">
+                <span class="hint">积分构成页按最早到期展示，其余未用完包聚合</span></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="box">
+          <header><h3>定时任务</h3></header>
+          <div class="pad">
+            <div class="grid2">
+              <div>
+                <label class="switch"><span class="lb">自动签到</span>
+                  <input type="checkbox" name="checkin_enabled"></label>
+                <label class="fld fld-hours"><span class="lb">签到时点（小时，逗号分隔）</span>
+                  <input name="checkin_hours" placeholder="9, 21" autocomplete="off" spellcheck="false"></label>
+              </div>
+              <div>
+                <label class="switch"><span class="lb">Token 保活</span>
+                  <input type="checkbox" name="keepalive_enabled"></label>
+                <label class="fld fld-hours"><span class="lb">保活时点（小时，逗号分隔）</span>
+                  <input name="keepalive_hours" placeholder="22" autocomplete="off" spellcheck="false"></label>
+              </div>
+            </div>
+            <div class="hr"></div>
+            <div class="grid2">
+              <div>
+                <label class="switch"><span class="lb">猫猫旅行</span>
+                  <input type="checkbox" name="travel_enabled"></label>
+                <label class="fld fld-hours"><span class="lb">旅行时点（小时，逗号分隔）</span>
+                  <input name="travel_hours" placeholder="9, 21" autocomplete="off" spellcheck="false">
+                  <span class="hint">一趟派出 + 一趟领奖闭环</span></label>
+              </div>
+              <div>
+                <label class="switch"><span class="lb">活跃上报</span>
+                  <input type="checkbox" name="activity_enabled"></label>
+                <label class="fld fld-hours"><span class="lb">上报时点（小时，逗号分隔）</span>
+                  <input name="activity_hours" placeholder="10" autocomplete="off" spellcheck="false">
+                  <span class="hint">点亮连登 + 解锁领养前置</span></label>
+              </div>
+            </div>
+            <div class="hr"></div>
+            <div class="grid2">
+              <label class="switch"><span class="lb">后台刷新余额</span>
+                <input type="checkbox" name="balance_refresh_enabled"></label>
+              <label class="fld fld-num"><span class="lb">刷新间隔（分钟）</span>
+                <input name="balance_refresh_minutes" type="number" min="1" placeholder="60"></label>
+            </div>
+            <div class="hr"></div>
+            <div class="grid2">
+              <label class="switch"><span class="lb">成长任务自动执行</span>
+                <input type="checkbox" name="growth_enabled" checked></label>
+              <label class="fld fld-hours"><span class="lb">执行时点（小时，逗号分隔）</span>
+                <input name="growth_hours" placeholder="1" autocomplete="off" spellcheck="false">
+                <span class="hint">每日到点自动「扫描 + 执行全部待办」（Sequential 任务链零点解锁后自动推进，建议零点后）</span></label>
+            </div>
+            <div class="hr"></div>
+            <div class="grid2">
+              <label class="switch"><span class="lb">任务补领清扫</span>
+                <input type="checkbox" name="task_sweep_enabled" checked></label>
+              <label class="fld"><span class="lb">清扫间隔（分钟）</span>
+                <input name="task_sweep_minutes" type="number" min="1" placeholder="60"></label>
+            </div>
+            <div class="hint">周期扫描全部账号，把「进度已达标但尚未领奖」的成长任务补领掉（不含自动动作的口令任务也能领），并顺带接受未接受的任务。只发 accept / claim 两条<b>幂等</b>请求，不跑任何对话或上报行为。<br>用途：真实对话点亮的任务不在自动动作白名单里，成长队列与「一键完成」都不会去领它——积分因此卡在半路上不去（#174）。</div>
+            <div class="hr"></div>
+            <label class="fld"><span class="lb">高频轮询夜间静默窗口</span>
+              <input name="quiet_hours" placeholder="00:00-08:00" autocomplete="off" spellcheck="false">
+              <span class="hint">夜间静默窗口（仅暂停高频余额刷新与任务补领清扫；留空或 <code>off</code> = 关闭；不影响签到 / 保活 / 成长队列与手动触发）</span></label>
+            <div class="hr"></div>
+            <label class="switch"><span class="lb">保号任务覆盖已禁用账号</span>
+              <input type="checkbox" name="include_disabled_in_tasks"></label>
+            <div class="hint">仅对人工手动禁用的账号生效：打开后手动禁用号仍会签到 / 活跃上报 / 保活 / 刷新余额（依旧不参与选号）；<code>session_dead</code>（待重登）与 <code>banned</code>（封禁）终态账号<b>始终跳过</b>，避免拿已吊销凭据撞 401。<br>若只想让特定账号退出选号但继续自动签到 / 做任务 / 领积分 / 保活，直接用账号行的「<b>暂停选号</b>」按钮（账号级，无需打开本开关）。</div>
+            <div class="hr"></div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">账号时刻抖动窗口（分钟）</span>
+                <input name="jitter_minutes" type="number" min="0" placeholder="45">
+                <span class="hint">默认 45；填 0 = 关闭</span></label>
+              <label class="fld"><span class="lb">保活临期刷新阈值</span>
+                <input name="keepalive_renew_before" placeholder="168h" autocomplete="off" spellcheck="false">
+                <span class="hint">默认 168h（7 天）；0 = 每次都刷</span></label>
+            </div>
+            <div class="hint">排程只精确到小时，而网关出口只有一个 IP——不抖动时全部账号会在同一整点做完全相同的动作（签到 / 上报 / 保活 / 夜猫子），上游不需要任何指纹就能把它们归到一起。开启后每个账号按 uid 稳定散列到该小时内的不同分钟（跨重启不漂、按自然日轮换）。<br>只影响<b>定时排程</b>：面板上手动点「立即签到 / 上报 / 保活」仍会立刻对全部账号执行。改动即时生效。</div>
+          </div>
+        </div>
+
+        <div class="box">
+          <header><h3>账号池与流量治理</h3></header>
+          <div class="pad">
+            <div class="grid3">
+              <label class="fld"><span class="lb">国内版调度策略</span>
+                <select name="strategy_domestic">
+                  <option value="weighted_random">加权随机（默认）</option>
+                  <option value="round_robin">轮询</option>
+                  <option value="sequential_exhaust">顺序耗尽</option>
+                </select></label>
+              <label class="fld"><span class="lb">国际版调度策略</span>
+                <select name="strategy_international">
+                  <option value="weighted_random">加权随机（默认）</option>
+                  <option value="round_robin">轮询</option>
+                  <option value="sequential_exhaust">顺序耗尽</option>
+                </select></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">国内版账号顺序（UID）</span>
+                <input name="domestic_account_order" placeholder="uid1, uid2, uid3" autocomplete="off" spellcheck="false"></label>
+              <label class="fld"><span class="lb">国际版账号顺序（UID）</span>
+                <input name="international_account_order" placeholder="uid1, uid2, uid3" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div class="hint">按地区独立热生效；未列出的账号按 UID 排序追加。指针按地区和模型分别保存。会话粘性、模型成本分层优先；有序策略等待冷却恢复，不提前试探。临时重试或在途占满不推进顺序耗尽的主账号。闲置与快过期积分权重仅用于加权随机。</div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">单账号最大在途</span>
+                <input name="max_in_flight" type="number" min="0" placeholder="3">
+                <span class="hint">0 = 不限制</span></label>
+              <label class="fld"><span class="lb">国际版在途上限</span>
+                <input name="max_in_flight_global" type="number" min="1" placeholder="2">
+                <span class="hint">global 域风控更紧，默认 2</span></label>
+              <label class="fld"><span class="lb">批量任务并发</span>
+                <input name="batch_concurrency" type="number" min="1" max="8" placeholder="1">
+                <span class="hint">余额刷新/任务清扫等控制面批量任务并发数，默认 1（严格串行）、上限 8</span></label>
+              <label class="fld"><span class="lb">批量最小间隔(ms)</span>
+                <input name="batch_delay_min_ms" type="number" min="0" placeholder="800">
+                <span class="hint">相邻账号随机停顿下限，默认 800ms，0 关闭</span></label>
+              <label class="fld"><span class="lb">批量最大间隔(ms)</span>
+                <input name="batch_delay_max_ms" type="number" min="0" placeholder="2000">
+                <span class="hint">相邻账号随机停顿上限，默认 2000ms，0 关闭</span></label>
+              <label class="fld"><span class="lb">连续失败熔断阈值</span>
+                <input name="breaker_threshold" type="number" min="1" placeholder="3"></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">软限流冷却基数</span>
+                <input name="soft_rate" placeholder="600s" autocomplete="off" spellcheck="false"></label>
+              <label class="fld"><span class="lb">软冷却退避上限</span>
+                <input name="soft_rate_max" placeholder="2h" autocomplete="off" spellcheck="false"></label>
+              <label class="fld"><span class="lb">熔断基础时长</span>
+                <input name="breaker_cooldown" placeholder="30m" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">熔断退避上限</span>
+                <input name="breaker_cooldown_max" placeholder="6h" autocomplete="off" spellcheck="false"></label>
+              <label class="fld"><span class="lb">连败降权阈值</span>
+                <input name="degrade_threshold" type="number" min="1" placeholder="5">
+                <span class="hint">未知错误连败 N 次临时出池</span></label>
+              <label class="fld"><span class="lb">连败降权时长</span>
+                <input name="degrade_cooldown" placeholder="10m" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">连败降权上限</span>
+                <input name="degrade_cooldown_max" placeholder="2h" autocomplete="off" spellcheck="false"></label>
+              <label class="fld"><span class="lb">闲置补偿 / 小时</span>
+                <input name="idle_weight_per_hour" type="number" step="0.1" placeholder="0.5"></label>
+              <label class="fld"><span class="lb">闲置补偿上限</span>
+                <input name="idle_weight_max" type="number" step="0.1" placeholder="5"></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">成本探索窗口</span>
+                <input name="cost_explore_interval" placeholder="30m" autocomplete="off" spellcheck="false">
+                <span class="hint">垄断破除：免费层垄断时定期搭车探索未知号；0 关停</span></label>
+              <label class="fld"><span class="lb">积分保底</span>
+                <input name="credit_floor" type="number" min="0" placeholder="100">
+                <span class="hint">余额低于此值不再接实测收费模型（保住免费模型可用）；0 关闭</span></label>
+              <label class="fld"><span class="lb">快过期路由窗口</span>
+                <input name="expiring_soon" placeholder="168h" autocomplete="off" spellcheck="false">
+                <span class="hint">窗口内有快过期批次的账号选号权重 ×3（不排序、与金额无关）；0 关闭</span></label>
+              <label class="fld"><span class="lb">会话粘性 TTL</span>
+                <input name="ttl" placeholder="30m" autocomplete="off" spellcheck="false">
+                <span class="hint">改动需重启进程</span></label>
+              <label class="fld"><span class="lb">批量掉号闸门阈值</span>
+                <input name="batch_dead_threshold" type="number" min="0" placeholder="3">
+                <span class="hint">窗口内判死 N 个号暂停定时任务，0 关闭</span></label>
+              <label class="fld"><span class="lb">批量掉号统计窗口</span>
+                <input name="batch_dead_window" placeholder="10m" autocomplete="off" spellcheck="false">
+                <span class="hint">默认 10m</span></label>
+            </div>
+            <label class="switch"><span class="lb">快过期积分优先</span>
+              <input type="checkbox" name="prefer_expiring"></label>
+            <label class="switch"><span class="lb">裸模型名跨域回退（旧，不校验目录）</span>
+              <input type="checkbox" name="cross_domain_fallback"></label>
+            <label class="switch"><span class="lb">同名模型跨域回退（含显式前缀）</span>
+              <input type="checkbox" name="cross_domain_model_fallback"></label>
+            <div class="hint">两个跨域开关互相独立：旧的只对裸模型名生效；新的对显式 <code>cn:</code> / <code>global:</code> 前缀也生效，但要求另一域目录里确有同名模型（目录未探测到时不猜）。同开时裸名沿用旧开关的宽松语义。</div>
+          </div>
+        </div>
+
+        <div class="box">
+          <header><h3>上游与高级</h3></header>
+          <div class="pad">
+            <div class="grid3">
+              <label class="fld"><span class="lb">短请求超时</span>
+                <input name="timeout_seconds" type="number" min="1" placeholder="120">
+                <span class="hint">需重启</span></label>
+              <label class="fld"><span class="lb">聊天首字节超时</span>
+                <input name="header_timeout_seconds" type="number" min="1" placeholder="120">
+                <span class="hint">需重启</span></label>
+              <label class="fld"><span class="lb">流空闲超时</span>
+                <input name="idle_timeout_seconds" type="number" min="1" placeholder="300">
+                <span class="hint">需重启</span></label>
+            </div>
+            <div class="hr"></div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">出站 User-Agent</span>
+                <input name="user_agent" placeholder="留空 = 按 realm 自动（CN WorkBuddy/5.11.3…，global workbuddy-ai/5.11.7…）" autocomplete="off" spellcheck="false">
+                <span class="hint">完全覆盖三族 UA；留空则 chat/RPC/billing 各自按真机形态。改动即时生效</span></label>
+              <label class="fld"><span class="lb">出站身份模式</span>
+                <select name="identity_mode">
+                  <option value="">capture — 对齐真机（默认）</option>
+                  <option value="legacy">legacy — 还原改造前形态（回退用）</option>
+                </select>
+                <span class="hint">capture 删掉自造的设备头、UA 分三族、补真机头族；legacy 逐字节回到旧行为。改动即时生效</span></label>
+            </div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">客户端版本段</span>
+                <input name="client_version" placeholder="留空 = CN 5.11.3 / global 5.11.7" autocomplete="off" spellcheck="false">
+                <span class="hint">同时决定 UA 的品牌段、X-IDE-Version 与登录端版本。改动即时生效</span></label>
+              <label class="fld"><span class="lb">内置 CLI 版本段</span>
+                <input name="cli_version" placeholder="留空 = CN 2.176.0 / global 2.176.0" autocomplete="off" spellcheck="false">
+                <span class="hint">UA 的 CLI/&lt;ver&gt; 段；跟随官方分发包内置版本，与登录端同步。改动即时生效</span></label>
+            </div>
+            <div class="hr"></div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">系统提示词模式</span>
+                <select name="prompt_mode">
+                  <option value="custom">custom — 网关自有提示词（避免指纹误报）</option>
+                  <option value="append">append — 客户端 system 后插网关提示词（并用）</option>
+                  <option value="passthrough">passthrough — 透传客户端原始 system</option>
+                </select>
+                <span class="hint">需重启</span></label>
+              <label class="fld"><span class="lb">提示词文件路径</span>
+                <input name="prompt_file" placeholder="留空 = 内置默认提示词" autocomplete="off" spellcheck="false">
+                <span class="hint">需重启</span></label>
+            </div>
+            <div class="hr"></div>
+            <label class="switch"><span class="lb">出站请求指纹脱敏</span>
+              <input type="checkbox" name="sanitize_blacklist_fingerprints"></label>
+            <label class="switch"><span class="lb">system 被拦时改用 user 角色重试</span>
+              <input type="checkbox" name="system_as_user_fallback"></label>
+            <label class="switch"><span class="lb">会话粘性路由</span>
+              <input type="checkbox" name="session_sticky_enabled"></label>
+            <label class="switch"><span class="lb">目录探测携带历史 UA（CodeBuddyIDE / CLI）</span>
+              <input type="checkbox" name="legacy_catalog_probe"></label>
+            <div class="hint mt-3">Upstash Redis 镜像、凭证目录与状态文件路径需手工编辑配置文件（判为重启项）。</div>
+          </div>
+        </div>
+
+        <div class="box">
+          <header><h3>模型 ID 与客户端兼容</h3></header>
+          <div class="pad">
+            <div class="grid2">
+              <label class="fld"><span class="lb">模型 ID 分隔符</span>
+                <select name="id_style">
+                  <option value="colon">冒号：cn:glm-5.2（默认，现有客户端）</option>
+                  <option value="slash">斜杠：cn/glm-5.2（Cherry Studio 等按 / 认命名空间）</option>
+                </select>
+                <span class="hint">只影响 /v1/models 与面板显示的 ID；请求两种写法都接受、裸名等价 cn。热生效</span></label>
+            </div>
+            <label class="switch"><span class="lb">模型名带域前缀（CN · / Global ·）</span>
+              <input type="checkbox" name="realm_name_prefix"></label>
+            <div class="hint">Cherry Studio 2.x 用内置 registry 识别模型：它只认 <code>/</code> 后面的最后一段，<code>cn:glm-5.2</code> 会被当成未收录模型（能力/上下文为空、Pi/DSH 智能体里可能选不到）；改成斜杠后 <code>cn/glm-5.2</code> 能直接命中内置元数据。RikkaHub 等不查 registry 的客户端两种都行。切换后需在客户端重新同步模型。</div>
+          </div>
+        </div>
+
+        <div class="box">
+          <header><h3>日志</h3></header>
+          <div class="pad">
+            <label class="switch"><span class="lb">记录调用来源（客户端 IP / User-Agent）</span>
+              <input type="checkbox" name="request_client_info"></label>
+            <div class="hint">开启后，「运行日志」页的请求记录会显示每次调用来自哪个 IP、用什么客户端；
+              关闭则归档与面板都不再出现来源信息。改动即时生效，无需重启。</div>
+            <div class="hint mt-2">归档开关、保留天数与容量上限（<code>logging.request_archive_*</code>）需手工编辑配置文件。</div>
+          </div>
+        </div>
+
+        <div class="savebar" id="cfgSavebar" hidden>
+          <span class="grow"></span>
+          <span class="restart-note" id="cfgNote"></span>
+          <button type="button" id="btnCfgReload">放弃修改</button>
+          <button type="submit" class="primary" id="btnCfgSave">保存配置</button>
+        </div>
+      </form>
+    </section>
+
+      <section class="view" id="view-security" hidden>
+        <div class="ledger-intro compact"><div><div class="eyebrow">SYSTEM / SECURITY</div><h1>控制台安全</h1><p>独立密码、会话保持和退出登录。</p></div></div>
+        <form id="secForm">
+          <div class="box">
+            <header><h3>控制台安全与会话保持</h3><span class="grow"></span><span class="note" id="secSessionInfo">—</span><span class="note" id="secMode">—</span></header>
+            <div class="pad">
+              <div class="hint" id="secLegacyHint" hidden>
+                当前控制台仍复用网关 API 密钥。设置独立密码后，所有 <code>API 密钥</code> 都只能调用 <code>/v1/*</code> 与 <code>/status</code>，不能再进入控制台。
+              </div>
+              <div class="grid2">
+                <label class="fld"><span class="lb" id="secCurrentLabel">当前控制台密码</span>
+                  <input id="secCurrent" type="password" autocomplete="current-password" spellcheck="false" placeholder="先验证当前凭据"></label>
+                <label class="fld"><span class="lb">新控制台密码（不改密码可留空）</span>
+                  <input id="secNew" type="password" autocomplete="new-password" spellcheck="false" placeholder="至少 12 个字符；仅调会话时长可留空"></label>
+              </div>
+              <div class="grid2">
+                <label class="fld"><span class="lb">确认新密码</span>
+                  <input id="secNew2" type="password" autocomplete="new-password" spellcheck="false" placeholder="再输入一次"></label>
+                <label class="fld"><span class="lb">登录保持时长（绝对过期）</span>
+                  <select id="secSessionTTL">
+                    <option value="24h">24 小时（1 天）</option>
+                    <option value="168h">168 小时（7 天）</option>
+                    <option value="720h" selected>720 小时（30 天 · 默认）</option>
+                    <option value="2160h">2160 小时（90 天）</option>
+                  </select>
+                  <span class="hint">会话摘要持久化保存在 data/，重启/发版不掉线</span></label>
+              </div>
+              <div class="grid2">
+                <label class="fld"><span class="lb">无操作空闲踢出</span>
+                  <select id="secSessionIdle">
+                    <option value="0" selected>关闭（默认，不因离开/休眠退出）</option>
+                    <option value="30m">30 分钟</option>
+                    <option value="2h">2 小时</option>
+                    <option value="24h">24 小时</option>
+                  </select>
+                  <span class="hint">设为 0 时只按上面的绝对时长过期；改密码或点退出仍立即作废</span></label>
+              </div>
+              <div class="row-actions">
+                <button type="button" class="primary" id="btnSecSave">保存安全设置</button>
+                <span class="hint">仅改会话时长不会踢掉当前登录；修改密码则所有旧会话立即失效。</span>
+              </div>
+            </div>
+          </div>
+        </form>
+
+      </section>
+    </section>
+    </main>
+  </div>
+</div>
+<div class="nav-veil" id="navVeil"></div>
+
+<!-- 积分任务 -->
+<div class="veil" id="taskVeil">
+  <div class="dlg lg">
+    <header>
+      <h3>积分任务 <span class="hint" id="taskWho"></span></h3>
+      <div class="hint">查询上游任务进度；「接受」为报名（幂等），「领取」在进度达标后可用。所有操作走网关，无需外部脚本。</div>
+    </header>
+    <div class="body">
+      <div class="state" id="taskState"><span class="dots">加载中</span></div>
+      <div class="tbl-wrap">
+        <table class="acc md" id="taskTable" hidden>
+          <thead><tr><th class="mark" aria-hidden="true"></th><th>任务</th><th>进度</th><th>奖励</th><th>状态</th><th class="c-acts"></th></tr></thead>
+          <tbody id="taskBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <footer>
+      <span class="grow"></span>
+      <button id="btnTaskAcceptAll">全部接受</button>
+      <button id="btnTaskAutoAll" class="primary">一键完成可自动任务</button>
+      <button id="btnTaskReload">重新查询</button>
+      <button id="btnCloseTask">关闭</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 开学季券码 -->
+<div class="veil" id="vcVeil">
+  <div class="dlg">
+    <header>
+      <h3>开学季 · 我的券码</h3>
+      <div class="hint">抽奖抽中的第三方券（KFC / 瑞幸 / 酷狗等），券码到店到对应app/小程序兑换。</div>
+    </header>
+    <div class="body" id="vcBody"></div>
+    <footer>
+      <span class="hint" id="vcNote"></span>
+      <span class="grow"></span>
+      <button id="btnVcRefresh">刷新</button>
+      <button class="primary" id="btnVcClose">关闭</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 添加账号 -->
+<div class="veil" id="addVeil">
+  <div class="dlg">
+    <header>
+      <h3 id="addTitle">添加账号</h3>
+      <div class="tabs" id="addTabs">
+        <button class="tab on" data-tab="login">浏览器登录</button>
+        <button class="tab" data-tab="import">导入 JSON</button>
+      </div>
+    </header>
+    <div class="body">
+      <!-- 浏览器登录 -->
+      <div id="addTabLogin" class="tab-panel">
+        <div id="addPick">
+          <div class="realm-row">
+            <span class="hint">版本：</span>
+            <label class="realm-opt"><input type="radio" name="addRealm" value="cn" checked> 国内版（CN）</label>
+            <label class="realm-opt"><input type="radio" name="addRealm" value="global"> 国际版（Global）</label>
+          </div>
+          <div class="realm-row mt-1" id="addSiteRow" hidden>
+            <span class="hint">站点：</span>
+            <label class="realm-opt"><input type="radio" name="addSite" value="workbuddy" checked> workbuddy.ai</label>
+            <label class="realm-opt"><input type="radio" name="addSite" value="intl"> codebuddy.ai（官方国际站）</label>
+          </div>
+          <div class="hint mt-1" id="addGlobalHint" hidden>国际版登录后，网关自动完成注册地区、激活与试用额度领取，全程无需手动操作。</div>
+        </div>
+        <div id="addLoad" class="state" hidden><span class="dots">正在获取授权链接</span></div>
+        <div id="addReady" hidden>
+          <div class="state">在浏览器打开以下链接并登录：</div>
+          <div class="url" id="addUrl"></div>
+          <div class="state" id="addPoll"><span class="dots">等待授权完成，自动检测中</span></div>
+        </div>
+        <div id="addDone" class="state ok" hidden></div>
+        <div id="addErr" class="state err" hidden></div>
+      </div>
+      <!-- 导入 JSON -->
+      <div id="addTabImport" class="tab-panel" hidden>
+        <div class="hint mb-2">选择 cockpit tools 导出的 JSON 文件，批量导入账号。文件需为账号数组格式。</div>
+        <input type="file" id="importFile" accept=".json" class="mb-2" aria-label="选择 cockpit 导出的 JSON 文件">
+        <div id="importDone" class="state ok" hidden></div>
+        <div id="importErr" class="state err" hidden></div>
+      </div>
+    </div>
+    <footer>
+      <span class="grow"></span>
+      <button id="btnStartLogin" class="primary">获取授权链接</button>
+      <button id="btnCopyUrl" hidden>复制链接</button>
+      <button id="btnOpenUrl" class="primary" hidden>在浏览器打开</button>
+      <button id="btnCloseAdd">关闭</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 控制台登录：独立于网关 api_key -->
+<div class="veil" id="loginVeil" data-lock="1">
+  <div class="dlg sm">
+    <header>
+      <div class="key-brand">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5 8 2.8l5.5 2.7v5L8 13.2 2.5 10.5z"/><path d="M2.5 5.5 8 8.2l5.5-2.7M8 8.2v5"/></svg>
+        </span>
+        <div><div class="nm">WorkBuddy2API</div><div class="sb">控制台 · 独立登录</div></div>
+      </div>
+      <h3 id="loginTitle">控制台登录</h3>
+      <div class="hint" id="loginHint">请输入控制台密码。</div>
+    </header>
+    <div class="body">
+      <form class="contents" id="loginForm"><input type="password" id="loginInput" placeholder="控制台密码" autocomplete="current-password" aria-label="控制台密码"></form>
+      <div class="state err mt-3" id="loginErr" hidden>登录失败，请重试。</div>
+    </div>
+    <footer>
+      <span class="grow"></span>
+      <button class="primary" id="btnLogin">登录</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 账号备注：只写本机 localStorage，不写回服务器；账号池与用量两个视图同步显示 -->
+<div class="veil" id="remarkVeil">
+  <div class="dlg">
+    <header>
+      <h3>账号备注</h3>
+      <div class="hint">备注只存在本机浏览器（localStorage: wb2api.remarks.v1），不写回后端；账号池与用量页会同时显示「备注 + 原昵称」。留空即清除该账号备注。</div>
+    </header>
+    <div class="body">
+      <div class="rm-tools">
+        <input id="rmQ" type="search" placeholder="搜索昵称 / 备注 / UID" aria-label="搜索备注账号">
+        <label class="flab"><input type="checkbox" id="rmOnlySet"> 仅看已备注</label>
+      </div>
+      <div class="rm-list" id="remarkBody"></div>
+    </div>
+    <footer>
+      <button class="danger" id="btnRemarkClear">清空全部</button>
+      <span class="grow"></span>
+      <button id="btnRemarkClose">关闭</button>
+      <button class="primary" id="btnRemarkSave">保存</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 新建 API 密钥 -->
+<div class="veil" id="keyCreateVeil">
+  <div class="dlg sm">
+    <header>
+      <h3>新建 API 密钥</h3>
+      <div class="hint">服务端只保存密钥哈希，完整明文仅在创建成功时展示一次。</div>
+    </header>
+    <div class="body">
+      <form id="keyCreateForm" autocomplete="off">
+        <label class="fld"><span class="lb">名称 / 用途标签</span>
+          <input id="keyInName" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如：Codex CLI / DSH / 个人主力"></label>
+        <label class="fld"><span class="lb">备注（可选）</span>
+          <input id="keyInNote" maxlength="200" autocomplete="off" spellcheck="false" placeholder="用途说明、客户端设备等"></label>
+        <label class="fld"><span class="lb">自定义密钥（留空自动生成）</span>
+          <input id="keyInSecret" type="password" autocomplete="new-password" spellcheck="false" placeholder="留空生成 wb-... 随机密钥；手填需至少 16 位"></label>
+      </form>
+    </div>
+    <footer>
+      <span class="grow"></span>
+      <button type="button" id="btnKeyCreateClose">取消</button>
+      <button type="button" class="primary" id="btnKeyCreateSubmit">创建密钥</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 编辑 API 密钥标签 -->
+<div class="veil" id="keyEditVeil">
+  <div class="dlg sm">
+    <header><h3>编辑 API 密钥信息</h3></header>
+    <div class="body">
+      <form id="keyEditForm" autocomplete="off">
+        <input type="hidden" id="keyEditID">
+        <label class="fld"><span class="lb">名称</span>
+          <input id="keyEditName" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+        <label class="fld"><span class="lb">备注</span>
+          <input id="keyEditNote" maxlength="200" autocomplete="off" spellcheck="false" placeholder="可选"></label>
+      </form>
+    </div>
+    <footer>
+      <span class="grow"></span>
+      <button type="button" id="btnKeyEditClose">取消</button>
+      <button type="button" class="primary" id="btnKeyEditSubmit">保存</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 一次性展示新建 API 密钥 -->
+<div class="veil" id="keySecretVeil" data-lock="1">
+  <div class="dlg sm">
+    <header>
+      <h3>API 密钥已创建</h3>
+      <div class="hint">请立即复制并妥善保存。关闭此弹窗后服务端无法再次显示完整密钥（仅保留前缀与哈希）。</div>
+    </header>
+    <div class="body">
+      <div class="mono-sm" id="keySecretLabel">—</div>
+      <div class="secret-out" id="keySecretOut"></div>
+    </div>
+    <footer>
+      <button type="button" id="btnKeySecretCopy">复制密钥</button>
+      <span class="grow"></span>
+      <button type="button" class="primary" id="btnKeySecretDone">我已保存</button>
+    </footer>
+  </div>
+</div>
+
+<!-- aria-live：操作结果用读屏软件也能听到，而不只是视觉上的右下角弹条 -->
+<div id="toasts" role="status" aria-live="polite"></div>
+
+
+<script src="/panel/assets/js/controls.js"></script>
+<script type="module" src="/panel/assets/js/app.js"></script>
+<script type="module" src="/panel/assets/js/pages/overview.js"></script>
+<script type="module" src="/panel/assets/js/ui.js"></script>
+</body>
+</html>

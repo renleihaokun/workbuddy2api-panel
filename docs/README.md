@@ -30,6 +30,7 @@
 | [ui-v4/README.md](ui-v4/README.md) | v1.23 前后面板响应式与交互改造记录 | 设计决策记录 |
 | [ui-v5/README.md](ui-v5/README.md) | 模型与价格主从页（峰谷 / 7×24 时段表 / 走势）设计与截图 | 设计决策记录；当前行为以代码与根 README 为准 |
 | [ui-v6/README.md](ui-v6/README.md) | 账号池 CN / Global 分域（分组组头 / 域筛选 / 域级汇总）设计与截图 | 设计决策记录；当前行为以代码与根 README 为准 |
+| [ui-v7/README.md](ui-v7/README.md) | v1.47 编辑式数据账本：四工作区、行详情、原生控件与自托管字体 | 当前设计与交互记录；当前行为以代码与根 README 为准 |
 
 ## 文档边界
 

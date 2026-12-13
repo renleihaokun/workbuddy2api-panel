@@ -1,0 +1,257 @@
+package panel
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func TestWebPanelRoutesAndAssets(t *testing.T) {
+	p := newTestPanel()
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/panel/", `<script src="app.js"></script>`},
+		{"/panel/preview/", "app-shell"},
+		{"/panel/preview/", "workspace-overview"},
+		{"/panel/classic/", `<script src="app.js"></script>`},
+		{"/panel/assets/styles/tokens.css", `--accent: #b4512b`},
+		{"/panel/assets/styles/tokens.css", `@font-face`},
+		{"/panel/assets/styles/layers.css", `@layer legacy`},
+		{"/panel/assets/styles/layout.css", `@layer layout`},
+		{"/panel/assets/styles/components.css", `@layer components`},
+		{"/panel/assets/styles/pages.css", `@layer pages`},
+		{"/panel/assets/js/routes.js", "parseRoute"},
+		{"/panel/assets/js/core/router.js", "routeHash"},
+		{"/panel/assets/js/pages/overview.js", "renderTrendChart"},
+	} {
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s code=%d want 200", tc.path, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("%s missing %q", tc.path, tc.want)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panel/assets/fonts/IBMPlexSans-Variable.ttf", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("font code=%d want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "font") {
+		t.Fatalf("font Content-Type=%q", ct)
+	}
+	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "font-src 'self'") {
+		t.Fatal("CSP must allow self-hosted fonts")
+	}
+
+	rec = httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panel/assets/styles/tokens.css", nil))
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("web asset missing ETag")
+	}
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/panel/assets/styles/tokens.css", nil)
+	req.Header.Set("If-None-Match", etag)
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("ETag request code=%d want 304", rec.Code)
+	}
+}
+
+func TestWebPanelRedirectsClassicAssetsAndETags(t *testing.T) {
+	p := newTestPanel()
+	for _, tc := range []struct{ path, want string }{
+		{"/panel/preview", "/panel/preview/"},
+		{"/panel/classic", "/panel/classic/"},
+	} {
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusPermanentRedirect {
+			t.Fatalf("%s code=%d want 308", tc.path, rec.Code)
+		}
+		if got := rec.Header().Get("Location"); got != tc.want {
+			t.Fatalf("%s Location=%q want %q", tc.path, got, tc.want)
+		}
+	}
+	for _, name := range []string{"app.js", "mobile.css", "mobile.js", "controls.css", "controls.js"} {
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panel/classic/"+name, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("classic asset %s code=%d want 200", name, rec.Code)
+		}
+	}
+	if _, ok := p.webAssetMeta("../index.html"); ok {
+		t.Fatal("web asset path traversal must be rejected")
+	}
+	if _, ok := p.webAssetMeta("styles\\..\\index.html"); ok {
+		t.Fatal("web asset backslash traversal must be rejected")
+	}
+	for _, path := range []string{"/panel/", "/panel/preview/", "/panel/classic/"} {
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		etag := rec.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("%s missing ETag", path)
+		}
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("If-None-Match", etag)
+		rec = httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotModified {
+			t.Fatalf("%s ETag code=%d want 304", path, rec.Code)
+		}
+	}
+}
+
+func TestNewIndexRetainsClassicIDs(t *testing.T) {
+	classic, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := os.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile("id=\"([^\"]+)\"")
+	ids := func(b []byte) map[string]bool {
+		out := map[string]bool{}
+		for _, m := range re.FindAllSubmatch(b, -1) {
+			out[string(m[1])] = true
+		}
+		return out
+	}
+	oldIDs, newIDs := ids(classic), ids(next)
+	for id := range oldIDs {
+		if !newIDs[id] {
+			t.Errorf("new panel missing classic id %q", id)
+		}
+	}
+}
+
+func TestWebIndexSecurityShape(t *testing.T) {
+	p := newTestPanel()
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panel/preview/", nil))
+	body := rec.Body.String()
+	if !strings.Contains(body, `type="module" src="/panel/assets/js/app.js"`) {
+		t.Fatal("new panel must load app.js as a module")
+	}
+	if !strings.Contains(body, `href="#overview"`) {
+		t.Fatal("new panel must use canonical #overview hash")
+	}
+	if strings.Contains(body, `href="#overview/overview"`) {
+		t.Fatal("new panel still links to the non-canonical overview hash")
+	}
+	if strings.Contains(body, "<script>") || strings.Contains(body, "<script> ") {
+		t.Fatal("new panel contains an inline script")
+	}
+	if strings.Contains(body, " onclick=") || strings.Contains(body, " onchange=") {
+		t.Fatal("new panel contains an inline event handler")
+	}
+	if !strings.Contains(body, `id="loginVeil"`) || !strings.Contains(body, `id="cfgForm"`) || !strings.Contains(body, `id="accBody"`) {
+		t.Fatal("new panel missing core compatibility ids")
+	}
+}
+
+func TestNewPanelMobileAndFocusContracts(t *testing.T) {
+	ui, err := os.ReadFile("web/assets/js/ui.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"labelTable", "MutationObserver", "setInert", "drawerTrap"} {
+		if !strings.Contains(string(ui), want) {
+			t.Errorf("ui.js missing %q", want)
+		}
+	}
+	controls, err := os.ReadFile("web/assets/js/controls.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"aria-expanded", "ArrowDown", "ArrowUp"} {
+		if !strings.Contains(string(controls), want) {
+			t.Errorf("controls.js missing %q", want)
+		}
+	}
+}
+
+func TestNewPanelJSSyntax(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available")
+	}
+	files := []string{
+		"app.js", "routes.js", "overview.js", "ui.js", "controls.js",
+		"core/dom.js", "core/format.js", "core/router.js", "core/api.js", "components/toast.js",
+		"components/shell.js", "pages/overview.js", "pages/accounts.js",
+		"pages/observability.js", "pages/system.js", "charts/trend.js",
+	}
+	for _, name := range files {
+		path := filepath.Join("web", "assets", "js", name)
+		out, err := exec.Command(node, "--check", path).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s syntax error:\n%s", name, out)
+		}
+	}
+}
+
+func TestNewPanelRouteContract(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available")
+	}
+	script := `import { parseRoute, routeHash } from './web/assets/js/routes.js';
+const cases = [
+  ['#overview', 'overview/overview'],
+  ['#accounts', 'accounts/pool'],
+  ['#usage', 'observability/usage'],
+  ['#packages', 'accounts/packages'],
+  ['#channel', 'observability/channel'],
+  ['#taskscenter', 'accounts/tasks'],
+  ['#models', 'observability/models'],
+  ['#keys', 'system/keys'],
+  ['#config', 'system/config'],
+  ['#logs', 'observability/logs'],
+  ['#system/security', 'system/security'],
+  ['#unknown', 'overview/overview'],
+];
+const out = cases.map(([hash, want]) => {
+  const got = parseRoute(hash).workspace + '/' + parseRoute(hash).subview;
+  return got === want ? null : {hash, want, got};
+}).filter(Boolean);
+if (routeHash('overview', 'overview') !== '#overview') out.push({hash:'routeHash overview', want:'#overview', got:routeHash('overview','overview')});
+if (routeHash('accounts', 'pool') !== '#accounts/pool') out.push({hash:'routeHash accounts', want:'#accounts/pool', got:routeHash('accounts','pool')});
+process.stdout.write(JSON.stringify(out));`
+	cmd := exec.Command(node, "--input-type=module", "-e", script)
+	cmd.Dir = mustAbs(t, ".")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node route test failed: %v\n%s", err, out)
+	}
+	var failures []map[string]string
+	if err := json.Unmarshal(out, &failures); err != nil {
+		t.Fatalf("bad route test output %q: %v", out, err)
+	}
+	if len(failures) != 0 {
+		t.Fatalf("route contract failures: %#v", failures)
+	}
+}
+
+func mustAbs(t *testing.T, p string) string {
+	t.Helper()
+	v, err := filepath.Abs(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}

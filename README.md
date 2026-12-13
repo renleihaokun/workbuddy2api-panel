@@ -1099,200 +1099,42 @@ http://127.0.0.1:7863/panel/
 
 ### 视觉与交互
 
-面板是高频操作界面，视觉目标是「**精密仪器**」而不是营销页：**深色像机房玻璃**（层次靠径向光晕与抬升），**浅色像账本纸**（层次靠描边、留白与极淡阴影，关掉彩色光晕）。实现集中在 `index.html` 的内联 `<style>`（桌面）与 `mobile.css`（手机），全部经 go:embed 打包，**无构建步骤**。
+面板 v7 的目标是「**编辑式数据账本**」，而不是营销页或通用 SaaS 仪表盘：暖纸底、墨黑文字、焦橙强调色、细线分隔、等宽数字和克制动效。浅色是主设计，深色是「夜间账本」；两者都默认跟随系统，也支持手动锁定。
 
-**主题跟随系统（默认）**
+**壳层与工作区**
 
-| 状态 | `data-theme` | 外观来源 |
-|---|---|---|
-| 跟随系统（默认） | 无该属性 | CSS `@media (prefers-color-scheme: light)` |
-| 手动浅色 | `light` | `[data-theme="light"]` 显式色板 |
-| 手动深色 | `dark` | `:root` 基础深色色板 |
+- 桌面：248px 固定工作区栏 + 64px 顶栏 + 最大 1600px 内容区。
+- 四个工作区：**总览 / 账号 / 观测 / 系统**。默认进入 #overview。
+- 二级页面：账号（账号池 / 积分构成 / 任务）、观测（用量 / 通道健康 / 模型与价格 / 运行日志）、系统（API 密钥 / 配置 / 安全）。
+- 手机断点为 1000px：顶部工作区切换 + 抽屉导航；二级页面横向标签；账号池首屏只保留主列，用量与运维详情进入行详情抽屉。
+- 旧 hash 全部兼容，例如 #usage 映射到 #observability/usage，#config 映射到 #system/config。
 
-- 「跟随系统」时**不写属性**：系统换主题浏览器自己就跟着变，`app.js` 只额外监听 `matchMedia` 重绘图标。
-- 浅色令牌由媒体查询提供，**JS 尚未执行的第一帧就已经是正确配色**，不会先闪一下深色。
-- 浅色色板在 CSS 里写了两份（媒体查询 + 显式锁定），`TestIndexHTMLLightPaletteConsistent` 保证两份逐字一致。
-- 原生控件（滚动条 / 日期选择器 / 下拉）跟着 `color-scheme` 走；手机端额外用 `color-scheme: only light|dark` 退出安卓的「自动暗化」。
+**视觉令牌与字体**
 
-**设计令牌 v3**（全部定义在 `:root`，由 `TestIndexHTMLDesignTokensComplete` 守住完整性）：
+- 自托管 IBM Plex Sans（400/500/600）与 IBM Plex Mono（400/500）；中文回退苹方、微软雅黑或系统无衬线。
+- 浅色：暖纸 #F3EEE5、纸面 #FBF8F2、墨色 #171411、焦橙 #B4512B。
+- 深色：暖黑 #12110F、纸面 #1C1915、米白 #F2EBDD、低饱和焦橙 #E18A5A。
+- 表面使用 1px 细线、极小圆角和纸张层级；取消玻璃拟态、径向光晕、渐变按钮和卡片悬浮抬升。阴影只用于弹层、抽屉和 toast。
+- 页面标题 28px、工作区标题 20px、正文 14px、表格 13px、标签 11px；KPI、积分、token、时间、UID 使用等宽数字。
 
-| 类别 | 令牌 | 说明 |
-|---|---|---|
-| 表面 | `--bg → --surface → --surface-2 → --raise` | 页面 → 卡片 → 内嵌 → 浮起，四级分层 |
-| 描边 | `--line / --line-soft` | 语义边界 / 同级分隔 |
-| 语义 | `--ok / --warn / --bad`（各带 `-soft`） | 只用于状态，不做装饰 |
-| 字号 | `--fs-kicker 10.5` · `--fs-label 12` · `--fs-meta 12` · `--fs-ctl 12.5` · `--fs-table 13.5` · `--fs-emph 13.5` · `--fs-body 14` · `--fs-title 15` · `--fs-dialog 16` · `--fs-page 18` · `--fs-num 26` · `--fs-hero 32` | 组件规则里不再出现裸 px 字号（`TestCSSNoLiteralFontSizes`） |
-| 控件高度 | `--h-xs 26` · `--h-ctl 30` · `--h-btn 32` | 表格行内 / 卡片头与筛选栏 / 顶栏与弹层 |
-| 间距 | `--sp-1…7` = 4 / 6 / 8 / 12 / 16 / 20 / 28；`--pad-x 18` · `--pad-cell-x 12` · `--gap-box 18` | 4px 基准；所有卡片头/卡片体/首列共用 18px 网格 |
-| 圆角 | `--r-xs 4` · `--r-sm 6` · `--r-md 9` · `--r-lg 12` · `--r-xl 16` · `--r-pill 999` | 五档 + 胶囊，不再一个组件一种圆角 |
-| 阴影 | `--sh-1` 发丝 · `--sh-2` 卡片 · `--sh-3` 弹层 · `--sh-accent` 主按钮光晕 | 深色偏黑、浅色偏蓝灰 |
-| 动效 | `--dur-1/2/3` = 140 / 200 / 280ms，统一 `--ease` | 所有交互态复用同一套 |
-| 数字 | `--font-num`（无衬线 + `tabular-nums`） | 大数字有产品感，列宽仍然对齐 |
+**组件与交互**
 
-**对比度是带测试卡的指标**（`TestCSSContrastTargets`，WCAG AA）：
+- KPI 使用横向「账本条」，账号统计使用 4+3 网格；账号表只保留账号、状态、积分和操作主列。
+- 点击账号行打开详情抽屉；用量、失败、最近成功、到期批次、模型单价、保活与任务状态在一次点击内可达。
+- 使用原生 select、datetime-local、文件输入和搜索框，只做统一 CSS 外观；不再维护自定义下拉/日期选择器层。
+- 保留轻量确认对话框、toast、键盘焦点环、aria-live 和 prefers-reduced-motion。
+- 图表继续手写 SVG，不引入图表库；密集表格使用吸顶表头和内部滚动，日志继续服务端分页。
 
-| 指标 | 深色 | 浅色 | 阈值 |
-|---|---|---|---|
-| 次要文字 / 卡片 | 6.49 | 5.97 | ≥ 4.5 |
-| 卡片 / 页面底色 | 1.244 | 1.302 | ≥ 1.12 |
-| 分隔线 / 卡片 | 1.78 | 1.85 | ≥ 1.35 |
-| 主按钮白字 / 实心色 | 5.28 | 6.66 | ≥ 4.5 |
+**资源与路由**
 
-> 上表为 1.42.0 色板实测值（主按钮取渐变上段 `btn-pri-1`，白字压两段都达标，下段更高）。`TestCSSContrastTargets` 只卡前三行且只做 `≥` 判定，改色板后这些数字会漂移——以 `internal/panel/index.html` 的令牌实算为准。
-
-**毛玻璃层（glassmorphism）**
-
-只给**覆盖在内容之上**的层用，数据卡片保持不透明——密集表格叠在模糊背景上会明显掉可读性：
-
-| 层 | 令牌 | 模糊 |
-|---|---|---|
-| 侧栏 `.nav` / 顶栏 `.topbar` | `--glass`（半透明表面） | `blur(18px) saturate(150~160%)` |
-| 弹层 `.dlg` / toast `.tst` | `--glass-strong`（≈97% 不透明，正文不被背后的表格线穿透） | `blur(24px)` / `blur(14px)` |
-| 遮罩 `.veil` | 深色主题半透明黑；浅色主题改成更轻的深灰 | `blur(10px)` |
-
-玻璃必须有「东西可折射」，否则只是一块灰膜——`body` 上铺两团极低透明度的径向光晕（`--glow-1/--glow-2`，浅色下只剩 4~7%），并设 `background-attachment: fixed` 让光晕不随滚动漂移；窄屏退回 `scroll`（手机上固定背景每次滚动都要重绘整页）。
-
-**组件规格**
-
-- **壳层**：侧栏 232px + 分组标签（观测 / 运行 / 系统）；品牌标记 32px 渐变块 + 版本胶囊；侧栏底部状态卡（`--surface-2` 内嵌块）。
-- **顶栏**：58px、标题 18px/650、运行时长做成 `--mono` 胶囊；`.topbar-inner` 与 `.view` 共用 1520px 纵轴（宽屏下标题与卡片同一条左边线）；**上下文动作**——`go()` 把当前视图写到 `body[data-view]`，CSS 让「添加账号」只在账号池出现。
-- **指标卡**：`.stat` 与 `.kpi` 共用一套规格（标签 → 数值 → 副文案 → 构成条），统计条 7 张卡在 ≤1599px 改排 4+3、积分额度卡跨两格；KPI 走显式断点（6 列 → ≤1439px 三列 → ≤700px 两列），不再用 `auto-fit`（见 v1.25 一节）。
-- **表格**：表头实色 + 11.5px；健康色条改为单元格内绝对定位的 3px 导轨（不占列宽），首列与卡片标题同用 18px 缩进；`th.num/td.num` 右对齐 + `tabular-nums`；账号表 / 模型表 / 任务表改为 `table-layout: fixed` + 逐列宽度预算；账号表组头用 9 个真实单元格（首列 th 宽 0 + 绝对定位内容）避开 fixed 布局的 colspan 列宽 bug，渐变放 `tr`、组头行高由 JS 按内容写回；模型目录、账号池、用量明细、积分扣除历史、请求记录一律 `.tbl-wrap.tall` 限高 + 吸顶表头（实色，滚动不透行）。
-- **开关**：配置页 14 个原生 `input[type=checkbox]` 改成纯 CSS 开关（40×22 胶囊 + 18px 滑块），**DOM 与 `name` 不变**，`collectConfig()` 零改动；`TestCSSSwitchIsCustom` 防原生方块回归。
-- **空态**：`.empty` 一套（40px 圆形图标 + 标题 + 说明 + 可选 CTA），表格内用 `.empty.inline`；账号池空态直接给「添加账号」按钮（`data-a="add"`，走同一套事件委托），分域空态按当前筛选预选 CN / Global。
-- **弹层**：`.dlg.sm/.md/.lg` 三种宽度（不再写内联 width）、16px 圆角、近不透明玻璃、分段式 tabs 与 `.vtabs` 同规格；登录层是未认证时的「第一屏」，带品牌区、40px 输入框与模式提示。
-
-**动效**
-
-- 视图切换：淡入 + 上浮 8px（靠 `hidden` 的 display 变化触发，无需 JS 配合）
-- KPI 卡：六张依次浮起，每张 +35ms
-- Token 时序图：淡入上浮
-- 导航项：加载时从左侧滑入（一次性）
-- 主题按钮：悬停转 18°、按下回缩
-- 主按钮：悬停上浮 1px + 阴影加深，按下回沉
-- 卡片：悬停上浮 1px + 边框转强调色
-
-全部动效在 `prefers-reduced-motion: reduce` 下压到 0.01ms（`TestCSSReducedMotionOverridesThemeAnim` 守着主题过渡那条最具体的规则）。
-
-**交互反馈**
-
-- 按钮四态：hover（描边 + 提亮）、active（下沉 1px + 内阴影，模拟物理按键）、focus-visible（2px 焦点环）、disabled（降透明度、取消位移）。
-- 异步按钮统一走 `setBusy()`：禁用 + `aria-busy` + 文案替换，CSS 用 `button[aria-busy="true"]::after` 画内联转圈——把「点了没反应」变成「正在跑」。
-- 主题切换、弹层、toast 都有进出场过渡；`prefers-reduced-motion: reduce` 下全部压到 0.01ms。
-- toast 容器带 `role="status" aria-live="polite"`，操作结果读屏软件也能播报；当前导航项带 `aria-current="page"`。
-
-**空态与加载**：数据未到时不再是一块空白——KPI 网格用微光骨架（`.kpis:empty::after`），空表用 `.tbl-wrap:has(tbody:empty)::after` 微光条；列表用统一的 `.empty`（图标 + 标题 + 说明），表格内用 `.empty.inline` 单行空态。
-
-**v1.19.1 视觉打磨（v3）**
-
-- 组件收敛：两套指标卡合成一套；`.empty`/`.tc-empty`、`.vtabs`/`.dlg .tabs` 各自合并；主按钮渐变与图表色板收进令牌（`--btn-pri-*` / `--chart-1…12`，浅色单独一套）。
-- 网格对齐：顶栏标题、卡片标题、表格首列统一 18px 纵轴；`.view` 侧边距 24px；桌面端 `scrollbar-gutter: stable` 防切页横跳。
-- 密度：账号表用量 chip 2×2（行高 115→62–65px）；模型表能力标签并入第二行（行高 ~64px）；筛选/卡片头控件统一 30px。
-- 细节：吸顶表头改实色、保存条去毛玻璃、危险按钮 hover 才红、图表移除与刻度重叠的「峰值/均值」内联文字（顶部说明保留）、长说明改短句 + `title`。
-
-**v1.20.0 原生控件与交互层**
-
-面板里凡是「浏览器/系统自己画」的控件都收了回来。原生元素仍保留在 DOM 里做值与语义的兜底，只换外观与弹层——这样 `collectConfig()`、`change` 事件、读屏语义都不受影响。
-
-| 控件 | 数量 | 做法 |
-|---|---|---|
-| `<select>` | 17（模型筛选 6 / 排序 3 / 结果与条数 2 / 并发 1 / 时间范围 2 / 配置 4） | 新增 `controls.css` + `controls.js`：`appearance:none` + 自绘箭头；展开层是自绘 listbox（桌面玻璃浮层、`(pointer:coarse)` 底部 sheet），↑↓/Home/End/Enter/Esc/首字母跳转，外点关闭；原生 select 仍是唯一值源 |
-| `confirm()` | 4 | `WBControls.confirm()` 自绘确认框：危险操作实心红按钮、默认焦点在「取消」、Esc/遮罩取消 |
-| 行内危险操作 | 账号表每行 | 禁用/移除收进 `⋯` 菜单（fixed 挂 body，不被 `.tbl-wrap` 裁切），行宽少 80px |
-| `title` tooltip | 43 处 | 启动时搬进 `data-tip` 并移除 `title`；380ms 延迟、focusin 也触发、滚动即隐藏；`<tr title>` 直接丢弃 |
-| 文件 / 数字 / 搜索框 / 单选 | 1 / 14 / 2 / 2 | 去掉 UA 的「选择文件」灰按钮、数字上下箭头、搜索清除 X；realm 单选改胶囊分段控件；自动填充黄底覆盖 |
-| 日期时间 | 2（用量/日志自定义范围） | 自绘月历弹层：周一开头、今天/现在快捷键、时分输入、Esc/外点关闭；原生 `datetime-local` 保留值同步，`change` 事件照旧 |
-| 弹层 | 5 个 `.veil` + 登录层 | `role="dialog"` / `aria-modal` / `aria-labelledby`；焦点陷阱、Esc、点遮罩、`html.lock` 滚动锁；登录层 `data-lock` 不可关闭；关闭后焦点归还触发元素 |
-| toast | — | 错误 8s / 成功 3.2s、hover 暂停、可手动关闭、同文案合并 `×N`、最多 3 条、`role=alert/status` |
-| 手机抽屉 | — | 关闭态 `visibility:hidden + inert + aria-hidden`（Tab 不再落到屏幕外导航）；打开时焦点进第一个导航项、`.main` inert；Esc 关闭后焦点回汉堡 |
-
-配套细节：`viewport-fit=cover` + `env(safe-area-inset-*)`、`100dvh`、仅 iOS 把输入控件抬到 16px（防聚焦自动放大）、账号名手机端两行、手机操作按钮 40px 触摸目标。
-
-**v1.20.0 布局修复**
-
-- 账号表列宽预算：状态列封顶 200px、账号列 170px、用量列 140px、限流芯片省略号；「禁用/移除」进 `⋯` 菜单。实测 1440/1366/1280/1200 四档 `.tbl-wrap` 的 `scrollWidth` 与 `clientWidth` 相等，不再横向溢出。
-- 手机账号卡重排：名称/ID 与状态同行，积分独占一行（数字+进度条），成功/失败与在途一行，用量与最近成功各一行，操作按钮 5 列自适应。
-- 配置页加载门禁：`cfgReady` 未就绪时整表禁用、保存按钮禁用、失败显示原因并可「重试读取」；响应缺少 `config` 字段也按失败处理，杜绝空表单覆盖线上配置。
-- 数字与时间统一：账号表 token/延迟/速率改用与用量页同一套 `fmtTok/fmtMs/fmtRate`（`5.12M tok` / `980ms` / `48.6 tok/s`），积分千分位；请求记录、积分历史、运行日志的时间改 `MM-DD HH:mm:ss`，跨天可区分。
-- 窄桌面档（1025–1199）：账号表收起「最近成功 / 在途」两列、危险操作进 `⋯`，仍放不下时在表格上方显示「左右滑动查看全部列 →」提示（`markScrollables()` 按实际 `scrollWidth` 判定，不写死断点）。
-
-**v1.20 已知取舍**
-
-- 1025–1199 没有切成手机卡片模式：这一档侧栏仍是桌面形态，切卡片会让 iPad/小笔记本的布局跳变；保留容器内横滚 + 提示更稳。
-- 字号阶梯保留 12 / 12.5 / 13 / 13.5 的细档：密集表格里「控件 12.5 / 表格 13 / 强调 13.5」有实际区分作用，不为了档位数量强行合并。
-- 配置表单用 `aria-label`（取 `.lb` 一行）而不是给 30+ 字段批量加 `for/id`：读屏效果等价，结构改动风险小得多。
-
-**v1.25.0 桌面列宽预算与溢出治理（视觉 v5）**
-
-这一版只解决一件事：**桌面端「数字/单位跑出方块」**。现场实测（生产面板 v1.24.3，1024 / 1280 / 1366 / 1440 / 1600 / 1920 六个宽度）暴露的是同一个根因——账号表用 `auto` 布局算列宽：
-
-| 列 | 实测宽（1920） | 内容需要 | 结果 |
-|---|---|---|---|
-| 账号 | 170（钉死） | 邮箱名 230+ | 名字被截成 `renleihao…n2@…` |
-| 状态 | 200（钉死） | 62 | 空 138px |
-| 积分 | 229 | ~90 | 空 139px |
-| 成功 / 失败 | 207 | ~95 | 空 112px |
-| 最近成功 | 199 | ~70 | 空 129px |
-| 用量 | 140（钉死） | 139 | **每行溢出 2.8–13.1px** |
-
-「用量」列的四枚 chip 是 2×2 `max-content` 网格，最坏一行（`20108次` + `776.93M tok`）需要 139px，而 140px 列扣掉 24px 单元格内边距只剩 116px：chip 盒宽 58.5px、内部文字实测 74.1px，`305.7 tok/s` 直接被画到隔壁「操作」列上（1440 下文字右端 1083.6 > 单元格右边界 1074）。
-
-**改法**
-
-- 账号表换 `table-layout: fixed` + 逐列预算：状态 132 / 积分 124 / 成功·失败 96 / 在途 48 / 用量 176 / 最近成功 96 / 操作 176（余量全部给账号列）。生产实测四档：1920 账号 612、1440 290、1366 312（藏最近成功）、1280 226、1024 194（再藏在途 + 用量），均无横向滚动、无单元格越界。
-- 用量 chip 三件套：列宽 176 + `min-width:0` + `overflow:hidden` + 文字 `nowrap/ellipsis`。列宽刚够时零溢出，将来数值更长时退化成 chip 内省略号（完整值仍在单元格 tooltip 里），**再也不会画到邻居列**。
-- 行内动作从 5 个收到 4 个：「任务」并入 `⋯` 菜单（企业版不出现该项，菜单项带 `role="menuitem"`），操作列 219 → 176px，让出来的宽度给账号名。
-- 账号名不再被三处合谋截断：JS 的中间截断阈值按列宽档位放宽（≥1200px 邮箱 34 字符内不截），CSS 侧 `.who` 解除 170px `max-width`。
-- 模型表反过来分配：模型列 170 → 514px、积分倍率 205 → 96px、支持档位 455 → 240px，行高 117 → 64px（59 个模型总高 6.9k → 3.8k）。
-- 配置页短输入收口：`#cfgForm input[type=number]` 180px（原来「单账号明细条数」是 1112px 装一个 1 位数）、时点列表 `.fld-hours` 240px（原来 544px）；监听地址 / UA / 路径等长文本保持整行。
-- 长表吸顶：`.box{overflow:hidden}` 会让 `position:sticky` 相对卡片失效，所以长表统一挂 `.tbl-wrap.tall`（自带滚动条）——账号池用 `.acct-tall` 预算 `max(360px, 100vh − 360px)`，用量明细 / 积分扣除历史 / 请求记录各用默认或自身高度。
-- KPI 卡改显式断点：`#usStats` 六张卡 6 → 3 → 2 列（原来 `auto-fit` 在 1280 下排成 5+1，第二行只有「平均延迟」一张孤儿卡）；副文案改成成对 `nowrap` 的 `.s-pair`，`prompt 99.7%` 与 `completion 0.3%` 不会再被拆到两行。
-- 图表语义色：`流中断·超时` 从 `--chart-2`（青绿，跟 `--ok`「正常」撞语义）改成暖橙 `--chart-10`，绿色只留给「正常 / 成功」；completion 占比 <1% 时在图表说明里点明「同轴几乎不可见」，避免误判成图表故障。
-- 文案与标识符：奖励 `+300 分 +8 能 Buddy` → `+300 积分 · +8 能量 · Buddy`；日均需耗补单位（`≥14 积分/天`）；弹窗 uid 走 `shortUid()`（`0ff3a47b…6d7e`，不再裸切片）；请求记录的模型 ID 改单行省略 + tooltip，不再在连字符处折成两行。
-- 交互细节：弹窗初焦点不再落在批量动作上（优先文本输入 → 页脚「关闭」），次要按钮焦点环降一档，禁用态主按钮改中性实色（原来 `opacity:.45` 看着像按钮被裁）。
-
-**新增契约测试**（`internal/panel/frontend_test.go`）：`TestCSSAccountTableColumnBudget`、`TestCSSUsageChipClipsInsideBox`、`TestCSSConfigNumberInputNarrow`、`TestCSSLongTableSticky`、`TestCSSKpiGridNoOrphan`、`TestAppJSAccountMenuOwnsTasks`、`TestAppJSShortUid`。这些测试守的是「数字不能跑出方块」这条底线，不是像素级外观。
-
-**已知取舍**：账号池改成卡片内滚动（表头常驻），滚轮会在表格内滚动而不是整页；如果你更习惯整页滚，去掉 `.acct-tall` 即可，代价是滚两屏后看不到列名。
-
-**v1.22.0 反代劣化看板重做**
-
-v1.21.0 的第一版看板数的是「请求最终失败没有」，在真实部署上几乎全是 0——因为 11-128 被 system→user 救回后终态是 200。7 天实测：终态失败 60 次（0.3%），而日志里 `channel refused` 48 次、`role normalized` 2,522 次。这一版把度量对象换成**上游拦截强度**：
-
-- 新增 `internal/channelstat` 事件计数器（小时桶、90 天后折叠日桶、5 分钟防抖落盘到 `data/channel-stats.json`），在网关决策点自增，**与请求终态无关**：`channel_refused` / `sys_as_user` / `sanitize` / `role_normalized` / `content_blocked` / `degrade_trigger` / `soft_rate` / `hard_credit` / `model_busy` / `upstream_busy` / `waf_block` / `model_blocked` / `stream_error` / `stream_read_error` / `empty_stream` / `timeout` / `cache_miss` / `catalog_fail`。
-- 看板主图改为**拦截事件堆叠柱**（按次数，不做 100% 归一化——归一化会让「一天 3 次」和「一天 300 次」长得一样）；副图是**失败率折线**，y 轴固定 0–2% 小量程，99.7% 成功率下那 0.3% 也看得见。失败率数据来自用量账本（90 天小时桶），历史立刻可用。
-- 状态区区分**本进程**与**跨重启累计**：降级「本进程未触发 / 上次 11-19 18:33」、指纹「本进程 0 条 / 累计 114 次」——`degradeGate` / `systemModeGate` 是重启清零的内存状态，单看它们会把「刚重启」读成「从没发生过」。
-- 分域表只统计带域标记的事件，不足 100 条显示「数据积累中」，不再把 1.21.0 之前的 19.8k 历史全算进「未标注」。
-- 事件数据从本版本起累计（可选：用 `data/channel-stats.seed.json` 回填历史，启动时合并一次并改名 `.imported`）。
-
-**通道健康看板 v3（本次重构，未单独发版）**
-
-- 事件分类收口到 `internal/channelstat/kind.go` 注册表（18 个 kind，含中文标签 / 分组 / 单位 / Hint），面板 API 直接下发 `groups[]` 元数据与 `kinds[].group/unit/hint`；删除死条目 `model_rate_limit`，新增 `cache_miss` / `timeout` / `catalog_fail` 的显式登记。
-- 趋势图拆成两个度量：拦截事件（堆叠柱，可切绝对量 / 每千请求；分母 <10 请求的桶不画，避免 1 个事件放大成 500‰）与出站改写（归一 / 清洗双折线，独立 y 轴）。x 轴用窗口边界定域，窗口起点到 `events.since` 之间画覆盖带 + 「数据起点」标记（贴右边缘时标签自动翻到左侧）。
-- 失败率图：同样窗口定域，无请求的桶不画点、断档分段；y 上限按峰值自适应（不再固定 0–2%），标注均值 / 峰值 / 有请求桶数。
-- 状态条区分「通道正常 / 降级中」；`state` 未接线时为 `null`（不再编造「从未触发」）；零值时间字段由 `DegradeState.MarshalJSON` 省略，修复「01-01 07:36:42」。
-- 分域表只比较 cn/global，`realm_labeled / realm_total` 给出覆盖率，未标注不占一行。
-- 事件表加「说明」列（注册表 Hint）、可排序；每千请求只对 `unit=request` 的事件换算，按消息计的工作量显示「—」。
-- 请求路径：`internal/server/channel.go` 的 `channelAdapt` 状态机收口「提示词改写 / system→user 搬移 / 内容拦截降级」，修复：降级重试漏记 `degraded`、循环耗尽把内容拦截报成 503、客户端断连被记成传输失败并罚号、非流式 200+error 帧不计事件、`degrade_trigger` 按请求重复计、学习计数并发重复。
-- usage 序列按看板粒度折叠（不再「事件按日、失败率按小时」）、窗口左边界按桶对齐（三源同口径）、72h 预设留 1 分钟容差（不再永远落日桶）。
-
-**v1.21.0 两个新看板**
-
-- **反代劣化**（新导航视图）：6 张 KPI + 提示词降级状态条 + **100% 堆叠结果构成图** + 错误分类表 + 分域对比表。柱子按桶内请求数归一化——看的是「构成怎么变」，绝对量交给 KPI 与表格；跨天断档用真实时间轴定位，不会被画成一段连续曲线。
-- **剩余积分走势**（积分构成页顶部）：合计 / CN / Global 三条折线 + 合计面积填充 + 采样点 tooltip；y 轴从 0 起（积分为负没有意义），x 轴同样用真实时间轴。采样点 > 60 时自动隐藏圆点，避免糊成一条粗线。
-- 两个新图都复用现有 `.uschart` 外壳与刻度样式，新增的只有 `polyline.ctl-*` / `path.ctarea` / `rect.dbar` / `.dchip` 这几条规则；配色走既有令牌（`--accent` / `--ok` / `--warn` / `--bad` / `--chart-*`），没有引入新色板。
-- 窄屏同样走 440 宽 viewBox（刻度 4 个），与用量图的手机版同口径；错误分类表与分域表由 `mobile.js` 的 `labelTables()` 自动转成卡片。
+- 新前端位于 internal/panel/web/，使用零构建原生 ES Modules：`core/`（API/路由/DOM/格式化）、`components/`、`pages/`、`charts/` 分层；CSS 按 `layers / legacy / tokens / base / layout / components / pages / responsive` 拆分，全部通过 `go:embed` 打包。`ui.js` 负责移动端表格字段标签、抽屉焦点和图表可读性。
+- 静态资源经 go:embed 打包；严格 CSP 新增 font-src 'self'，不请求外部字体、图标或 CDN。
+- 预览阶段访问 `/panel/preview/` 查看 v7；`/panel/` 暂时继续由 classic 承接，验收后再切换。旧面板同时保留在 `/panel/classic/` 一个发布周期，用于回滚。
+- 详细设计决策、路由映射和合成数据截图见 [docs/ui-v7/README.md](docs/ui-v7/README.md)。
 
 ### 手机端（≤1000px）
 
-无需配置：窗口宽度 ≤1000px 时自动生效，>1000px 完全不参与，桌面端逐像素不变。
-
-- **侧栏 → 抽屉**：顶栏出现汉堡按钮，点遮罩 / 选中导航项 / `Esc` / 窗口拉宽都会自动关闭（拉宽不复位会留一层 fixed 遮罩把页面盖住点不动）
-- **宽表 → 卡片**：表头隐藏，每列字段名由 `mobile.js` 从 `<th>` 的纯文本抄进同列 `td[data-l]`，CSS 用 `content: attr(data-l)` 渲染——写死在 CSS 里会随表头改名漂移；桌面端的「数值列右对齐」在卡片模式下会重置回左对齐（每格是「字段名 + 值」的行内组合）
-- **Token 时序图窄屏重画**：上游那张图固定 viewBox `1200×200` 靠 `width:100%` 缩放，360px 宽下缩放比只剩 ~0.28（内部 10px 刻度实际 ~2.8px，看着是一排小点）；窄屏改画 `440×230` 并抽稀刻度，tooltip 同样跟随柱子
-- 顶栏 / 筛选栏 / 弹层 / 统计条 / KPI 卡按同一密度口径收紧：统计条与 KPI 都走两列卡片流（7 张统计卡的最后一张通栏收口，不留半行空洞），卡片头部固定成「标题 → 说明 → 操作按钮」三行，不再被 5 个按钮挤成三截；`color-scheme: only light|dark` 退出手机浏览器的「自动暗化」（否则主题按钮显示浅色、页面实际还是黑的）；「跟随系统」模式按 `prefers-color-scheme` 把 `color-scheme` 同样钉成单值
-- **触摸反馈**：手机没有 hover，`@media (hover: none)` 下按下改用底色变化（桌面那套 `translateY` 在触摸端会被忽略，反而显得没反应），同时关掉 UA 默认的灰色高亮块
-- 实现全在 `mobile.css` / `mobile.js` 两个独立文件里（`index.html` 只多一行 `<link>`、一行 `<script>`），改手机端不会与上游对 `index.html` / `app.js` 的改动冲突
+手机端使用顶部工作区切换与抽屉导航，二级页面横向滚动；账号表在窄屏退化为分组卡片，行详情使用底部 sheet。原生表单控件由系统提供选择器，页面不再维护自定义日期/下拉弹层。
 
 ### 时间范围查询
 
@@ -1379,9 +1221,9 @@ python3 scripts/tps-report.py --dir data/request-logs \
 
 账号运维操作均落到池既有入口（`Revive`/`Disable`/`Remove` 等），与 `/status` 观测口径一致。
 
-**静态资源缓存协商**：面板的 `index.html` / `app.js` / `mobile.css` / `mobile.js` 都带内容哈希算出的 `ETag` 与 `Cache-Control: no-cache`——它们经 go:embed 随二进制变化，若不带缓存头，浏览器会做启发式缓存，**升级后仍在跑旧的 app.js**（表现为"后端已改、页面按钮还是老行为 / 接口 404"，只能靠清缓存恢复）。内容没变时回 304，开销可忽略。
+**静态资源缓存协商**：新版 `web/index.html`、`web/assets/js/*`、`web/assets/styles/*` 与字体文件都带内容哈希算出的 `ETag` 与 `Cache-Control: no-cache`——它们经 go:embed 随二进制变化，若不带缓存头，浏览器会做启发式缓存，**升级后仍在跑旧的 app.js**（表现为"后端已改、页面按钮还是老行为 / 接口 404"，只能靠清缓存恢复）。内容没变时回 304，开销可忽略。`/panel/classic/` 保留同一套经典资源协商。
 
-**安全响应头**：面板页面与全部 `/panel/api/*` 响应统一带 `Content-Security-Policy`（`default-src 'none'`，脚本仅同源，`frame-ancestors 'none'` 禁嵌套）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 等；面板 API 额外 `Cache-Control: no-store`。前端脚本独立为同源 `app.js`，不含内联脚本与内联事件处理器（`index.html` 里禁止出现 `on*=`，由 `TestIndexHTMLNoInlineEventHandler` 守着——被 CSP 静默拦掉的内联处理器表现为「点了没反应」，登录表单上那个还会让回车触发整页重载）。
+**安全响应头**：面板页面与全部 `/panel/api/*` 响应统一带 `Content-Security-Policy`（`default-src 'none'`，脚本仅同源，`frame-ancestors 'none'` 禁嵌套）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 等；面板 API 额外 `Cache-Control: no-store`。前端脚本独立为同源 ES Modules（`web/assets/js/*`，经典回退仍为 `app.js`），不含内联脚本与内联事件处理器（`index.html` 里禁止出现 `on*=`，由 `TestIndexHTMLNoInlineEventHandler` 守着——被 CSP 静默拦掉的内联处理器表现为「点了没反应」，登录表单上那个还会让回车触发整页重载）。
 
 **鉴权实现**：
 - 网关 `/v1/*` 与 `/status`：`internal/apikeys` 托管多密钥（`data/api-keys.json` 只存 SHA-256 摘要，常量时间比对，命中归因 `key_id`/`key_name`）与 `internal/httpauth` 对兼容全局 `api_key` 的 SHA-256 摘要 + `subtle.ConstantTimeCompare` 并存校验；只要任一托管密钥存在，即使全部禁用也保持 fail-closed；

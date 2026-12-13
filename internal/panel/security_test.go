@@ -21,6 +21,8 @@ func TestSecurityHeadersOnAllPanelResponses(t *testing.T) {
 		{"GET", "/panel/api/overview"}, // 401（未提供 key）
 		{"POST", "/panel/api/config"},  // 401
 		{"GET", "/panel/api/nonexistent"},
+		{"GET", "/panel/assets/styles/missing.css"},
+		{"GET", "/panel/classic/missing.js"},
 	}
 	for _, c := range paths {
 		rec := httptest.NewRecorder()
@@ -67,11 +69,11 @@ func TestCSPDisallowsInlineScriptAndFraming(t *testing.T) {
 func TestIndexReferencesExternalScript(t *testing.T) {
 	p := newTestPanel()
 	rec := httptest.NewRecorder()
-	p.ServeHTTP(rec, httptest.NewRequest("GET", "/panel/", nil))
+	p.ServeHTTP(rec, httptest.NewRequest("GET", "/panel/preview/", nil))
 	body := rec.Body.String()
 
-	if !strings.Contains(body, `<script src="app.js"></script>`) {
-		t.Error("index.html must load app.js externally (inline script is blocked by CSP)")
+	if !strings.Contains(body, `type="module" src="/panel/assets/js/app.js"`) {
+		t.Error("index.html must load the new app module externally (inline script is blocked by CSP)")
 	}
 	// 反例保护：出现内联 <script>...</script> 内容块即为回归
 	if strings.Contains(body, "<script>\n") || strings.Contains(body, "<script> ") {
