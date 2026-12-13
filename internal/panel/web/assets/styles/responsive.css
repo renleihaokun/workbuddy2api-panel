@@ -50,7 +50,7 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnAdd 
   .acc.pool tbody tr > td:nth-child(3) { grid-column: 9 / 13; justify-content: flex-end; flex-wrap: wrap; }
   .acc.pool tbody tr > td.cred { grid-column: 1 / 7; }
   .acc.pool tbody tr > td.usage-cell { display: none; }
-  .acc.pool tbody tr > td.acts { grid-column: 7 / 13; justify-content: flex-end; }
+  .acc.pool tbody tr > td.acts { grid-column: 7 / 13; grid-row: 3; justify-content: flex-end; }
   .acc.pool tbody tr > td::before { display: none; }
   .acc.pool tbody tr > td.cred .bar { width: 80px; flex: 0 0 80px; }
   .acc.pool tbody tr > td.who .nm { max-width: 100%; }
@@ -107,10 +107,11 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnAdd 
   .ledger-strip, .stats, .kpis { grid-template-columns: 1fr; }
   .ledger-strip .metric:nth-child(n), .stat:nth-child(n), .kpis > *:nth-child(n) { border-right: 0; border-top: 1px solid var(--rule); }
   .ledger-strip .metric:first-child, .stat:first-child, .kpis > *:first-child { border-top: 0; }
-  .acc.pool tbody tr > td.who { grid-column: 1 / 13; }
-  .acc.pool tbody tr > td:nth-child(3) { grid-column: 1 / 13; justify-content: flex-start; }
-  .acc.pool tbody tr > td.cred { grid-column: 1 / 13; }
-  .acc.pool tbody tr > td.acts { grid-column: 1 / 13; }
+  .acc.pool tbody tr > td.who { grid-column: 1 / 13; grid-row: 1; }
+  .acc.pool tbody tr > td:nth-child(3) { grid-column: 1 / 13; grid-row: 2; justify-content: flex-start; }
+  .acc.pool tbody tr > td.cred { grid-column: 1 / 13; grid-row: 3; }
+  .acc.pool tbody tr > td.usage-cell { display: none; }
+  .acc.pool tbody tr > td.acts { grid-column: 1 / 13; grid-row: 4; }
   .activity-row { grid-template-columns: 64px minmax(0, 1fr); }
   .activity-row .amount { grid-column: 2; }
 }

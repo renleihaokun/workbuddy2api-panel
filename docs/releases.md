@@ -22,6 +22,15 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.47.1-panel（账号池域色与右列布局修复）
+
+- **版本**：`appVersion = "1.47.1-panel"`，tag `v1.47.1`。
+- **性质**：bugfix 补丁版本，**不是**重要迁移版本；不改 `/panel/api/*`、`config.json`、`auths/`、`data/` 或磁盘格式。
+- **账号池**：CN 使用蓝灰 `--realm-cn`，Global 使用焦橙 `--realm-global`；域色只用于身份，不复用 `ok / warn / bad` 状态色。模型列表、模型详情和积分构成同步使用同一组域色。
+- **布局**：单域筛选在宽屏保持半栏密度，1280px 以下占满/堆叠；1281–1400px 调整操作列预算；紧凑账号表取消 legacy sticky 操作列及其阴影，状态限流详情允许折行；移动端操作列改为整行 grid，390/320 不再与名称/状态重叠。
+- **验证**：`node --check` 全部新 JS、`node --test internal/panel/web_tests/*.test.mjs`、`go test ./...`、`go vet ./...`、`node scripts/check-docs.js`；fixture 覆盖 1281/1400/1440/1024/390/320，桌面 `scrollWidth <= clientWidth`，移动端无横向溢出。
+- **发布**：继续 preview-first；`/panel/` 保持 classic，`/panel/preview/` 承接新版，`/panel/classic/` 保留回退。
+
 ## 1.47.0-panel（面板 v7 编辑式数据账本）
 
 - **版本**：`appVersion = "1.47.0-panel"`，tag `v1.47.0`。

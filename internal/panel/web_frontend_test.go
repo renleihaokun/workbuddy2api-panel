@@ -247,6 +247,68 @@ process.stdout.write(JSON.stringify(out));`
 	}
 }
 
+func TestWebV7RealmColorsAndAccountLayout(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("web", "assets", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	tokens := read("styles/tokens.css")
+	for _, want := range []string{
+		"--realm-cn: #4d6873;",
+		"--realm-global: #8f3e20;",
+		"--realm-cn: #9dbac4;",
+		"--realm-global: #e6a27b;",
+	} {
+		if !strings.Contains(tokens, want) {
+			t.Errorf("tokens.css missing realm token %q", want)
+		}
+	}
+	components := read("styles/components.css")
+	for _, want := range []string{
+		"@media (max-width: 1280px)",
+		".grp-badge.realm-cn",
+		".grp-badge.realm-global",
+		".acct-pane.grp-cn .acct-pane-hd::before",
+		".acct-pane.grp-global .acct-pane-hd::before",
+	} {
+		if !strings.Contains(components, want) {
+			t.Errorf("components.css missing %q", want)
+		}
+	}
+	pages := read("styles/pages.css")
+	for _, want := range []string{
+		"position: static;",
+		"white-space: normal; overflow-wrap: anywhere;",
+		".acct-pane .acc.pool.compact td:nth-child(3) .rate-limit span {",
+		"display: grid !important;",
+		"@media (min-width: 1281px) and (max-width: 1400px) {",
+		"width: 22% !important;",
+	} {
+		if !strings.Contains(pages, want) {
+			t.Errorf("pages.css missing %q", want)
+		}
+	}
+	responsive := read("styles/responsive.css")
+	for _, want := range []string{"grid-row: 2;", "grid-row: 4;"} {
+		if !strings.Contains(responsive, want) {
+			t.Errorf("responsive.css missing %q", want)
+		}
+	}
+	app := read("js/app.js")
+	for _, want := range []string{
+		`grp-badge realm-`,
+		"function realmBadge(realm, label)",
+		`realm-tag realm-global`,
+	} {
+		if !strings.Contains(app, want) {
+			t.Errorf("app.js missing %q", want)
+		}
+	}
+}
 func mustAbs(t *testing.T, p string) string {
 	t.Helper()
 	v, err := filepath.Abs(p)

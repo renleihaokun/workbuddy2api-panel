@@ -231,7 +231,26 @@ button.primary:active:not(:disabled) { transform: none !important; box-shadow: i
 .acct-pane .acc.pool.compact td:nth-child(5) { display: none !important; }
 .acct-pane .acc.pool.compact .who { width: auto !important; max-width: none !important; }
 .acct-pane .acc.pool.compact td:nth-child(3) { display: table-cell; }
-.acct-pane .acc.pool.compact td:nth-child(3) .tag { white-space: nowrap; }
+.acct-pane .acc.pool.compact td:nth-child(3) .tag { white-space: normal; overflow-wrap: anywhere; }
+.acct-pane .acc.pool.compact td:nth-child(3) { min-width: 0; overflow: hidden; }
+.acct-pane .acc.pool.compact td:nth-child(3) .rate-limits,
+.acct-pane .acc.pool.compact td:nth-child(3) .rate-limit,
+.acct-pane .acc.pool.compact td:nth-child(3) .rate-limit b,
+.acct-pane .acc.pool.compact td:nth-child(3) .rate-limit span {
+  min-width: 0;
+  max-width: 100%;
+}
+.acct-pane .acc.pool.compact td:nth-child(3) .rate-limit {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  overflow: hidden;
+}
+.acct-pane .acc.pool.compact td:nth-child(3) .rate-limit span {
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
 .acct-pane .acc.pool.compact .acts { justify-content: flex-end; }
 
 .acct-pane .acc.pool.compact td.acts {
@@ -246,4 +265,44 @@ button.primary:active:not(:disabled) { transform: none !important; box-shadow: i
 }
 .acct-pane .acc.pool.compact td.acts button { margin-left: 4px; vertical-align: middle; }
 .acct-pane .acc.pool.compact td.acts button:first-child { margin-left: 0; }
+
+/* Mobile cards are a 12-column grid; neutralize the desktop table-cell rules. */
+@media (max-width: 1000px) {
+  .acct-pane .acc.pool.compact td.acts {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fit, minmax(52px, 1fr));
+    gap: 5px;
+    width: auto !important;
+    margin-left: 0;
+    min-width: 0;
+    padding: 0;
+    white-space: normal;
+  }
+  .acct-pane .acc.pool.compact td.acts button { margin-left: 0; }
+}
+
+/* At 1281–1400px the two panes are narrowest; reserve a little more width for
+   the primary action + overflow button so the right column never scrolls. */
+@media (min-width: 1281px) and (max-width: 1400px) {
+  .acct-pane .acc.pool.compact th:nth-child(2) { width: 36% !important; }
+  .acct-pane .acc.pool.compact th:nth-child(6) { width: 22% !important; }
+  .acct-pane .acc.pool.compact td.acts { width: 22% !important; }
+  .acct-pane .acc.pool.compact td.acts button { padding-left: 4px; padding-right: 4px; }
+  .acct-pane .acc.pool.compact td.acts button + button { margin-left: 2px; }
+  .acct-pane .acc.pool.compact td.acts .more-btn { padding-left: 3px; padding-right: 3px; }
+}
+
+/* The compact pool fits at desktop widths; do not inherit the legacy sticky
+   action column, whose shadow/overlap makes the right column look detached. */
+@media (min-width: 1001px) {
+  .acct-pane .acc.pool.compact th:last-child,
+  .acct-pane .acc.pool.compact td:last-child {
+    position: static;
+    right: auto;
+    box-shadow: none;
+    background: transparent;
+  }
+  .acct-pane .acc.pool.compact thead th:last-child { background: var(--paper-2); }
+  .acct-pane .acc.pool.compact tbody tr:hover td:last-child { background: transparent; }
+}
 }

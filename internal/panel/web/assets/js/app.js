@@ -1206,7 +1206,8 @@ function renderAccounts(list) {
     .filter(s => Number(s.credits_total) !== -1)
     .map(s => Number(s.credits) || 0));
   const groups = acctGroups(all, filter);
-  // 只有一栏（单域筛选，或池里本来只有一域）时占满宽度；两域悬殊（>=3 倍）时自动非对称分屏。
+  // 单域筛选在 <=1280px 时由下方响应式规则占满宽度；宽屏保持半栏密度，避免行被拉得过散。
+  // 两域悬殊（>=3 倍）时自动非对称分屏。
   let splitCls = 'acct-split';
   if (groups.length === 1) {
     splitCls += ' one';
@@ -1318,7 +1319,7 @@ function acctPaneHeadHtml(g, now, matchCount) {
     : '';
   return '<div class="acct-pane-hd">' +
     '<span class="sr-only">账号分组：</span>' +
-    '<span class="grp-badge">' + (gl ? 'Global' : 'CN') + '</span>' +
+    '<span class="grp-badge realm-' + (gl ? 'global' : 'cn') + '">' + (gl ? 'Global' : 'CN') + '</span>' +
     '<span class="grp-name">' + (gl ? '国际版' : '国内版') + '</span>' +
     '<span class="grp-count">' + st.total + ' 个账号</span>' +
     matchBadge +
@@ -1393,9 +1394,16 @@ function acctGroups(list, filter) {
   return out;
 }
 /* realmTag 只给 Global 加「国际版」：CN 是默认域，逐行再加「国内版」只会增加噪音。 */
+function realmClass(realm) {
+  return realm === 'global' ? 'realm-global' : 'realm-cn';
+}
+function realmBadge(realm, label) {
+  const key = realm === 'global' ? 'global' : 'cn';
+  return '<span class="realm-tag ' + realmClass(key) + '">' + esc(label || realmLabel(key)) + '</span>';
+}
 function realmTag(realm, cls) {
   if (realm !== 'global') return '';
-  return '<span class="realm-tag' + (cls ? ' ' + cls : '') + '">国际版</span>';
+  return '<span class="realm-tag realm-global' + (cls ? ' ' + cls : '') + '">国际版</span>';
 }
 
 /* bgHeartbeatInfo 汇总单账号最近一次后台保号任务时间戳与结果（签到 / 余额 / 保活 / 旅行·活动）。 */
@@ -1545,7 +1553,7 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
     '<td class="mark" aria-hidden="true"><i></i></td>' +
     // 名字单独包一层 .nm-text：省略号只作用于名字，realm 徽标固定不收缩——
     // 否则长邮箱名会把徽标一起裁掉（2026-11-06 面板截图反馈）。
-    '<td class="who"><div class="nm"><span class="nm-text" title="' + esc(s.nickname || '') + '">' + remarkName(uid, esc(dispName)) + '</span>' + realmTag(acctRealm(s)) + (s.enterprise ? '<span class="realm-tag">企业版</span>' : '') + '</div><div class="id" title="' + esc(subTitle) + '">' + esc(subLine) + '</div></td>' +
+    '<td class="who"><div class="nm"><span class="nm-text" title="' + esc(s.nickname || '') + '">' + remarkName(uid, esc(dispName)) + '</span>' + realmTag(acctRealm(s)) + (s.enterprise ? '<span class="realm-tag realm-enterprise">企业版</span>' : '') + '</div><div class="id" title="' + esc(subTitle) + '">' + esc(subLine) + '</div></td>' +
     '<td>' + tag + rtTag + inFlight + note + rateLimits +
       '<div class="sub-note">最近成功 ' + esc(lastOk) + '</div></td>' +
     '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
@@ -1636,7 +1644,7 @@ function renderModelLocks(rows) {
     const realm = r.realm === 'global' ? '国际版' : '国内版';
     return '<tr>' +
       '<td>' + esc(r.model) + '</td>' +
-      '<td><span class="realm-tag">' + realm + '</span></td>' +
+      '<td>' + realmBadge(r.realm, realm) + '</td>' +
       '<td><span class="tag ' + st[0] + '">' + st[1] + '</span></td>' +
       '<td class="num">' + (r.servable || 0) + ' / ' + (r.total || 0) + '</td>' +
       '<td class="num">' + (r.locked || 0) + '</td>' +
@@ -2480,7 +2488,8 @@ function mdPriceSummaryHtml(px) {
 
 function mdItemHtml(m) {
   const key = mdKeyFromModel(m);
-  const realm = realmLabel(mdModelRealm(m));
+  const realmKey = mdModelRealm(m);
+  const realm = realmLabel(realmKey);
   const av = mdAvailabilityOf(m);
   const px = mdPxOf(m);
   const bare = mdModelBare(m) || '（目录外）';
@@ -2498,7 +2507,7 @@ function mdItemHtml(m) {
   return '<li><button type="button" class="mdv-item' + (on ? ' on' : '') + '" data-key="' + esc(mdDataKey(key)) + '"' +
     (on ? ' aria-current="true"' : '') + '>' +
     '<span class="mdv-item-top"><span class="mdv-item-id" title="' + esc(String(m.id || bare)) + '">' + esc(bare) + '</span>' +
-      '<span class="tag mute">' + esc(realm) + '</span>' +
+      realmBadge(realmKey, realm) +
       (av ? '<span class="tag ' + av.cls + '" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>' : '') +
       (meta ? '<span class="mdv-item-spend" title="' + esc(metaTitle) + '">' + esc(meta) + '</span>'
             : '') + '</span>' +
@@ -2820,7 +2829,7 @@ function mdModelCard(m) {
   const fullId = m.id || ((realm === 'global' ? 'global:' : 'cn:') + bare);
   return '<div class="box mdv-model">' +
     '<header><div class="mdv-model-hd"><span class="mdv-model-id">' + esc(bare || '（目录外模型）') + '</span>' +
-      '<span class="tag mute">' + (realm === 'global' ? 'Global' : 'CN') + '</span>' +
+      realmBadge(realm, realm === 'global' ? 'Global' : 'CN') +
       (av ? '<span class="tag ' + av.cls + '" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>' : '') +
       (m.pxOnly ? '<span class="tag warn">目录外</span>' : '') +
     '</div><span class="grow"></span>' +
@@ -6212,7 +6221,7 @@ function saveRowHtml(r, total) {
   const amount = Number(r.saved_yuan || 0);
   const pct = priced && total > 0 ? Math.max(0, Math.min(100, amount / total * 100)) : 0;
   const note = String(r.price_note || '').trim();
-  const realm = r.realm ? ' <span class="realm-tag">' + esc(realmLabel(r.realm)) + '</span>' : '';
+  const realm = r.realm ? ' ' + realmBadge(r.realm, realmLabel(r.realm)) : '';
   return '<tr>' +
     '<td class="who"><div class="sv-name" title="' + esc(r.key || '') + '">' + esc(r.key || '—') + realm +
       (priced ? '' : ' <span class="tag mute">未定价</span>') + '</div>' +
@@ -6462,7 +6471,7 @@ function renderUsageDim() {
         : (isModel ? String(x.price_note || '') : ''));
     const mid = (isAcct || isModel)
       ? '<td>' + (x.realm
-        ? '<span class="realm-tag">' + esc(realmLabel(x.realm)) + '</span>'
+        ? realmBadge(x.realm, realmLabel(x.realm))
         : '<span class="muted">—</span>') + '</td>'
       : '';
     return usRow(primary,
@@ -6573,7 +6582,7 @@ function renderCreditDim() {
       '<tr>' +
         '<td class="mark" aria-hidden="true"></td>' +
         '<td>' + esc(row.key || '—') +
-          (row.realm ? ' <span class="realm-tag">' + esc(realmLabel(row.realm)) + '</span>' : '') + '</td>' +
+          (row.realm ? ' ' + realmBadge(row.realm, realmLabel(row.realm)) : '') + '</td>' +
         '<td>' + esc(fmtModelRate(row.rate)) + '</td>' +
         '<td class="num">' + fmtTok(row.requests) + '</td>' +
         '<td class="num">' + fmtCredit(row.credits) + '</td>' +
@@ -7659,7 +7668,7 @@ function renderPkListAndDetail(d, detailLimit, skipExpiry) {
     if (a.error) {
       return '<div class="' + cls + '"' + selAttr + '>' +
         '<div class="who"><span class="nm">' + cardNmHtml + '</span>' +
-        '<span class="realm">' + esc(realmLabel(a.realm)) + '</span></div>' +
+        realmBadge(a.realm, realmLabel(a.realm)) + '</div>' +
         '<div class="sub">共 ' + fmtTok(a.size) + ' · 查询失败</div>' +
         '<div class="err">' + esc(shortErr(a.error)) + '</div></div>';
     }
@@ -7693,7 +7702,7 @@ function renderPkListAndDetail(d, detailLimit, skipExpiry) {
       (hasDetail && pkgCount ? ' · 占最高 ' + (Number(a.remain || 0) / maxRemain * 100).toFixed(0) + '%' : '');
     return '<div class="' + cls + '"' + selAttr + '>' +
       '<div class="who"><span class="nm">' + cardNmHtml + '</span>' +
-      '<span class="realm">' + esc(realmLabel(a.realm)) + '</span></div>' +
+      realmBadge(a.realm, realmLabel(a.realm)) + '</div>' +
       '<div class="big">' + fmtTok(a.remain) + '</div>' +
       '<div class="sub">' + esc(sub) + '</div>' +
       (bar ? '<div class="mixbar">' + bar + '</div>' : '') +
