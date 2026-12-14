@@ -54,16 +54,20 @@
       '<button type="button" role="menuitem" data-i="' + i + '"' +
       (item.danger ? ' class="danger"' : '') + '>' + String(item.label || '') + '</button>'
     ).join('');
-    document.body.appendChild(pop);
     const r = anchor.getBoundingClientRect();
     const width = 190;
     const left = Math.max(8, Math.min(window.innerWidth - width - 8, r.right - width));
-    const top = Math.min(window.innerHeight - 12, r.bottom + 6);
     pop.style.width = width + 'px';
     pop.style.left = left + 'px';
-    pop.style.top = Math.max(8, Math.min(top, window.innerHeight - Math.min(items.length * 34 + 12, 320))) + 'px';
+    pop.style.maxHeight = Math.max(80, window.innerHeight - 16) + 'px';
+    pop.style.overflowY = 'auto';
+    document.body.appendChild(pop);
+    const menuHeight = Math.min(pop.getBoundingClientRect().height, window.innerHeight - 16);
+    const top = Math.max(8, Math.min(r.bottom + 6, window.innerHeight - menuHeight - 8));
+    pop.style.top = top + 'px';
     openMenu = pop;
     menuAnchor = anchor;
+    anchor.setAttribute('aria-haspopup', 'menu');
     anchor.setAttribute('aria-expanded', 'true');
     pop.addEventListener('click', ev => {
       const b = ev.target.closest('button[data-i]');
@@ -85,9 +89,9 @@
       const veil = document.createElement('div');
       veil.className = 'veil confirm-veil';
       veil.innerHTML =
-        '<div class="dlg sm" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">' +
+        '<div class="dlg sm" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmCopy">' +
         '<header><h3 id="confirmTitle"></h3></header>' +
-        '<div class="body"><div class="hint confirm-copy"></div></div>' +
+        '<div class="body"><div class="hint confirm-copy" id="confirmCopy"></div></div>' +
         '<footer><span class="grow"></span><button type="button" data-no>取消</button>' +
         '<button type="button" class="primary" data-yes>确认</button></footer></div>';
       const title = veil.querySelector('#confirmTitle');
@@ -111,7 +115,7 @@
       };
       const onDialogKey = ev => {
         if (ev.key === 'Escape') { ev.preventDefault(); finish(false); return; }
-        if (ev.key === 'Enter' && document.activeElement !== no) { ev.preventDefault(); finish(true); return; }
+        if (ev.key === 'Enter' && document.activeElement === yes) { ev.preventDefault(); finish(true); return; }
         if (ev.key !== 'Tab') return;
         const focusables = [no, yes];
         const first = focusables[0], last = focusables[focusables.length - 1];
@@ -122,7 +126,7 @@
       no.addEventListener('click', () => finish(false));
       veil.addEventListener('click', ev => { if (ev.target === veil) finish(false); });
       document.addEventListener('keydown', onDialogKey, true);
-      setTimeout(() => yes.focus(), 0);
+      setTimeout(() => (opts.danger ? no : yes).focus(), 0);
     });
   }
 

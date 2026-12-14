@@ -69,7 +69,7 @@ func TestCSPDisallowsInlineScriptAndFraming(t *testing.T) {
 func TestIndexReferencesExternalScript(t *testing.T) {
 	p := newTestPanel()
 	rec := httptest.NewRecorder()
-	p.ServeHTTP(rec, httptest.NewRequest("GET", "/panel/preview/", nil))
+	p.ServeHTTP(rec, httptest.NewRequest("GET", "/panel/", nil))
 	body := rec.Body.String()
 
 	if !strings.Contains(body, `type="module" src="/panel/assets/js/app.js"`) {

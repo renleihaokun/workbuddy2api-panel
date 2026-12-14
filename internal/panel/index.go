@@ -1,6 +1,6 @@
 // index.go 面板静态资源与安全响应头。
 //
-// 新面板使用 web/ 下的零构建静态资源；classic/ 旧资源保留一个发布周期用于回滚。
+// v7 新面板使用 web/ 下的零构建静态资源；classic/ 旧资源保留一个发布周期用于回滚。
 package panel
 
 import (
@@ -142,27 +142,15 @@ func (p *Panel) webAssetMeta(name string) (assetMeta, bool) {
 	return m, true
 }
 
-// newPanelDefault 控制默认入口是否已经切换到 v7。发布预览阶段保持 false：
-// /panel/ 仍由 classic 承接，验收后再改为 true，并保留 /panel/classic/ 回退。
-const newPanelDefault = false
-
-// index 输出默认入口页面。
+// index 输出默认入口页面。v7 已经是默认面板，classic 只保留在显式回退路由。
 func (p *Panel) index(w http.ResponseWriter, r *http.Request) {
-	if newPanelDefault {
-		serveAsset(w, r, "text/html; charset=utf-8", webIndexHTML, webIndexETag)
-		return
-	}
-	serveAsset(w, r, "text/html; charset=utf-8", indexHTML, indexETag)
-}
-
-// previewIndex 输出 v7 预览页面；验收期间所有新资源只从这里进入。
-func (p *Panel) previewIndex(w http.ResponseWriter, r *http.Request) {
 	serveAsset(w, r, "text/html; charset=utf-8", webIndexHTML, webIndexETag)
 }
 
+// previewRedirect 兼容旧预览书签；切换后统一回到默认入口。
 func (p *Panel) previewRedirect(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
-	http.Redirect(w, r, "/panel/preview/", http.StatusPermanentRedirect)
+	http.Redirect(w, r, "/panel/", http.StatusPermanentRedirect)
 }
 
 func (p *Panel) classicRedirect(w http.ResponseWriter, r *http.Request) {

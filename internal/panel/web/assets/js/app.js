@@ -748,6 +748,22 @@ function applyWorkspace(ws) {
   if ($('wsEyebrow')) $('wsEyebrow').textContent = workspaceEyebrow(ws);
   renderSubnav(ws);
 }
+function loadCurrentSubview() {
+  if (!authed) return;
+  if (view === 'overview' || view === 'accounts') {
+    loadOverview(true);
+    if (view === 'accounts') loadCompensation();
+    return;
+  }
+  if (view === 'models') { mdOnEnter(); return; }
+  if (view === 'keys') { loadKeys(); return; }
+  if (view === 'config' || view === 'security') { loadConfig(); return; }
+  if (view === 'logs') { loadLogs(); return; }
+  if (view === 'usage') { loadUsage(); return; }
+  if (view === 'packages') { loadPackages(); loadCreditTrend(); return; }
+  if (view === 'channel') { loadChannelHealth(); chStartAuto(); return; }
+  if (view === 'taskscenter') { reattachQueueView(); }
+}
 function go(v) {
   const sub = canonicalSubview(v);
   const ws = VIEW_WORKSPACE[sub] || 'overview';
@@ -763,16 +779,7 @@ function go(v) {
   }
   if ($('ttl')) $('ttl').textContent = TITLES[sub] || WORKSPACES[ws].title;
   document.title = (TITLES[sub] || WORKSPACES[ws].title) + ' · WorkBuddy2API';
-  if (authed && (view === 'overview' || view === 'accounts')) loadOverview({ quiet: true });
-  if (authed && view === 'accounts') loadCompensation();
-  if (view === 'models') mdOnEnter();
-  if (view === 'keys') loadKeys();
-  if (view === 'config' || sub === 'security') loadConfig();
-  if (view === 'logs') loadLogs();
-  if (view === 'usage') loadUsage();
-  if (view === 'packages') { loadPackages(); loadCreditTrend(); }
-  if (view === 'channel') { loadChannelHealth(); chStartAuto(); }
-  if (view === 'taskscenter') reattachQueueView();
+  if (authed) loadCurrentSubview();
   setTimeout(() => { markScrollables(); }, 30);
 }
 async function navigate(ws, sub, push) {
@@ -4571,6 +4578,7 @@ $('btnCfgReload').onclick = async () => {
   if (cfgDirty && !(await askConfirm({
     title: '放弃未保存修改',
     confirmText: '放弃修改',
+    danger: true,
     body: '当前有 ' + cfgDirty + ' 项修改尚未保存，继续将丢弃这些修改并重新读取配置。'
   }))) return;
   loadConfig();
@@ -5355,6 +5363,24 @@ if ($('compList')) $('compList').addEventListener('click', async e => {
 if ($('btnCompRefresh')) $('btnCompRefresh').onclick = () => triggerCompensationScan($('btnCompRefresh'));
 if ($('btnCompCheck')) $('btnCompCheck').onclick = () => triggerCompensationScan($('btnCompCheck'));
 
+const ACCOUNT_BATCH_ACTIONS = [
+  ['检查补偿', 'btnCompCheck'],
+  ['同步昵称', 'btnNickSync'],
+  ['全部签到', 'btnCheckinAll'],
+  ['旅行巡检', 'btnTravelAll'],
+  ['活跃上报', 'btnActivityAll'],
+  ['全部保活', 'btnKeepaliveAll'],
+];
+if ($('btnAccBatch') && window.WBControls && typeof WBControls.menu === 'function') {
+  $('btnAccBatch').addEventListener('click', () => {
+    WBControls.menu($('btnAccBatch'), ACCOUNT_BATCH_ACTIONS.map(([label, id]) => ({
+      label,
+      onPick: () => { const target = $(id); if (target) target.click(); },
+    })));
+  });
+  document.body.classList.add('batch-menu-ready');
+}
+
 if ($('btnCompClaimAll')) $('btnCompClaimAll').onclick = async () => {
   const b = $('btnCompClaimAll');
   const done = setBusy(b);
@@ -5405,17 +5431,10 @@ function refreshVisible() {
 function start() {
   authed = true;
   lastRefreshAt = Date.now();
-  if (view === 'overview' || view === 'accounts') {
-    loadOverview(true);
-    if (view === 'accounts') loadCompensation(); // 补偿状态只在账号页首次进入时查询
-  }
+  // 登录完成后再按当前 hash 拉起视图数据；深链不能在未鉴权阶段提前请求。
+  loadCurrentSubview();
   if (refTimer) clearInterval(refTimer);
   refTimer = setInterval(refreshVisible, 5000);
-  // 会话过期/重登后 stopTimers() 会清掉视图级定时器；当前视图若还在任务中心 /
-  // 密钥 / 配置，重新挂上，避免要切一次视图才恢复自动刷新。
-  if (view === 'taskscenter') { try { reattachQueueView(); } catch (e) { /* TDZ/测试桩 */ } }
-  if (view === 'keys') { try { loadKeys(); } catch (e) { /* TDZ/测试桩 */ } }
-  if (view === 'config') { try { loadConfig(); } catch (e) { /* TDZ/测试桩 */ } }
   syncAuthUi();
 }
 function stopTimers() {

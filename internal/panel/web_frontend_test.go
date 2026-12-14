@@ -18,9 +18,8 @@ func TestWebPanelRoutesAndAssets(t *testing.T) {
 		path string
 		want string
 	}{
-		{"/panel/", `<script src="app.js"></script>`},
-		{"/panel/preview/", "app-shell"},
-		{"/panel/preview/", "workspace-overview"},
+		{"/panel/", "app-shell"},
+		{"/panel/", "workspace-overview"},
 		{"/panel/classic/", `<script src="app.js"></script>`},
 		{"/panel/assets/styles/tokens.css", `--accent: #b4512b`},
 		{"/panel/assets/styles/tokens.css", `@font-face`},
@@ -30,6 +29,7 @@ func TestWebPanelRoutesAndAssets(t *testing.T) {
 		{"/panel/assets/styles/pages.css", `@layer pages`},
 		{"/panel/assets/js/routes.js", "parseRoute"},
 		{"/panel/assets/js/core/router.js", "routeHash"},
+		{"/panel/assets/js/theme-init.js", "wb2api.theme"},
 		{"/panel/assets/js/pages/overview.js", "renderTrendChart"},
 	} {
 		rec := httptest.NewRecorder()
@@ -69,10 +69,11 @@ func TestWebPanelRoutesAndAssets(t *testing.T) {
 	}
 }
 
-func TestWebPanelRedirectsClassicAssetsAndETags(t *testing.T) {
+func TestWebPanelRedirectsAndClassicAssets(t *testing.T) {
 	p := newTestPanel()
 	for _, tc := range []struct{ path, want string }{
-		{"/panel/preview", "/panel/preview/"},
+		{"/panel/preview", "/panel/"},
+		{"/panel/preview/", "/panel/"},
 		{"/panel/classic", "/panel/classic/"},
 	} {
 		rec := httptest.NewRecorder()
@@ -97,7 +98,7 @@ func TestWebPanelRedirectsClassicAssetsAndETags(t *testing.T) {
 	if _, ok := p.webAssetMeta("styles\\..\\index.html"); ok {
 		t.Fatal("web asset backslash traversal must be rejected")
 	}
-	for _, path := range []string{"/panel/", "/panel/preview/", "/panel/classic/"} {
+	for _, path := range []string{"/panel/", "/panel/classic/"} {
 		rec := httptest.NewRecorder()
 		p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		etag := rec.Header().Get("ETag")
@@ -142,10 +143,15 @@ func TestNewIndexRetainsClassicIDs(t *testing.T) {
 func TestWebIndexSecurityShape(t *testing.T) {
 	p := newTestPanel()
 	rec := httptest.NewRecorder()
-	p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panel/preview/", nil))
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panel/", nil))
 	body := rec.Body.String()
 	if !strings.Contains(body, `type="module" src="/panel/assets/js/app.js"`) {
 		t.Fatal("new panel must load app.js as a module")
+	}
+	themeAt := strings.Index(body, `src="/panel/assets/js/theme-init.js"`)
+	styleAt := strings.Index(body, `rel="stylesheet"`)
+	if themeAt < 0 || styleAt < 0 || themeAt > styleAt {
+		t.Fatal("theme-init.js must load before stylesheets")
 	}
 	if !strings.Contains(body, `href="#overview"`) {
 		t.Fatal("new panel must use canonical #overview hash")
@@ -161,6 +167,9 @@ func TestWebIndexSecurityShape(t *testing.T) {
 	}
 	if !strings.Contains(body, `id="loginVeil"`) || !strings.Contains(body, `id="cfgForm"`) || !strings.Contains(body, `id="accBody"`) {
 		t.Fatal("new panel missing core compatibility ids")
+	}
+	if !strings.Contains(body, `id="btnAccBatch"`) || !strings.Contains(body, `class="xs batch-secondary"`) {
+		t.Fatal("new panel missing mobile batch-action contract")
 	}
 }
 
@@ -178,10 +187,58 @@ func TestNewPanelMobileAndFocusContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"aria-expanded", "ArrowDown", "ArrowUp"} {
+	for _, want := range []string{"aria-expanded", "ArrowDown", "ArrowUp", "confirmCopy", "opts.danger ? no : yes", "getBoundingClientRect().height"} {
 		if !strings.Contains(string(controls), want) {
 			t.Errorf("controls.js missing %q", want)
 		}
+	}
+}
+
+func TestNewPanelHydratesAfterAuth(t *testing.T) {
+	app, err := os.ReadFile("web/assets/js/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(app)
+	helperAt := strings.Index(text, "function loadCurrentSubview()")
+	goAt := strings.Index(text, "function go(v)")
+	if helperAt < 0 || goAt < helperAt {
+		t.Fatal("loadCurrentSubview helper missing or misplaced")
+	}
+	helper := text[helperAt:goAt]
+	for _, want := range []string{
+		"if (!authed) return",
+		"view === 'overview'",
+		"view === 'accounts'",
+		"view === 'usage'",
+		"view === 'packages'",
+		"view === 'channel'",
+		"view === 'models'",
+		"view === 'logs'",
+		"view === 'keys'",
+		"view === 'config'",
+		"view === 'security'",
+		"view === 'taskscenter'",
+	} {
+		if !strings.Contains(helper, want) {
+			t.Errorf("loadCurrentSubview missing %q", want)
+		}
+	}
+	goEnd := strings.Index(text[goAt:], "async function navigate")
+	if goEnd < 0 {
+		t.Fatal("navigate() missing")
+	}
+	goBlock := text[goAt : goAt+goEnd]
+	if !strings.Contains(goBlock, "if (authed) loadCurrentSubview();") {
+		t.Fatal("go() must hydrate only after auth")
+	}
+	startAt := strings.Index(text, "function start()")
+	stopAt := strings.Index(text, "function stopTimers()")
+	if startAt < 0 || stopAt < startAt {
+		t.Fatal("start()/stopTimers() missing or misplaced")
+	}
+	if !strings.Contains(text[startAt:stopAt], "loadCurrentSubview();") {
+		t.Fatal("start() must hydrate the current deep link after login")
 	}
 }
 
@@ -191,7 +248,7 @@ func TestNewPanelJSSyntax(t *testing.T) {
 		t.Skip("node not available")
 	}
 	files := []string{
-		"app.js", "routes.js", "overview.js", "ui.js", "controls.js",
+		"app.js", "routes.js", "overview.js", "ui.js", "controls.js", "theme-init.js",
 		"core/dom.js", "core/format.js", "core/router.js", "core/api.js", "components/toast.js",
 		"components/shell.js", "pages/overview.js", "pages/accounts.js",
 		"pages/observability.js", "pages/system.js", "charts/trend.js",
@@ -285,6 +342,8 @@ func TestWebV7RealmColorsAndAccountLayout(t *testing.T) {
 	}
 	pages := read("styles/pages.css")
 	for _, want := range []string{
+		"min-height: 120px;",
+		".ctx-pop button { min-height: 44px; }",
 		"position: static;",
 		".acct-pane .acc.pool.compact th:last-child {",
 		"position: sticky;",
@@ -300,7 +359,7 @@ func TestWebV7RealmColorsAndAccountLayout(t *testing.T) {
 		}
 	}
 	responsive := read("styles/responsive.css")
-	for _, want := range []string{"grid-row: 2;", "grid-row: 4;", ".switch input[type=\"checkbox\"] {", "min-height: 22px;"} {
+	for _, want := range []string{"grid-row: 2;", "grid-row: 4;", ".switch input[type=\"checkbox\"] {", "min-height: 22px;", "body.batch-menu-ready .acct-actions .batch-secondary", "#btnAccBatch"} {
 		if !strings.Contains(responsive, want) {
 			t.Errorf("responsive.css missing %q", want)
 		}
@@ -310,6 +369,11 @@ func TestWebV7RealmColorsAndAccountLayout(t *testing.T) {
 		`grp-badge realm-`,
 		"function realmBadge(realm, label)",
 		`realm-tag realm-global`,
+		"function loadCurrentSubview()",
+		"ACCOUNT_BATCH_ACTIONS",
+		"batch-menu-ready",
+		"title: '放弃未保存修改'",
+		"danger: true",
 	} {
 		if !strings.Contains(app, want) {
 			t.Errorf("app.js missing %q", want)

@@ -25,6 +25,8 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnAdd 
   .topbar .icon, .topbar button, .mobile-workspace-picker select { min-width: 44px; min-height: 44px; }
   .nav-auth-actions button { min-height: 44px; }
   .fbar button, .acct-actions button, .row-actions button, .account-drawer .drawer-actions button { min-height: 44px; }
+  body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
+  body.batch-menu-ready .acct-actions #btnAccBatch { display: inline-flex; }
   .acc.pool tbody tr > td.acts button { min-height: 44px !important; }
   input, select, textarea { min-height: 44px; }
   .switch input[type="checkbox"] {
@@ -97,7 +99,7 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnAdd 
   .acct-split { padding: 0; }
   .acct-bar { padding: 12px 14px; }
   .acct-actions { width: 100%; margin-left: 0; }
-  .acct-actions button { flex: 1 1 auto; min-height: 38px; }
+  .acct-actions button { flex: 1 1 auto; min-height: 44px; }
   .fbar { padding: 10px 14px; }
   .fbar > input[type="search"], .fbar > input[type="text"] { flex-basis: 100%; }
   .fbar-end { width: 100%; margin-left: 0; }
@@ -109,9 +111,6 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnAdd 
 }
 @media (max-width: 420px) {
   .topbar #btnAdd { min-width: 0; padding: 0 8px; font-size: 11px; }
-  .ledger-strip, .stats, .kpis { grid-template-columns: 1fr; }
-  .ledger-strip .metric:nth-child(n), .stat:nth-child(n), .kpis > *:nth-child(n) { border-right: 0; border-top: 1px solid var(--rule); }
-  .ledger-strip .metric:first-child, .stat:first-child, .kpis > *:first-child { border-top: 0; }
   .acc.pool tbody tr > td.who { grid-column: 1 / 13; grid-row: 1; }
   .acc.pool tbody tr > td:nth-child(3) { grid-column: 1 / 13; grid-row: 2; justify-content: flex-start; }
   .acc.pool tbody tr > td.cred { grid-column: 1 / 13; grid-row: 3; }
@@ -131,6 +130,7 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnAdd 
 
 /* Mobile top-level workspace switch: native control, no custom sheet. */
 .mobile-workspace-picker { display: none; }
+#btnAccBatch { display: none; }
 @media (max-width: 700px) {
   .mobile-workspace-picker { display: inline-flex; align-items: center; margin-left: auto; }
   .mobile-workspace-picker select {

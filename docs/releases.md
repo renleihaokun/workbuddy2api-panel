@@ -22,6 +22,16 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.48.0-panel（v7 默认入口切换）
+
+- **版本**：`appVersion = "1.48.0-panel"`，目标 tag `v1.48.0`。
+- **性质**：面板入口切换版本，**不是**重要迁移版本；不改 `/panel/api/*`、配置字段、鉴权行为、`auths/`、`data/` 或磁盘格式。
+- **默认入口**：`/panel/` 输出 v7；`/panel/preview` 与 `/panel/preview/` 以 308 重定向到 `/panel/`；`/panel/classic/` 保留一个发布周期，供同二进制回退。
+- **交互收口**：登录完成后按当前 hash 重新加载深链页面；`theme-init.js` 在 CSS 前恢复手动锁定主题；320–420px 的 KPI 保持两列，无数据图表缩短空白，账号池把次要批量动作收进「批量操作」菜单。
+- **可访问性**：危险确认框默认聚焦「取消」，补充确认描述关联、菜单状态和移动端 44px 触控目标。
+- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag/Release，并按单文件流程部署 oci。部署前备份 `auths/`、`data/`、`config.json`；若需回退，替换上一版二进制，或临时访问 `/panel/classic/`。
+- **验证**：路由契约、深链登录恢复、主题首屏、320/390/768/1024/1180/1440 视口、浅/深色、键盘焦点、`node --check`、`node --test internal/panel/web_tests/*.test.mjs`、`go test ./...`、`go vet ./...`、`node scripts/check-docs.js`，以及 linux-amd64 构建物版本串与 checksum。
+
 ## 1.47.2-panel（账号池内部滚动表头修复）
 
 - **版本**：`appVersion = "1.47.2-panel"`，tag `v1.47.2`。

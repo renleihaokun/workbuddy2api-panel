@@ -423,7 +423,7 @@ func (p *Panel) Logs() *Ring { return p.logs }
 func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/{$}", p.index)
 	p.mux.HandleFunc("GET /panel/preview", p.previewRedirect)
-	p.mux.HandleFunc("GET /panel/preview/{$}", p.previewIndex)
+	p.mux.HandleFunc("GET /panel/preview/{$}", p.previewRedirect)
 	p.mux.HandleFunc("GET /panel/classic", p.classicRedirect)
 	p.mux.HandleFunc("GET /panel/classic/{$}", p.classicIndex)
 	p.mux.HandleFunc("GET /panel/assets/{path...}", p.webAsset)

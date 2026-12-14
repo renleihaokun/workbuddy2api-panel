@@ -26,6 +26,7 @@ gofmt -l cmd internal
 go vet ./...
 go test ./...
 node --check internal/panel/web/assets/js/app.js
+node --check internal/panel/web/assets/js/theme-init.js
 node --check internal/panel/web/assets/js/routes.js
 node --check internal/panel/web/assets/js/pages/overview.js
 node --check internal/panel/web/assets/js/core/api.js
@@ -58,9 +59,9 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o credit ./cmd/credit
 
 - 无构建链：新版位于 `internal/panel/web/`，使用原生 ES Modules；`core/` 管 API/路由/DOM/格式化，`components/` 管壳层/反馈/抽屉，`pages/` 按工作区组织，`charts/` 手写 SVG。CSS 按 `layers / legacy / tokens / base / layout / components / pages / responsive` 拆分，全部通过 `go:embed` 打包。
 - 手机 / 平板断点为 **1000px**：`responsive.css`、`ui.js` 和日志页签 `matchMedia` 必须一致；移动端字段标签由 `ui.js` 的 MutationObserver 维护。
-- 预览阶段 `/panel/preview/` 是新版；`/panel/` 仍由 classic 承接，验收后把 `internal/panel/index.go` 的 `newPanelDefault` 改为 `true`。`/panel/classic/` 始终保留旧版回退。
+- `/panel/` 是 v7 默认入口；`/panel/preview/` 以 308 兼容到 `/panel/`，`/panel/classic/` 保留一个发布周期用于回退。主题首屏由 `theme-init.js` 在 CSS 前设置，避免手动锁定主题时闪烁。
 - 禁止内联事件处理器；CSP 为同源脚本。
-- 改视觉后跑 `node --check` 与 `go test ./internal/panel`；涉及布局时至少检查 320 / 768 / 1000 / 1001 / 1440。
+- 改视觉后跑 `node --check` 与 `go test ./internal/panel`；涉及布局时至少检查 320 / 390 / 768 / 1000 / 1001 / 1440，并确认 320–420px 的 KPI 仍为两列。
 - `docs/ui-v*` 是历史视觉归档，不是当前设计令牌的事实来源。
 
 ## 配置与文档

@@ -6,6 +6,7 @@
 <meta name="description" content="WorkBuddy2API 控制台：账号池、用量、积分构成、任务中心、模型档位与运行配置">
 <title>总览 · WorkBuddy2API</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23B4512B'/%3E%3Cpath d='M7 10h18M7 16h12M7 22h18M19 13l4 4 4-7' fill='none' stroke='%23FBF8F2' stroke-width='2' stroke-linecap='square'/%3E%3C/svg%3E">
+<script src="/panel/assets/js/theme-init.js"></script>
 <link rel="stylesheet" href="/panel/assets/styles/layers.css">
 <link rel="stylesheet" href="/panel/assets/styles/legacy.css">
 <link rel="stylesheet" href="/panel/assets/styles/legacy-mobile.css">
@@ -188,12 +189,13 @@
           </span>
           <div class="acct-actions">
             <button class="xs" id="btnRemarks" title="编辑本机账号备注（只存 localStorage，不写回服务器）">备注</button>
-            <button class="xs" id="btnCompCheck" title="串行检查全池 CN 个人号是否有待领官方补偿（国际版 / 企业版无补偿体系）">检查补偿</button>
-            <button class="xs" id="btnNickSync" title="串行同步账号昵称（CN + Global，跳过 24h 内已同步过的账号）">同步昵称</button>
-            <button class="xs" id="btnCheckinAll" title="CN 账号签到；国际版无签到体系，自动跳过（串行防探测）">全部签到</button>
-            <button class="xs" id="btnTravelAll" title="CN 账号猫猫旅行巡检；国际版自动跳过（串行防探测）">旅行巡检</button>
-            <button class="xs" id="btnActivityAll" title="CN 与 Global 账号都会上报（串行防探测）">活跃上报</button>
-            <button class="xs" id="btnKeepaliveAll" title="全池 token 保活，含国际版（仅刷临期，串行）">全部保活</button>
+            <button class="xs" id="btnAccBatch" aria-haspopup="menu" aria-expanded="false" title="打开批量账号操作">批量操作</button>
+            <button class="xs batch-secondary" id="btnCompCheck" title="串行检查全池 CN 个人号是否有待领官方补偿（国际版 / 企业版无补偿体系）">检查补偿</button>
+            <button class="xs batch-secondary" id="btnNickSync" title="串行同步账号昵称（CN + Global，跳过 24h 内已同步过的账号）">同步昵称</button>
+            <button class="xs batch-secondary" id="btnCheckinAll" title="CN 账号签到；国际版无签到体系，自动跳过（串行防探测）">全部签到</button>
+            <button class="xs batch-secondary" id="btnTravelAll" title="CN 账号猫猫旅行巡检；国际版自动跳过（串行防探测）">旅行巡检</button>
+            <button class="xs batch-secondary" id="btnActivityAll" title="CN 与 Global 账号都会上报（串行防探测）">活跃上报</button>
+            <button class="xs batch-secondary" id="btnKeepaliveAll" title="全池 token 保活，含国际版（仅刷临期，串行）">全部保活</button>
           </div>
         </div>
         <div class="fbar acct-fbar" id="accFilterBar">

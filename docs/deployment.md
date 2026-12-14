@@ -157,6 +157,6 @@ python3 scripts/migrate_tz.py <data-dir> --apply  # 先停服后再执行
 - [ ] Release 包含 `checksums.txt`，本地已校验。
 - [ ] 已确认服务器使用的服务名 / 二进制路径。
 - [ ] 若配置了并网灾备机，确认其按当前运维约定停机待命或已对齐目标版本与回滚基线（单机运行则跳过）。
-- [ ] 已备份 `auths/`、`data/state.json`、`config.json`（或确认现有备份可用）。
+- [ ] 已备份 `auths/`、完整 `data/`、`config.json`（或确认现有备份可用）。
 - [ ] 干跑通过；正式执行后 `deploy-last-status` 为 `SUCCESS`。
 - [ ] 回滚路径已验证（至少知道上一版本 tag / 备份二进制位置）。

@@ -55,7 +55,8 @@ import (
 // 1.47.0-panel 重构为编辑式数据账本：四工作区、行详情、预览/classic 路由。
 // 1.47.1-panel 修复账号池 CN/Global 域色、单域/窄屏列布局与移动端操作列重叠。
 // 1.47.2-panel 修复账号池内部滚动后右侧操作表头脱离、正文列与表头错位。
-const appVersion = "1.47.2-panel"
+// 1.48.0-panel 将 v7 编辑式账本切为默认入口，补深链恢复、首屏主题与移动端收口。
+const appVersion = "1.48.0-panel"
 
 // configSaveMu 串行化面板并发保存，避免两个标签页各自基于旧文件合并后互相覆盖。
 var configSaveMu sync.Mutex

@@ -1136,13 +1136,15 @@ func TestChatModelForbiddenByAccountTypeReturns400(t *testing.T) {
 }
 
 func TestModelsEndpoint(t *testing.T) {
-	// 动态目录缓存是进程级全局状态：shuffle 下前面的用例可能留下 lastFail/ids，
-	// 这里显式清空，保证本用例仍走真实拉取路径而不是命中负缓存。
-	dynamicModelsCache.Lock()
-	dynamicModelsCache.ids = nil
-	dynamicModelsCache.fetched = time.Time{}
-	dynamicModelsCache.lastFail = time.Time{}
-	dynamicModelsCache.Unlock()
+	// 这里只验证 /v1/models 的响应形状和 ID 前缀；动态拉取由 TestModelsDynamic
+	// 的 fake upstream 覆盖。不要让单测依赖真实上游目录，否则 CI 会被网络/401 卡住。
+	presetDynamicModels(t, []upstream.ModelInfo{
+		{ID: "glm-5.2"},
+		{ID: "glm-5.3"},
+		{ID: "deepseek-v4.1-flash"},
+		{ID: "hy3"},
+		{ID: "kimi-k3"},
+	})
 	h := NewHandler(Config{Pool: testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}), Upstream: upstream.New()})
 	req := httptest.NewRequest("GET", "/v1/models", nil)
 	rec := httptest.NewRecorder()

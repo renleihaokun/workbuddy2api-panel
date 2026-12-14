@@ -1128,8 +1128,8 @@ http://127.0.0.1:7863/panel/
 **资源与路由**
 
 - 新前端位于 internal/panel/web/，使用零构建原生 ES Modules：`core/`（API/路由/DOM/格式化）、`components/`、`pages/`、`charts/` 分层；CSS 按 `layers / legacy / tokens / base / layout / components / pages / responsive` 拆分，全部通过 `go:embed` 打包。`ui.js` 负责移动端表格字段标签、抽屉焦点和图表可读性。
-- 静态资源经 go:embed 打包；严格 CSP 新增 font-src 'self'，不请求外部字体、图标或 CDN。
-- 预览阶段访问 `/panel/preview/` 查看 v7；`/panel/` 暂时继续由 classic 承接，验收后再切换。旧面板同时保留在 `/panel/classic/` 一个发布周期，用于回滚。
+- 静态资源经 go:embed 打包；严格 CSP 新增 font-src 'self'，不请求外部字体、图标或 CDN。`theme-init.js` 在样式表之前恢复手动锁定的主题，避免深色首屏闪白。
+- v7 是 `/panel/` 默认入口；旧的 `/panel/preview/` 以 308 重定向到 `/panel/`，`/panel/classic/` 保留一个发布周期用于回滚。
 - 详细设计决策、路由映射和合成数据截图见 [docs/ui-v7/README.md](docs/ui-v7/README.md)。
 
 ### 手机端（≤1000px）
@@ -1221,7 +1221,7 @@ python3 scripts/tps-report.py --dir data/request-logs \
 
 账号运维操作均落到池既有入口（`Revive`/`Disable`/`Remove` 等），与 `/status` 观测口径一致。
 
-**静态资源缓存协商**：新版 `web/index.html`、`web/assets/js/*`、`web/assets/styles/*` 与字体文件都带内容哈希算出的 `ETag` 与 `Cache-Control: no-cache`——它们经 go:embed 随二进制变化，若不带缓存头，浏览器会做启发式缓存，**升级后仍在跑旧的 app.js**（表现为"后端已改、页面按钮还是老行为 / 接口 404"，只能靠清缓存恢复）。内容没变时回 304，开销可忽略。`/panel/classic/` 保留同一套经典资源协商。
+**静态资源缓存协商**：v7 的 `web/index.html`、`web/assets/js/*`、`web/assets/styles/*` 与字体文件都带内容哈希算出的 `ETag` 与 `Cache-Control: no-cache`——它们经 go:embed 随二进制变化，若不带缓存头，浏览器会做启发式缓存，**升级后仍在跑旧的 app.js**（表现为"后端已改、页面按钮还是老行为 / 接口 404"，只能靠清缓存恢复）。内容没变时回 304，开销可忽略。`/panel/classic/` 保留同一套经典资源协商。
 
 **安全响应头**：面板页面与全部 `/panel/api/*` 响应统一带 `Content-Security-Policy`（`default-src 'none'`，脚本仅同源，`frame-ancestors 'none'` 禁嵌套）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 等；面板 API 额外 `Cache-Control: no-store`。前端脚本独立为同源 ES Modules（`web/assets/js/*`，经典回退仍为 `app.js`），不含内联脚本与内联事件处理器（`index.html` 里禁止出现 `on*=`，由 `TestIndexHTMLNoInlineEventHandler` 守着——被 CSP 静默拦掉的内联处理器表现为「点了没反应」，登录表单上那个还会让回车触发整页重载）。
 

@@ -1,6 +1,6 @@
 # 面板视觉与交互 v7：编辑式数据账本
 
-> **文档性质**：当前设计与交互记录（快照，2026-12-13）。当前行为以 `internal/panel/web/*`、根 README 和代码为准。
+> **文档性质**：当前设计与交互记录（快照，2026-12-14）。v7 已是默认面板；当前行为以 `internal/panel/web/*`、根 README 和代码为准。
 > 截图使用合成数据（19 个账号、长邮箱、冷却/暂停/禁用/企业版、28 个到期批次、真实量级的请求与 token），不含真实账号、UID、凭证或请求正文。
 
 ## 为什么重做
@@ -14,7 +14,7 @@ v7 不是换皮，而是把壳层、信息架构和视觉语言一起重做：
 - 账号池首屏只保留主列，详细用量与运维信息进入行详情抽屉。
 - 使用原生表单控件，删除自定义下拉/日期选择器层。
 - 页面资源改为零构建原生 ES Modules（`core / components / pages / charts`）+ 使用 cascade layers 拆分 CSS，不再把桌面样式塞进 HTML；`ui.js` 承接移动端表格字段标签、抽屉焦点和图表可读性。
-- 预览阶段 `/panel/preview/` 使用新版，`/panel/` 仍由 classic 承接；验收后把 `newPanelDefault` 切换为 `true`，旧面板保留在 `/panel/classic/` 一个发布周期。
+- `/panel/` 使用 v7；旧的 `/panel/preview/` 以 308 重定向到默认入口，`/panel/classic/` 保留一个发布周期用于回退。
 
 ## 视觉语言
 
@@ -51,21 +51,22 @@ v7 不是换皮，而是把壳层、信息架构和视觉语言一起重做：
 - `prefers-reduced-motion` 下所有动画压到 0.01ms。
 - 移动端使用顶部工作区切换 + 抽屉导航，二级页面横向标签。
 - 触控目标按 44px 设计；320px 视口不横向溢出。
+- 320–420px 的 KPI 保持两列；无数据图表缩短空白；账号池把次要批量动作收进「批量操作」菜单，危险确认默认聚焦取消。
 
 ## 截图
 
 | 文件 | 场景 |
 |---|---|
-| [overview-1440-light.png](overview-1440-light.png) | 1440×900 浅色总览（合成数据） |
-| [overview-1440-dark.png](overview-1440-dark.png) | 1440×900 深色总览 |
-| [accounts-1440-light.png](accounts-1440-light.png) | 1440×900 账号池 CN / Global 双栏 |
-| [account-detail-1440-light.png](account-detail-1440-light.png) | 账号行详情抽屉 |
-| [accounts-390-light.png](accounts-390-light.png) | 390×844 手机账号池 |
-| [overview-390-light.png](overview-390-light.png) | 390×844 手机总览 |
+| [overview-1440-light.png](overview-1440-light.png) | 1440 宽浅色总览（全页，合成数据） |
+| [overview-1440-dark.png](overview-1440-dark.png) | 1440 宽深色总览（全页） |
+| [accounts-1440-light.png](accounts-1440-light.png) | 1440 宽账号池 CN / Global 双栏（全页） |
+| [account-detail-1440-light.png](account-detail-1440-light.png) | 1440×900 账号行详情抽屉 |
+| [accounts-390-light.png](accounts-390-light.png) | 390 宽手机账号池（全页） |
+| [overview-390-light.png](overview-390-light.png) | 390 宽手机总览（全页） |
 
 ## 验证
 
-- `node --check internal/panel/web/assets/js/app.js`、`core/*.js`、`components/*.js`、`pages/*.js`、`charts/*.js`
+- `node --check internal/panel/web/assets/js/app.js`、`theme-init.js`、`core/*.js`、`components/*.js`、`pages/*.js`、`charts/*.js`
 - `node --test internal/panel/web_tests/*.test.mjs`
 - `go test ./internal/panel`
 - `go test ./...` / `go vet ./...`
