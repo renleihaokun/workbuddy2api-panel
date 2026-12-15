@@ -180,7 +180,7 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 | ⏰ **定时任务** | 签到（09/21 点，末尾自动跑**连登管家**：兑换已解锁档位 + 抽完抽奖次数）+ 活跃上报（10 点，点亮连登 / 解锁领养 + streak 自检）+ 猫猫旅行（09/21 点，独立排程）+ token 保活（22 点）+ 夜猫子（23 点）+ 成长任务队列（01 点），六类独立开关；另有分钟级余额刷新与补领清扫 |
 | ⚡ **流式 + 非流式** | 出站强制 `stream:true`；SSE 帧按规范白名单重建；非流式由本地聚合为单响应 |
 | 🧠 **推理模型兼容** | DeepSeek 思维链注入（`thinking.type=enabled` + 默认档）、`reasoning_content` 多轮回填、effort 档位自动降级 |
-| 🔍 **联网搜索** | 三种协议入口：`POST /v1/search/messages`（Anthropic Messages 兼容，支持 `x-api-key`）、`POST /v1/search`（上游原文结构）与 `POST /v1/tools/search`（DeepSeek Search 兼容）；复用账号池选号 / 在途租约 / token 刷新 / 错误冷却，默认 CN，可自动回退 Global；面板用量页独立显示搜索请求 / 失败 / 成功率 / 延迟 |
+| 🔍 **联网搜索与抓取** | 搜索三入口：`POST /v1/search/messages`（Anthropic Messages 兼容，支持 `x-api-key`）、`POST /v1/search`（上游原文结构）与 `POST /v1/tools/search`（DeepSeek Search 兼容）；抓取双入口：`POST /v1/tools/fetch` / `POST /v1/fetch`（DeepSeek Fetch 兼容，走上游 `/agenttool/v1/webfetch`）；复用账号池选号 / 在途租约 / token 刷新 / 错误冷却，默认 CN，可自动回退 Global；面板用量页独立显示搜索请求 / 失败 / 成功率 / 延迟 |
 | 💬 **系统提示词体系** | 默认 `passthrough` 透传客户端 system（保留 DSH / Claude Code 原生指令）；可选 `custom` 替换、`append` 追加；撞 11-128 通道校验时把 system 搬进 user 角色单次重试，`passthrough` / `append` 遇内容策略拦截自动降级 |
 | 🧩 **DSH 提示词兼容** | DSH 的 system 身份句被上游 `11-128` 拦截时：system / assistant 整句脱敏 + system→user 搬移重试一次；user / tool 逐字原样，不影响讨论错误码与仓库文档 |
 | 🗑️ **指纹脱敏** | 出站请求体黑名单指纹**整句**清洗（Claude Code / Codex / DSH 身份句 / 审查插件提示词）；**只作用于 system / developer / assistant 消息**，user 与 tool 消息逐字原样 |
@@ -530,6 +530,12 @@ curl -s http://localhost:7863/v1/tools/search \
   -H "Authorization: Bearer your-api-key" \
   -H "Content-Type: application/json" \
   -d '{"query":"OpenAI 最新模型","count":5}'
+
+# DeepSeek Fetch 兼容形态（抓取网页正文，走上游 /agenttool/v1/webfetch）
+curl -s http://localhost:7863/v1/tools/fetch \
+  -H "Authorization: Bearer your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://example.com/article"}'
 ```
 
 ## 配置说明
@@ -982,9 +988,10 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 
 ## 搜索端点与余额刷新
 
-### 联网搜索（三种协议）
+### 联网搜索与抓取（五种协议入口）
 
-三个入口共享同一条上游 `/agenttool/v1/search`、同一套账号池和 1 MiB 请求体安全网；
+三个搜索入口共享上游 `/agenttool/v1/search`，两个抓取入口共享上游
+`/agenttool/v1/webfetch`；所有入口复用同一套账号池和 1 MiB 请求体安全网，
 区别只在客户端 wire 协议。
 
 #### `POST /v1/search/messages`（Anthropic Messages 兼容）
@@ -1057,18 +1064,36 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 
 - `query` 为 1–128 个 Unicode 字符；`count` 范围为 1–50，未传时默认 10，显式 `0` 会返回 `400`，实际仍受上游约 10 条上限约束。
 - `ori_question` / `localization` 是 DeepSeek wire 字段，但上游 `/agenttool/v1/search` 没有原始问题重排和地域参数；非空值明确返回 `400 unsupported_parameter`，空 `ori_question` 仍按非法请求返回 `400`，不会静默忽略。
-- `need_content=true` 需要上游未提供的全文抓取能力，明确返回 `400 unsupported_parameter`；可使用返回的 `summary` / `snippet`。
+- `need_content=true` 不在此搜索入口实现，明确返回 `400 unsupported_parameter`；需要整页正文请调用 `POST /v1/tools/fetch` 或 `POST /v1/fetch`（上游 `/agenttool/v1/webfetch`），搜索响应本身仍可使用 `summary` / `snippet`。
 - 响应固定为 `{"results":[...]}`，每条包含 `rerank_score / title / url / snippet / summary / content / site_name / site_icon / date / authority`。
 - 上游卡片没有 URL 时，会用 Bing 查询链接 `.../search?q=<query>#card-N` 作为可点击落点，避免 DeepSeek 客户端丢弃整条卡片。
+
+#### `POST /v1/tools/fetch` / `POST /v1/fetch`（DeepSeek Fetch 兼容）
+
+两条路径等价，均调用上游 `POST {chatBase}/agenttool/v1/webfetch`，请求体上限 1 MiB，
+鉴权使用 `Authorization: Bearer <secret>`（与 DeepSeek 搜索相同的错误信封）。
+
+```json
+{"url":"https://example.com/article"}
+```
+
+- `url` 必填，1–8192 个 Unicode 字符，必须为带 host 的 http/https 绝对地址，且不能携带用户名/密码。
+- 只支持 `url` 与网关扩展 `realm` / `model`（用于选域）；出现 `prompt`、`max_length`、`timeout`、`format`、`model_name` 时明确返回 `400 unsupported_parameter`，不会静默忽略。
+- 上游请求体固定为 `{"url":...,"format":"markdown","prompt":"","timeout":20,"max_length":100000}`；请求头复用搜索出站头族，并额外携带 WebFetch 专用的 `X-Wb-Uid`（UID 非空时）。
+- 单次上游调用 30s 总超时、响应体上限 4 MiB；超时立即止损返回 `504 upstream_timeout`，响应超限返回 `502 upstream_error`，均不罚号、不轮转。成功响应固定为 `{"title":"...","content":"<markdown>"}`；`title` 缺失补空串。上游 `content` 缺失、非字符串或为空时返回 `502 upstream_error`，不罚号、不轮转。
+- 上游业务码 `15021` / `15022`（目标域被路由策略拒绝 / 目标不可达）映射 `502 upstream_error` 并保留上游原文；不继续轮转同域账号，未显式选域时尝试另一域。显式 `realm` 或 `model` 域前缀禁用自动回退。
+- 抓取请求进入请求记录与请求指标，模型列显示 `WorkBuddy抓取工具`；不进入现有“联网搜索”用量统计。
 
 #### 选域、回退与错误语义
 
 - 默认使用 CN；请求体 `realm` 或 `model` 的 `cn:` / `global:` 前缀可显式选域。
 - 没有显式选域时，CN 的可重试失败耗尽后自动回退 Global；显式 `realm` / 域前缀不回退。上游明确表示渠道/模型繁忙（`upstream_busy` / `model_busy`）时按既有 fail-fast 语义不跨域放大请求。
-- 搜索错误与 chat 共用稳定状态码：模型级 `6004/6000` 为 `429 rate_limit_exceeded`，
-  `11102/11158` 为 `400 model_unavailable`，上游 5xx / 凭据耗尽为 `502`，超时为 `504`。
+- 搜索/抓取错误与 chat 共用稳定状态码：模型级 `6004/6000` 为 `429 rate_limit_exceeded`，
+  `11102/11158` 为 `400 model_unavailable`，上游 5xx / 凭据耗尽为 `502`，超时为 `504`；
+  抓取目标域被拒/不可达（`15021/15022`）为 `502 upstream_error`。
 - 搜索用量按**客户端请求**计数（重试不重复计数）：参数校验失败计失败，鉴权失败不计；
   搜索只进总量 / 域 / 账号 / 密钥 / 时序和独立搜索区块，不计模型 token、模型明细或积分。
+  抓取请求只进请求记录与请求指标，不混入搜索用量。
 
 **余额后台刷新**（`schedule.balance_refresh_enabled`，缺省开启）：每 `balance_refresh_minutes`（缺省 60，带 ±20% 抖动与夜间静默保护）分钟按 `pool.batch_concurrency`（缺省 1）与账号间随机停顿查询全部账号余额并更新池内积分（与补领清扫等批量任务共享同一进程级闸门）——两次签到时点之间 credits 保持新鲜，余额恢复的冷却账号也会自动解冻（语义同签到，但不做签到不刷 token）。面板「刷新余额」按钮为异步单飞全量刷余额；5 秒自动轮询只读内存，不打上游。
 
@@ -1163,7 +1188,7 @@ http://127.0.0.1:7863/panel/
 
 归一化会忽略 realm 前缀（`cn:` / `cn/` / `global:` / `global/`）、大小写、`.`/`_`、连续 `-` 和结尾 checkpoint 后缀（如 `-261017`），所以 `cn/deepseek-v4.1-flash` 与 `deepseek-v4-1-flash-261017` 视为一致；`economy` 仍会判为不一致。
 
-请求记录表在模型单元格下显示“实际 …”；筛选栏有“只看模型不一致”，搜索框同时匹配请求模型与实际模型。反代劣化看板的「上游模型与不一致」有两个 tab：**上游分布**（每个实际模型的请求/占比/平均 TPS/慢档占比/平均 TTFB/最近一次）和 **请求 → 实际**（只列不一致组合，含占该请求模型的比例、平均 TPS/慢档占比/平均 TTFB/最近一次）；有不一致时默认打开后者。标注率和不一致率只对 chat（+ 历史 responses）归档统计，搜索流量不进分母。
+请求记录表在模型单元格下显示“实际 …”；筛选栏有“只看模型不一致”，搜索框同时匹配请求模型与实际模型。反代劣化看板的「上游模型与不一致」有两个 tab：**上游分布**（每个实际模型的请求/占比/平均 TPS/慢档占比/平均 TTFB/最近一次）和 **请求 → 实际**（只列不一致组合，含占该请求模型的比例、平均 TPS/慢档占比/平均 TTFB/最近一次）；有不一致时默认打开后者。标注率和不一致率只对 chat（+ 历史 responses）归档统计，搜索 / 抓取流量不进分母。
 
 离线汇总：
 
@@ -1241,6 +1266,8 @@ python3 scripts/tps-report.py --dir data/request-logs \
 | `POST /v1/search/messages` | `x-api-key` 或 Bearer（启用密钥时） | Anthropic Messages 兼容搜索；1 MiB；`web_search` 工具声明、最后一条 user 文本、标准 `web_search_tool_result` / citations 响应；不支持的过滤参数明确 400 |
 | `POST /v1/search` | Bearer（启用密钥时） | 直连上游搜索原文结构；1 MiB；`query` / `max_results`，成功响应保持 `results` 等字段 |
 | `POST /v1/tools/search` | Bearer（启用密钥时） | DeepSeek Search 兼容形状；1 MiB；`query` / `count` / `ori_question` / `localization`（后两者非空时明确 400），返回 `results[]` |
+| `POST /v1/tools/fetch` | Bearer（启用密钥时） | DeepSeek Fetch 兼容抓取；1 MiB；`url`（+ 网关扩展 `realm` / `model`），返回 `{title, content}`；上游 `/agenttool/v1/webfetch` |
+| `POST /v1/fetch` | Bearer（启用密钥时） | 与 `/v1/tools/fetch` 等价的旧 baseURL / 别名路径；1 MiB |
 | `GET /status` | Bearer（启用密钥时） | 账号状态汇总 + 每账号详情（积分/冷却/熔断/在途/粘性/后台任务心跳）+ `model_locks`（按「域 + 模型」聚合的限流视图：可选 / 总数、锁定账号数、`state`、最早解锁与全池解锁时间、限流原因；无锁定为空） |
 | `GET /healthz` | 无 | 健康检查：有 healthy 且未占满账号返回 200，否则 503；响应带身份标识（见下） |
 
@@ -1256,13 +1283,13 @@ python3 scripts/tps-report.py --dir data/request-logs \
 | `401` | `invalid_api_key` | 网关 API 密钥缺失或错误 |
 | `413` | `request_too_large` | 请求体超过对应端点安全网 |
 | `429` | `rate_limit_exceeded` / `model_busy` | 可重试的限流 / 模型拥塞；优先读 `Retry-After` |
-| `502` | `upstream_credentials_exhausted` / `upstream_server_error` / `upstream_not_found` / `upstream_unavailable` | 上游凭据、服务端或网络故障；不是客户端参数错误 |
+| `502` | `upstream_credentials_exhausted` / `upstream_server_error` / `upstream_not_found` / `upstream_unavailable` / `upstream_error` | 上游凭据、服务端、网络或抓取目标失败；不是客户端参数错误 |
 | `503` | `no_healthy_account` / `upstream_busy` / `upstream_waf_blocked` | 本地暂无可用账号或上游容量 / 风控暂不可用 |
 | `504` | `upstream_timeout` | 上游超时；换号通常无益，稍后重试 |
 
 OpenAI 形状使用 `{"error":{"message","type","param","code","gateway_hint?}}`；Anthropic 搜索使用
 `{"type":"error","error":{"type","message","details":{"error_code","param","gateway_hint"}},"request_id"}`；
-DeepSeek 搜索使用标准 `error.type/param/code`，并在 `error.gateway_code` 保留网关稳定码。
+DeepSeek 搜索/抓取使用标准 `error.type/param/code`，并在 `error.gateway_code` 保留网关稳定码。
 
 模型级全池 `6004/6000` 是可重试的 `429 rate_limit_exceeded`（带最早解锁时间的 `Retry-After`），
 `11102/11158` 才是确定性的 `400 model_unavailable`；不要把前者当成客户端参数错误。
@@ -1651,7 +1678,7 @@ WB2A_AUDIT_URL=http://127.0.0.1:7863 WB2A_AUDIT_KEY=sk-xxx \
 
 ### 多图会话请求体超限怎么办？
 
-可配置的 `server.max_body_mb` 业务上限已移除，但 `/v1/chat/completions` 仍保留 **64 MiB** 的进程内存安全网（`internal/server/handler.go` 的 `maxChatBodyBytes`）。超过安全网时网关直接返回 `413 request_too_large`，不会请求上游；安全网以内的超限仍由上游判定。搜索端点 `/v1/search/messages`、`/v1/search`、`/v1/tools/search` 另有 **1 MiB** 请求体上限。
+可配置的 `server.max_body_mb` 业务上限已移除，但 `/v1/chat/completions` 仍保留 **64 MiB** 的进程内存安全网（`internal/server/handler.go` 的 `maxChatBodyBytes`）。超过安全网时网关直接返回 `413 request_too_large`，不会请求上游；安全网以内的超限仍由上游判定。搜索/抓取端点 `/v1/search/messages`、`/v1/search`、`/v1/tools/search`、`/v1/tools/fetch`、`/v1/fetch` 另有 **1 MiB** 请求体上限。
 
 - 多图/长上下文会话（历史图片每轮以 base64 重发，编码再膨胀约 37%）只要不超过 64 MiB 就不会撞网关侧 413
 - 若上游返回 413/超限错误，网关按既有错误分类链路如实透传（不打码、不罚号——超限是请求侧问题）

@@ -33,6 +33,8 @@
 | `/v1/search/messages` | POST | Anthropic Messages 形态的**搜索**端点；`x-api-key` 或 Bearer |
 | `/v1/search` | POST | 上游原文结构的搜索端点；Bearer |
 | `/v1/tools/search` | POST | DeepSeek Search 兼容搜索端点；Bearer |
+| `/v1/tools/fetch` | POST | DeepSeek Fetch 兼容抓取端点；Bearer |
+| `/v1/fetch` | POST | 与 `/v1/tools/fetch` 等价的别名端点；Bearer |
 | `/status` | GET | 账号池状态、模型锁池等运维数据 |
 | `/healthz` | GET | readiness（空池 / 全不可用返回 503） |
 | `/panel/` | GET | 内嵌 Web 控制台（页面本身无秘密；登录层按模式显示） |
@@ -52,7 +54,7 @@
 
 ### 明确不支持
 
-- `/v1/messages` 不提供 Anthropic 模型对话。它是留给未来对话转发的路径；当前 `messages.go` 实现 `/v1/search/messages` 搜索兼容壳；`/v1/search` 与 `/v1/tools/search` 在 `search_http.go` 中实现。
+- `/v1/messages` 不提供 Anthropic 模型对话。它是留给未来对话转发的路径；当前 `messages.go` 实现 `/v1/search/messages` 搜索兼容壳；`/v1/search` 与 `/v1/tools/search` 在 `search_http.go` 中实现；`/v1/tools/fetch` 与 `/v1/fetch` 在 `fetch.go` 中实现。
 - `/v1/responses` 不提供（`404`）。Responses ↔ chat 的协议转换交给用户自己的网关完成，见下文「不内置 Responses API」。
 
 ## 请求体限制
@@ -63,6 +65,8 @@
 | `/v1/search/messages` | 1 MiB | 网关直接 413 |
 | `/v1/search` | 1 MiB | 网关直接 413 |
 | `/v1/tools/search` | 1 MiB | 网关直接 413 |
+| `/v1/tools/fetch` | 1 MiB | 网关直接 413 |
+| `/v1/fetch` | 1 MiB | 网关直接 413 |
 
 这是进程内存安全网，不是可配置业务上限。多图 / 长上下文排障时先看实际字节数。
 
@@ -87,12 +91,13 @@ curl -sN http://127.0.0.1:7863/v1/chat/completions \
 
 理由见根 README 的 [不内置 Responses API](../README.md#不内置-responses-api)：协议转换不是反代面板的职责，且要真正接入 Codex 远不止一个 wire 协议的事。
 
-## 搜索端点
+## 搜索与抓取端点
 
-三个入口共享上游 `/agenttool/v1/search`、账号池选号 / 在途租约 / token 刷新 / 错误冷却，
-默认使用 CN；没有显式选域时，CN 可重试失败耗尽后回退 Global。显式 `realm` 或
-`model` 的 `cn:` / `global:` 前缀禁用回退；上游明确表示 `upstream_busy` / `model_busy`
-时按既有 fail-fast 语义不跨域放大请求。所有入口请求体上限均为 1 MiB。
+三个搜索入口共享上游 `/agenttool/v1/search`，两个抓取入口共享上游 `/agenttool/v1/webfetch`；
+它们复用账号池选号 / 在途租约 / token 刷新 / 错误冷却，默认使用 CN；没有显式选域时，
+CN 可重试失败耗尽后回退 Global。显式 `realm` 或 `model` 的 `cn:` / `global:` 前缀禁用回退；
+上游明确表示 `upstream_busy` / `model_busy` 时按既有 fail-fast 语义不跨域放大请求。
+所有入口请求体上限均为 1 MiB。
 
 ### `POST /v1/search/messages`（Anthropic Messages）
 
@@ -127,17 +132,38 @@ curl -sN http://127.0.0.1:7863/v1/chat/completions \
 
 - `query` 为 1–128 个 Unicode 字符；`count` 为 1–50，未传默认 10；显式 `0` 会返回 `400`，上游实际返回仍约受 10 条上限约束。
 - `ori_question` / `localization` 是 DeepSeek wire 字段，但上游搜索没有原始问题重排和地域参数；非空值明确返回 `400 unsupported_parameter`，空 `ori_question` 仍按非法请求返回 `400`，不会静默忽略。
-- `need_content=true` 返回 `400 unsupported_parameter`，请使用 `summary` / `snippet`。
+- `need_content=true` 返回 `400 unsupported_parameter`，请使用 `summary` / `snippet`；需要整页正文请调用 `/v1/tools/fetch` 或 `/v1/fetch`。
 - 响应为 `{"results":[...]}`，每行包含 `rerank_score / title / url / snippet / summary /
   content / site_name / site_icon / date / authority`。
 - 上游空 URL 卡片会改写为 Bing 查询链接并带 `#card-N`，避免客户端丢弃卡片。
+
+### `POST /v1/tools/fetch` / `POST /v1/fetch`（DeepSeek Fetch 兼容）
+
+两条路径等价，均调用上游 `/agenttool/v1/webfetch`，返回 DeepSeek Fetch API 形状：
+
+```json
+{"url":"https://example.com/article"}
+```
+
+成功响应：
+
+```json
+{"title":"Example article","content":"# Example article\n\nArticle content."}
+```
+
+- `url` 必填，1–8192 个 Unicode 字符，必须为带 host 的 http/https 绝对地址，且不能携带用户名/密码。
+- 只支持 `url` 与网关扩展 `realm` / `model`；出现 `prompt` / `max_length` / `timeout` / `format` / `model_name` 时返回 `400 unsupported_parameter`。
+- 上游请求体固定为 `{"url":...,"format":"markdown","prompt":"","timeout":20,"max_length":100000}`；请求头复用搜索出站头族，并在 UID 非空时额外携带 WebFetch 专用的 `X-Wb-Uid`。单次上游调用 30s 总超时、响应体上限 4 MiB。
+- 上游 `content` 缺失、非字符串或为空、或响应超过 4 MiB 时返回 `502 upstream_error`，不罚号、不轮转；上游超时立即止损返回 `504 upstream_timeout`，不罚号、不跨域轮转。
+- 上游 `15021/15022`（目标域被拒/不可达）返回 `502 upstream_error` 并保留上游原文；不继续轮转同域账号，未显式选域时尝试另一域；显式 `realm` / `model` 域前缀不回退。
+- 抓取请求进入请求记录与请求指标（模型列 `WorkBuddy抓取工具`），不进入搜索用量统计。
 
 ### 搜索用量
 
 搜索用量按**认证通过的客户端请求**计数，重试不重复计数；参数校验失败计失败，鉴权失败
 不计。`GET /panel/api/usage` 的 `search` 字段返回 `requests / errors / success_rate /
 avg_latency_ms`；搜索同时进入总量、域、账号、密钥和时序，但不进入模型明细、token 或
-积分统计。
+积分统计。抓取请求不混入该统计，只进入请求记录与请求指标。
 
 ## 错误契约
 
@@ -153,7 +179,7 @@ Anthropic 搜索错误：
 {"type":"error","error":{"type":"invalid_request_error","message":"...","details":{"error_code":"unsupported_parameter","param":"allowed_domains"}},"request_id":"..."}
 ```
 
-DeepSeek 搜索错误使用标准 `error.type/param/code`，网关稳定码放在 `error.gateway_code`。
+DeepSeek 搜索/抓取错误使用标准 `error.type/param/code`，网关稳定码放在 `error.gateway_code`。
 
 | HTTP | 语义 / 常见 code |
 |---|---|
@@ -161,7 +187,7 @@ DeepSeek 搜索错误使用标准 `error.type/param/code`，网关稳定码放�
 | 401 | `invalid_api_key` |
 | 413 | `request_too_large` |
 | 429 | 可重试限流：`rate_limit_exceeded` / `model_busy`，读 `Retry-After` |
-| 502 | 上游凭据/服务端/网络：`upstream_credentials_exhausted`、`upstream_server_error`、`upstream_not_found`、`upstream_unavailable` |
+| 502 | 上游凭据/服务端/网络/抓取目标失败：`upstream_credentials_exhausted`、`upstream_server_error`、`upstream_not_found`、`upstream_unavailable`、`upstream_error` |
 | 503 | 本地无可用账号或上游容量/风控：`no_healthy_account`、`upstream_busy`、`upstream_waf_blocked` |
 | 504 | `upstream_timeout` |
 

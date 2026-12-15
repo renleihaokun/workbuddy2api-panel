@@ -85,6 +85,10 @@ func TestSearchRequestShape(t *testing.T) {
 	if v := got.Get("X-User-Id"); v != "u1" {
 		t.Errorf("X-User-Id=%q want u1", v)
 	}
+	// X-Wb-Uid 仅 WebFetch/knowledge-search 携带；普通搜索不得带该头。
+	if v := got.Get("X-Wb-Uid"); v != "" {
+		t.Errorf("X-Wb-Uid=%q want empty（仅 WebFetch 携带）", v)
+	}
 	// 会话头族（复用 ChatHeaders）：X-Conversation-Message-ID 与 X-Request-ID 同值。
 	if got.Get("X-Conversation-Request-ID") == "" {
 		t.Error("X-Conversation-Request-ID must be set (轮级聚合主键)")

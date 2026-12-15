@@ -109,7 +109,7 @@ systemctl start workbuddy-panel
 - **反代劣化看板 → 上游模型与不一致**：
   - 「上游分布」看每个实际模型的请求、占比、平均 TPS、慢档（<90 tok/s）占比、平均 TTFB、最近一次；
   - 「请求 → 实际」只看不一致组合，含“占该请求模型”的比例、平均 TPS、慢档占比、平均 TTFB、最近一次；有不一致时默认打开这个 tab。
-- **口径**：标注率/不一致率只对 chat（+ 历史 responses）归档统计，搜索流量不进分母；TPS 只统计 `TTFB>0` 的流式请求；`unknown` 是上游没报 `usage.quota.model`，不等于标准档。归一化会忽略 realm 前缀、`.`/`_`、checkpoint 后缀，`economy` 仍算不一致。
+- **口径**：标注率/不一致率只对 chat（+ 历史 responses）归档统计，搜索 / 抓取流量不进分母；TPS 只统计 `TTFB>0` 的流式请求；`unknown` 是上游没报 `usage.quota.model`，不等于标准档。归一化会忽略 realm 前缀、`.`/`_`、checkpoint 后缀，`economy` 仍算不一致。
 
 离线核对（只读，不写文件）：
 
@@ -137,8 +137,8 @@ python3 scripts/tps-report.py --dir data/request-logs \
 ### 请求体超限
 
 - chat：网关 64 MiB 安全网，超限直接 `413 request_too_large`；
-- search（`/v1/search/messages`、`/v1/search`、`/v1/tools/search`）：1 MiB；
-- 不要按“网关无上限”排查，以 `internal/server/handler.go` 与 `internal/server/search.go` 的常量 / 测试为准。
+- search / fetch（`/v1/search/messages`、`/v1/search`、`/v1/tools/search`、`/v1/tools/fetch`、`/v1/fetch`）：1 MiB；
+- 不要按“网关无上限”排查，以 `internal/server/handler.go`、`internal/server/search.go` 与 `internal/server/fetch.go` 的常量 / 测试为准。
 
 ### 定时任务整点偏 8 小时
 

@@ -74,6 +74,8 @@ func GatewayHint(kind ErrKind, msg string, ctx HintContext) string {
 	case ErrUpstreamInfra:
 		// 502001：上游自己到模型后端的鉴权失败。不是本地凭证问题，别让用户去重登。
 		return "upstream infrastructure error (502001: upstream authentication failed); the gateway's own credentials are fine — retry after a short wait"
+	case ErrFetchTarget:
+		return "upstream fetch service rejected or could not reach the target URL; try a different URL or realm"
 	case ErrModelBlocked:
 		return "upstream has no such model on this backend; switch model or retry on another account"
 	case ErrContentBlocked:

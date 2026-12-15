@@ -22,10 +22,10 @@ import (
 // searchToolLabel 搜索流量在请求日志「模型」列里的标识。
 const searchToolLabel = "WorkBuddy搜索工具"
 
-// searchBodyLimit 搜索请求体安全网；三个搜索端点共用 1 MiB。
+// searchBodyLimit 搜索/抓取请求体安全网；搜索与抓取端点共用 1 MiB。
 const searchBodyLimit = 1 << 20
 
-// messagesBodyLimit 保留旧测试/调用的常量名，实际与搜索端点共用同一上限。
+// messagesBodyLimit 保留旧测试/调用的常量名，实际与搜索/抓取端点共用同一上限。
 const messagesBodyLimit = searchBodyLimit
 
 // searchOptions 一次搜索的协议无关参数。
@@ -321,6 +321,8 @@ func searchErrorStatus(kind upstream.ErrKind, status int) (int, string) {
 		return http.StatusTooManyRequests, "model_busy"
 	case upstream.ErrUpstreamInfra:
 		return http.StatusBadGateway, "upstream_infra_error"
+	case upstream.ErrFetchTarget:
+		return http.StatusBadGateway, "upstream_error"
 	case upstream.ErrClient:
 		switch status {
 		case http.StatusBadRequest, http.StatusUnprocessableEntity:

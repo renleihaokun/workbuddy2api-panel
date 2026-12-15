@@ -22,6 +22,17 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.49.0-panel（DeepSeek Fetch 兼容抓取端点）
+
+- **版本**：`appVersion = "1.49.0-panel"`，目标 tag `v1.49.0`。
+- **性质**：功能版本，**不是**重要迁移版本；不改 `config.json`、`auths/`、`data/` 或磁盘格式。
+- **抓取端点**：新增 `POST /v1/tools/fetch` 与 `POST /v1/fetch`，调用上游 `POST {chatBase}/agenttool/v1/webfetch`，统一返回 `{"title","content"}`；复用账号池、在途租约、token 刷新、错误冷却与退避；默认 CN，CN 可重试失败耗尽后回退 Global，显式 `realm` / `model` 域前缀禁用回退。
+- **契约与安全**：Bearer 鉴权、1 MiB 请求体上限；`url` 必填且为 1–8192 Unicode 字符、带 host 的 http/https 绝对地址、禁止用户名/密码；`prompt` / `max_length` / `timeout` / `format` / `model_name` 出现即 `400 unsupported_parameter`。上游请求体固定为 `{"url":...,"format":"markdown","prompt":"","timeout":20,"max_length":100000}`；请求头复用 `SearchHeaders`，仅 WebFetch 在 UID 非空时附带账号 `X-Wb-Uid`，不复制任何入站反代/客户端头并沿用 `GuardTransport` 零出站红线。单次上游调用 30s 总超时、4 MiB 响应上限。
+- **错误语义**：`title` 缺失补空串；上游 `content` 缺失、非字符串、为空或响应超限时返回 `502 upstream_error`，不罚号、不轮转。上游业务码 `15021/15022` 映射 `502 upstream_error` 并保留原文，不罚号、不继续轮转同域账号；未显式选域时尝试另一域。超时立即止损返回 `504 upstream_timeout`，不罚号、不跨域轮转。
+- **请求记录**：抓取请求进入请求记录与请求指标，模型列标为 `WorkBuddy抓取工具`；不进入 `usage.search`，不新增用量面板抓取卡片。`/v1/tools/search` 的 `need_content=true` 保持 `400 unsupported_parameter`。
+- **验证**：`gofmt`、`go test ./...`、`go vet ./...`、前端语法与路由测试、`node scripts/check-docs.js`；多位非作者独立复核（含反代信息零出站专项）；linux-amd64 构建物版本串与 checksum。
+- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag / Release，并按单文件流程部署 oci。部署前备份 `auths/`、`data/`、`config.json`；若需回退，替换上一版 `1.48.0-panel` 二进制并重启，不需要回滚数据文件。
+
 ## 1.48.0-panel（v7 默认入口切换）
 
 - **版本**：`appVersion = "1.48.0-panel"`，目标 tag `v1.48.0`。

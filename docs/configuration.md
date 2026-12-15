@@ -106,8 +106,10 @@
 - `/v1/search/messages`：**1 MiB**。
 - `/v1/search`：**1 MiB**。
 - `/v1/tools/search`：**1 MiB**。
+- `/v1/tools/fetch`：**1 MiB**。
+- `/v1/fetch`：**1 MiB**。
 
-这不是“无上限”。多图 / 长上下文排障时以代码常量为准：`internal/server/handler.go` 的 `maxChatBodyBytes`、`internal/server/search.go` 的 `searchBodyLimit`（`messagesBodyLimit` 仅保留旧测试兼容别名）。
+这不是“无上限”。多图 / 长上下文排障时以代码常量为准：`internal/server/handler.go` 的 `maxChatBodyBytes`、`internal/server/search.go` 的 `searchBodyLimit`（`messagesBodyLimit` 仅保留旧测试兼容别名）、`internal/server/fetch.go` 的 `fetchBodyLimit`（复用 `searchBodyLimit`）。
 
 ### 超时边界
 
@@ -117,7 +119,7 @@
 | `upstream.header_timeout_seconds` | 聊天 SSE 首字节前；空 = 回落 timeout |
 | `upstream.idle_timeout_seconds` | 聊天 SSE 流中空闲；不是总时长 |
 
-聊天流使用 `Timeout=0` 的专用 client，**没有总时长上限**；不要用 `idle_timeout_seconds` 推断长输出会被总超时掐断。
+聊天流使用 `Timeout=0` 的专用 client，**没有总时长上限**；不要用 `idle_timeout_seconds` 推断长输出会被总超时掐断。抓取端点固定单次上游调用 30s 总超时、4 MiB 响应上限（不可配置）；超时返回 `504 upstream_timeout`，响应超限返回 `502 upstream_error`。
 
 ## 修改配置时
 

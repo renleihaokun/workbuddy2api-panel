@@ -50,6 +50,7 @@ const (
 	ErrModelBusy                     // 14003「too many requests / Model busy」模型级拥塞（非账号问题）→ 不罚号、不轮转，末端 429 + Retry-After
 	ErrUpstreamInfra                 // 10000 + extError 502001「Upstream authentication failed」上游内部基础设施故障（非账号问题）→ 不罚号、不喂熔断，仍换号
 	ErrClient                        // 其他 4xx / 业务错误
+	ErrFetchTarget                   // WebFetch 目标域被上游路由策略拒绝/不可达（15021/15022）→ 不罚号、同域不轮转，可跨域回退
 )
 
 func (k ErrKind) String() string {
@@ -88,6 +89,8 @@ func (k ErrKind) String() string {
 		return "channel_refused"
 	case ErrClient:
 		return "client"
+	case ErrFetchTarget:
+		return "fetch_target"
 	default:
 		return "none"
 	}
@@ -106,6 +109,9 @@ type Error struct {
 	// 冷却时长回落调用方计算值。挂载点选在 Error 信封：Kind 决定「罚不罚」，
 	// RetryAfter 决定「罚多久」，同为上游响应的一等公民。
 	RetryAfter time.Duration
+	// Code 上游业务错误码（0 = 响应未提供或非数字）。目前由 WebFetch 填充，
+	// 用于识别 15021/15022 这类目标级错误；既有路径不依赖该字段。
+	Code int
 }
 
 func (e *Error) Error() string {

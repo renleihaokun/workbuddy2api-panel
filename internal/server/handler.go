@@ -285,12 +285,16 @@ func NewHandler(cfg Config) *Handler {
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withAuth(h.chatCompletions))
 	// 不再提供 POST /v1/responses：OpenAI Responses API 的协议转换不属于反代面板的
 	// 职责，应由用户自己的网关（new-api / gpt-load 之类）在前面完成 responses→chat
-	// 改写，再把请求打到 /v1/chat/completions。本网关只提供 chat 补全与搜索两个端点。
+	// 改写，再把请求打到 /v1/chat/completions。本网关只提供 chat 补全、搜索与抓取端点。
 	// 联网搜索（Anthropic Messages 兼容形态，见 messages.go）。路径刻意不占用
 	// /v1/messages——那是 Anthropic 模型对话的标准路径，留给未来的 chat 转发。
 	h.mux.HandleFunc("POST /v1/search/messages", h.withAuthAnthropic(h.messages))
 	h.mux.HandleFunc("POST /v1/search", h.withAuth(h.searchDirect))
 	h.mux.HandleFunc("POST /v1/tools/search", h.withAuthDeepSeek(h.searchDeepSeek))
+	// 网页抓取（DeepSeek Fetch API 兼容）：/v1/tools/fetch 为官方形状路径，
+	// /v1/fetch 为旧 baseURL/别名路径，两者共用同一 handler 与上游 webfetch。
+	h.mux.HandleFunc("POST /v1/tools/fetch", h.withAuthDeepSeek(h.fetchDeepSeek))
+	h.mux.HandleFunc("POST /v1/fetch", h.withAuthDeepSeek(h.fetchDeepSeek))
 	h.mux.HandleFunc("GET /v1/models", h.withAuth(h.models))
 	h.mux.HandleFunc("GET /status", h.withAuth(h.status))
 	h.mux.HandleFunc("GET /healthz", h.healthz)
@@ -312,6 +316,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// 搜索不是模型调用，但面板「模型」列空着无法区分这类流量；
 			// 用产品名标注（与 chat 的 model 字段并列展示）。
 			trace.model = searchToolLabel
+		} else if isFetchPath(r.URL.Path) {
+			trace.model = fetchToolLabel
 		}
 		if h.loadLive().RecordClientInfo {
 			trace.captureClientInfo(r)
@@ -335,7 +341,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // tracedRequest 判断该请求是否需要请求日志记账（指标 + JSONL 归档）。
 //
-// chat / 搜索共用同一份账本：二者同样消耗账号额度、同样会因上游/账号问题失败，
+// chat / 搜索 / 抓取共用同一份账本：三者同样消耗账号额度、同样会因上游/账号问题失败，
 // 不记账等于在面板「请求记录」里完全看不见对应流量。
 //
 // /v1/responses 刻意**不在**这里：端点已移除，未注册路由回 404，但 reqlog 的
@@ -347,13 +353,23 @@ func (h *Handler) tracedRequest(r *http.Request) bool {
 	if r.Method != http.MethodPost {
 		return false
 	}
-	return r.URL.Path == "/v1/chat/completions" || isSearchPath(r.URL.Path)
+	return r.URL.Path == "/v1/chat/completions" || isSearchPath(r.URL.Path) || isFetchPath(r.URL.Path)
 }
 
 // isSearchPath 判断是否为搜索端点。
 func isSearchPath(path string) bool {
 	switch path {
 	case "/v1/search/messages", "/v1/search", "/v1/tools/search":
+		return true
+	default:
+		return false
+	}
+}
+
+// isFetchPath 判断是否为网页抓取端点。
+func isFetchPath(path string) bool {
+	switch path {
+	case "/v1/tools/fetch", "/v1/fetch":
 		return true
 	default:
 		return false
@@ -2244,6 +2260,10 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		// 这不是账号级故障，**不罚账号**（无冷却/熔断/NoteFailures）。与
 		// ErrContentBlocked 同待遇，由轮转继续尝试（换号不改变通道指纹，若全池同错
 		// 会把上游原文透传给客户端，提示排查客户端指纹）。
+	case upstream.ErrFetchTarget:
+		// 15021/15022：上游抓取服务按目标域路由策略拒绝或目标不可达。同一域换号
+		// 结果一致，账号本身健康，**不罚账号**；是否换域由抓取执行器按显式/默认域
+		// 决定（默认 CN 可回退 Global）。
 	case upstream.ErrServer:
 		// 5xx 上游故障：Classify 已把 ≥500 判为 ErrServer，在此喂熔断计数（不再手写 status>=500）。
 		h.cfg.Pool.NoteError(uid)
