@@ -156,7 +156,8 @@ import { stateBlock } from '../components/state.js';
         }),
       ]);
       usage24 = u24; usage7 = u7; metrics = m;
-      loadError = '';    } catch (e) {
+      loadError = '';
+    } catch (e) {
       if (e.aborted) {
         if (loadAbort === controller) loading = false;
         return;

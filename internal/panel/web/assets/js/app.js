@@ -434,7 +434,7 @@ function closeVeil(id) {
   if (i < 0) { if (veil) veil.classList.remove('on'); return; }
   const { prev } = DLG_STACK.splice(i, 1)[0];
   veil.classList.remove('on');
-  if (!DLG_STACK.length) document.documentElement.classList.remove('lock');
+  if (!DLG_STACK.length && !document.querySelector('.account-drawer-veil, .confirm-veil')) document.documentElement.classList.remove('lock');
   if (prev && prev.focus) { try { prev.focus({ preventScroll: true }); } catch (e) { prev.focus(); } }
 }
 

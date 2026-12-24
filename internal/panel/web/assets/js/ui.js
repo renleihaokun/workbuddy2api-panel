@@ -144,6 +144,7 @@ import { icon } from './components/icons.js';
     setInert(document.querySelector('.app-shell'), true);
     renderDrawer(veil, s);
     drawerTrap = ev => {
+      if (document.querySelector('.confirm-veil, .veil.on')) return;
       if (ev.key === 'Escape') { ev.preventDefault(); closeDrawer(); return; }
       if (ev.key !== 'Tab') return;
       const focusables = Array.from(veil.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'));
@@ -159,9 +160,16 @@ import { icon } from './components/icons.js';
       const b = ev.target.closest('[data-drawer-action]');
       if (!b) return;
       const action = b.dataset.drawerAction;
-      const item = drawerItems(openDrawerUid).find(x => x.action === action);
+      const uid = openDrawerUid;
+      const item = drawerItems(uid).find(x => x.action === action);
+      if (action === 'relogin' || action === 'tasks') {
+        closeDrawer(false);
+        if (item && typeof item.onPick === 'function') { item.onPick(b); return; }
+        if (window.WBAccountActions && typeof window.WBAccountActions.run === 'function') window.WBAccountActions.run(action, uid, b);
+        return;
+      }
       if (item && typeof item.onPick === 'function') { item.onPick(b); return; }
-      if (window.WBAccountActions && typeof window.WBAccountActions.run === 'function') window.WBAccountActions.run(action, openDrawerUid, b);
+      if (window.WBAccountActions && typeof window.WBAccountActions.run === 'function') window.WBAccountActions.run(action, uid, b);
     });
     setTimeout(() => veil.querySelector('[data-close]')?.focus(), 0);
   }

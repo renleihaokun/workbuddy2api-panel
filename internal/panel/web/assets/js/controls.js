@@ -107,14 +107,15 @@
       if (appShell) { appShell.inert = true; appShell.setAttribute('aria-hidden', 'true'); }
       const finish = value => {
         veil.remove();
-        document.documentElement.classList.remove('lock');
+        const stillModal = !!document.querySelector('.account-drawer-veil, .veil.on, .confirm-veil');
+        if (!stillModal) document.documentElement.classList.remove('lock');
         document.removeEventListener('keydown', onDialogKey, true);
-        if (appShell) { appShell.inert = false; appShell.removeAttribute('aria-hidden'); }
+        if (appShell && !stillModal) { appShell.inert = false; appShell.removeAttribute('aria-hidden'); }
         if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus({ preventScroll: true });
         resolve(value);
       };
       const onDialogKey = ev => {
-        if (ev.key === 'Escape') { ev.preventDefault(); finish(false); return; }
+        if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); return; }
         if (ev.key === 'Enter' && document.activeElement === yes) { ev.preventDefault(); finish(true); return; }
         if (ev.key !== 'Tab') return;
         const focusables = [no, yes];

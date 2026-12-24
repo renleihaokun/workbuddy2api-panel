@@ -380,6 +380,26 @@ func TestWebV7RealmColorsAndAccountLayout(t *testing.T) {
 		}
 	}
 }
+func TestWebV8DrawerModalLayering(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("web", "assets", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if !strings.Contains(read("styles/components.css"), ".veil { z-index: 80;") {
+		t.Error("components.css missing .veil { z-index: 80; } above drawer veil")
+	}
+	if !strings.Contains(read("js/controls.js"), ".account-drawer-veil") {
+		t.Error("controls.js confirm modal must guard unlock when drawer veil is open")
+	}
+	if !strings.Contains(read("styles/responsive.css"), ".nav .sig, .sig") {
+		t.Error("responsive.css icon rail must reset legacy .nav .sig padding")
+	}
+}
+
 func mustAbs(t *testing.T, p string) string {
 	t.Helper()
 	v, err := filepath.Abs(p)
