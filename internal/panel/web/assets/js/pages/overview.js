@@ -17,13 +17,13 @@ import { stateBlock } from '../components/state.js';
   function attentionItems(d) {
     const a = d.accounts || [];
     const items = [];
-    if (n(d.needs_relogin)) items.push({ tone: 'bad', title: n(d.needs_relogin) + ' 个账号待重新登录', sub: 'refresh token 已失效，需要扫码恢复', action: '#accounts/pool' });
-    if (n(d.disabled)) items.push({ tone: 'bad', title: n(d.disabled) + ' 个账号已禁用', sub: '不再参与选号，先判断是否需要解冻或移除', action: '#accounts/pool' });
-    if (n(d.cooling)) items.push({ tone: 'warn', title: n(d.cooling) + ' 个账号处于冷却', sub: '限流、熔断或连败降权中', action: '#accounts/pool' });
-    if (n(d.paused)) items.push({ tone: 'warn', title: n(d.paused) + ' 个账号已暂停选号', sub: '暂停只让位流量，保号任务仍照常运行', action: '#accounts/pool' });
+    if (n(d.needs_relogin)) items.push({ tone: 'bad', title: n(d.needs_relogin) + ' 个账号待重新登录', sub: 'refresh token 已失效，需要扫码恢复', action: '#accounts/pool', filter: 'relogin' });
+    if (n(d.disabled)) items.push({ tone: 'bad', title: n(d.disabled) + ' 个账号已禁用', sub: '不再参与选号，先判断是否需要解冻或移除', action: '#accounts/pool', filter: 'disabled' });
+    if (n(d.cooling)) items.push({ tone: 'warn', title: n(d.cooling) + ' 个账号处于冷却', sub: '限流、熔断或连败降权中', action: '#accounts/pool', filter: 'cooling' });
+    if (n(d.paused)) items.push({ tone: 'warn', title: n(d.paused) + ' 个账号已暂停选号', sub: '暂停只让位流量，保号任务仍照常运行', action: '#accounts/pool', filter: 'paused' });
     const expiring = a.reduce((sum, x) => sum + n(x.credits_expiring), 0);
     if (expiring > 0) items.push({ tone: 'warn', title: '近 7 天有 ' + fmtCompact(expiring) + ' 积分到期', sub: '进入积分构成查看批次与账号', action: '#accounts/packages' });
-    if ((d.model_locks || []).length) items.push({ tone: 'warn', title: (d.model_locks || []).length + ' 个模型处于锁池', sub: '查看可选账号数与最早解锁时间', action: '#accounts/pool' });
+    if ((d.model_locks || []).length) items.push({ tone: 'warn', title: (d.model_locks || []).length + ' 个模型处于锁池', sub: '查看可选账号数与最早解锁时间', action: '#accounts/pool', focus: 'locks' });
     const gate = d.batch_dead_gate;
     if (gate && (gate.active || gate.triggered || gate.paused)) items.push({ tone: 'bad', title: '批量掉号风控闸门已触发', sub: '后台定时任务已暂停，确认上游后手动恢复', action: '#accounts/pool' });
     if (d.refresh_paused_until) items.push({ tone: 'warn', title: '余额刷新暂时静默', sub: '直到 ' + String(d.refresh_paused_until), action: '#accounts/pool' });
@@ -57,7 +57,7 @@ import { stateBlock } from '../components/state.js';
     if (!host) return;
     const items = attentionItems(overview || {});
     $('ovAttentionNote').textContent = items.length ? items.length + ' 项' : '无异常';
-    host.innerHTML = items.length ? items.map(x => '<div class="ledger-item"><i class="dot ' + x.tone + '"></i><div class="item-copy"><div class="item-title">' + esc(x.title) + '</div><div class="item-sub">' + esc(x.sub) + '</div></div><a class="item-action" href="' + esc(x.action) + '">查看 →</a></div>').join('') : '<div class="ledger-item"><i class="dot"></i><div class="item-copy"><div class="item-title">当前没有需要处理的异常</div><div class="item-sub">账号、积分、模型锁池和后台任务都在正常范围内</div></div></div>';
+    host.innerHTML = items.length ? items.map(x => '<div class="ledger-item"><i class="dot ' + x.tone + '"></i><div class="item-copy"><div class="item-title">' + esc(x.title) + '</div><div class="item-sub">' + esc(x.sub) + '</div></div><a class="item-action" href="' + esc(x.action) + '"' + (x.filter ? ' data-filter="' + esc(x.filter) + '"' : '') + (x.focus ? ' data-focus="' + esc(x.focus) + '"' : '') + '>查看 →</a></div>').join('') : '<div class="ledger-item"><i class="dot"></i><div class="item-copy"><div class="item-title">当前没有需要处理的异常</div><div class="item-sub">账号、积分、模型锁池和后台任务都在正常范围内</div></div></div>';
   }
 
   function renderStatus() {
@@ -147,6 +147,15 @@ import { stateBlock } from '../components/state.js';
   }
 
   function initQuickActions() {
+    const attn = $('ovAttention');
+    if (attn) attn.addEventListener('click', ev => {
+      const a = ev.target.closest('a.item-action[data-filter], a.item-action[data-focus]');
+      if (!a) return;
+      ev.preventDefault();
+      const detail = { status: a.dataset.filter || '', focus: a.dataset.focus || '' };
+      location.hash = '#accounts/pool';
+      window.dispatchEvent(new CustomEvent('wb:acct-filter', { detail }));
+    });
     for (const id of ['ovTrend', 'ovActivity']) {
       const box = $(id);
       if (box) box.addEventListener('click', ev => {

@@ -1030,6 +1030,18 @@ function resetAcctViewFilters() {
       renderAccounts(acctLastList);
     });
   }
+  window.addEventListener('wb:acct-filter', ev => {
+    const d = ev.detail || {};
+    if (d.status && $('accStatus')) {
+      $('accStatus').value = d.status;
+      $('accStatus').dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    if (d.focus === 'locks') setTimeout(() => {
+      const body = $('mlBody');
+      const box = body && body.closest ? body.closest('.box') : null;
+      if (box && box.scrollIntoView) box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }, 80);
+  });
   if ($('accSort')) {
     $('accSort').addEventListener('change', () => {
       acctView.sort = $('accSort').value || '';
