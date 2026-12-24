@@ -1251,6 +1251,50 @@ func TestModelsDynamic(t *testing.T) {
 	}
 }
 
+func TestModelsCapabilityFallbackRespectsRemotePresence(t *testing.T) {
+	presetDynamicModels(t, []upstream.ModelInfo{
+		{
+			ID: "glm-5.3", SupportsReasoning: true,
+			CapabilityKnown: upstream.CapabilitySupportsImages | upstream.CapabilitySupportsReasoning | upstream.CapabilityEfforts,
+		},
+		{ID: "glm-4.6v"},
+	})
+	h := NewHandler(Config{Pool: testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}), Upstream: upstream.New()})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/models", nil))
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	byID := map[string]map[string]any{}
+	for _, m := range resp.Data {
+		byID[m["id"].(string)] = m
+	}
+	remoteFalse := byID["cn:glm-5.3"]
+	if _, has := remoteFalse["supports_images"]; has {
+		t.Fatalf("远端明确 supportsImages=false 被静态表改回: %v", remoteFalse)
+	}
+	if remoteFalse["supports_reasoning"] != true || remoteFalse["supports_tool_call"] != true {
+		t.Fatalf("远端缺失的其余能力未兜底: %v", remoteFalse)
+	}
+	if _, has := remoteFalse["reasoning_supported_efforts"]; has {
+		t.Fatalf("远端明确空 supportedEfforts 不应回落静态档位: %v", remoteFalse)
+	}
+
+	fallback := byID["cn:glm-4.6v"]
+	if fallback["supports_images"] != true || fallback["supports_reasoning"] != true || fallback["supports_tool_call"] != true {
+		t.Fatalf("远端全缺时能力兜底失败: %v", fallback)
+	}
+	if got, _ := fallback["reasoning_supported_efforts"].([]any); len(got) != 1 || got[0] != "medium" {
+		t.Fatalf("远端全缺时档位兜底失败: %v", fallback["reasoning_supported_efforts"])
+	}
+}
+
 func TestModelsDynamicFallsBackToStatic(t *testing.T) {
 	// 纯动态化（产品决策）：上游失败 → 空列表（200），不再回落静态表——
 	// 拉不出目录即意味着上游不可用，假名单只会让客户端选到 11102 的模型。

@@ -677,6 +677,8 @@ func (h *Handler) modelList(style modelid.Style, realmNamePrefix bool) []map[str
 		if _, ok := hidden[modelid.Key(modelid.RealmCN, mi.ID)]; ok {
 			continue
 		}
+		resolved := upstream.ResolveModelCapabilities("cn", mi, mi.Efforts, mi.DefaultEffort)
+		mi = resolved.Model
 		entry := map[string]any{
 			"id":       modelid.Format(style, modelid.RealmCN, mi.ID),
 			"object":   "model",
@@ -696,12 +698,12 @@ func (h *Handler) modelList(style modelid.Style, realmNamePrefix bool) []map[str
 		// 上游模型对象全字段透出（name/描述/标签/倍率/能力旗标等，空值省略）。
 		entry = applyModelInfoFields(entry, "cn", mi)
 		withRealmName(entry, modelid.RealmCN, realmNamePrefix)
-		// effort 能力透出——远端 supportedEfforts 权威，缺失落到 CN 静态兜底表
-		// （客户端可发现档位，不再盲传）。无档位 → 省略字段。
-		if efforts, def := upstream.EffortListing("cn", mi.ID, mi.Efforts, mi.DefaultEffort); efforts != nil {
-			entry["reasoning_supported_efforts"] = efforts
-			if def != "" {
-				entry["reasoning_default_effort"] = def
+		// effort 能力透出——远端明确下发（含空数组）优先，字段缺失才落 CN 静态
+		// 兜底表；无档位 → 省略字段。
+		if len(resolved.Efforts) > 0 {
+			entry["reasoning_supported_efforts"] = resolved.Efforts
+			if resolved.DefaultEffort != "" {
+				entry["reasoning_default_effort"] = resolved.DefaultEffort
 			}
 		}
 		out = append(out, entry)
@@ -731,20 +733,21 @@ func (h *Handler) modelList(style modelid.Style, realmNamePrefix bool) []map[str
 				"owned_by": "workbuddy",
 			}
 			// context_length / max_output_tokens 四级查找（与 CN 动态分支同口径）。
-			var remoteCtx, remoteOut int64
-			if mi, ok := globalInfos[id]; ok {
-				entry = applyModelInfoFields(entry, "global", mi)
-				remoteCtx, remoteOut = mi.ContextWindow, mi.MaxTokens
-			}
+			mi := globalInfos[id]
+			mi.ID = id
+			resolved := upstream.ResolveModelCapabilities("global", mi, globalEfforts[id], globalDefaults[id])
+			mi = resolved.Model
+			entry = applyModelInfoFields(entry, "global", mi)
+			remoteCtx, remoteOut := mi.ContextWindow, mi.MaxTokens
 			withRealmName(entry, modelid.RealmGlobal, realmNamePrefix)
 			entry["context_length"] = upstream.ContextWindowListingV4(id, remoteCtx, h.cfg.Upstream.HTTP)
 			if mo, ok := upstream.MaxOutputTokensListingV4(id, remoteOut, h.cfg.Upstream.HTTP); ok {
 				entry["max_output_tokens"] = mo
 			}
-			if efforts, def := upstream.EffortListing("global", id, globalEfforts[id], globalDefaults[id]); efforts != nil {
-				entry["reasoning_supported_efforts"] = efforts
-				if def != "" {
-					entry["reasoning_default_effort"] = def
+			if len(resolved.Efforts) > 0 {
+				entry["reasoning_supported_efforts"] = resolved.Efforts
+				if resolved.DefaultEffort != "" {
+					entry["reasoning_default_effort"] = resolved.DefaultEffort
 				}
 			}
 			out = append(out, entry)
@@ -2477,7 +2480,7 @@ func (h *Handler) hintContext(bareModel string, hasImage bool) upstream.HintCont
 	for _, mi := range cachedModelsSnapshot() {
 		if mi.ID == bareModel {
 			ctx.ModelInCatalog = true
-			ctx.ModelSupportsImages = mi.SupportsImages
+			ctx.ModelSupportsImages = upstream.ResolveModelCapabilities("cn", mi, mi.Efforts, mi.DefaultEffort).Model.SupportsImages
 			return ctx
 		}
 	}

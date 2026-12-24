@@ -97,7 +97,7 @@ func TestPanelModelEntryPricing(t *testing.T) {
 		}
 	}
 
-	// 远端缺 credits → 落 2026-11-05 快照参考价，并标记 credits_reference。
+	// 远端缺 credits → 落 2026-11-20 快照参考价，并标记 credits_reference。
 	e = panelModelEntry(modelid.StyleColon, false, "cn", upstream.ModelInfo{ID: "hy4free"}, nil, "", nil)
 	if e["credits"] != "x0.00" || e["credits_reference"] != true {
 		t.Errorf("快照参考价未生效: %v", e)

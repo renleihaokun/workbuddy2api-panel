@@ -136,7 +136,7 @@ INFO: [server] channel refused acct=... model=... -> systemAsUser retry (sys=xxx
 
 | 增量 | 说明 | 详见 |
 |---|---|---|
-| **模型目录与牌价** | 按 2026-11-05 官方客户端快照刷新档位 / 上下文 / 输出上限；上游缺 `credits` 时用静态牌价兜底并标 `credits_reference`；上游 `disabled`（下架 / 该账号类型不可用）在两条目录路上同口径剔除，取证用 `cmd/catalogprobe` | [模型与价格数据维护](#模型与价格数据维护) |
+| **模型目录与牌价** | 按 2026-11-20 官方客户端快照 + 2026-12-24 厂商页刷新能力 / 档位 / 上下文 / 输出上限；上游缺 `credits` 时用静态牌价兜底并标 `credits_reference`；上游 `disabled`（下架 / 该账号类型不可用）在两条目录路上同口径剔除，取证用 `cmd/catalogprobe` | [模型与价格数据维护](#模型与价格数据维护) |
 | **控制面批量闸门** | `pool.batch_concurrency` 让余额刷新 / 任务扫描 / 补领清扫等按账号扇出的任务共享并发闸门与单飞 | [批量任务并发与单飞](#批量任务并发与单飞poolbatch_concurrency) |
 | **5 个专家任务** | `expert_use_maidehao` / `douyinyin` / `shangjia_xuanchuan` / `bowangwang` / `WorkBuddy_Valorant` 一键完成 | [成长任务一键完成](#-成长任务一键完成2325) |
 | **错误分类修复** | `6000` 模型级限流、`14003` 模型忙（含 body `retry_after` 解析） | [错误分类与账号处置](#错误分类与账号处置) |
@@ -1574,16 +1574,17 @@ python3 scripts/probe_max_tokens.py   --base http://127.0.0.1:7863/v1 --key sk-x
 
 | 数据 | 文件 | 来源与口径 |
 |---|---|---|
-| 思考档位 | `internal/upstream/effort_catalog.go` | CN 取官方 WorkBuddy 客户端 product-config 快照（`%USERPROFILE%\.workbuddy\storage\*\scoped\*\wb-product-config.json`，当前基线 `captured_at=2026-11-05T14:45:53Z`）；global 取线上实测。按 realm 分表，不混用 |
-| 上下文 / 输出上限 | `internal/upstream/context_catalog.go` + `internal/upstream/model.json` | 同一快照的 `maxInputTokens`/`maxOutputTokens`（产品生效上限）；context 遵循「宁可高估不低估」，maxOutput 取官方值。两文件必须逐条一致 |
-| 官方 API 牌价（面板「已省」折算） | `internal/pricing/prices.go`（内置种子）+ `data/prices.json`（本地覆盖） | 厂商**中国区官网**定价页快照，人民币 / 百万 tokens（输入 / 输出 / 缓存命中），2026-12-05 复核（存量 19 条未调价，补 5 条新模型）：GLM-5.4 = 8 / 28 / 2、GLM-5.3 = 8 / 28 / 2、GLM-5.3-Flash = 0.8 / 2.8 / 0.23、GLM-5.2 = 8 / 28 / 2、DeepSeek-V4.1-Flash = 2 / 8 / 0.04、DeepSeek-V4-Pro = 9 / 27 / 0.30（DeepSeek 取**高峰价**，空闲时段 ×0.5；`deepseek-flash` 是官方新 id、`deepseek-v4.1-flash-sg` 是国际版 -sg 别名，都按 V4.1-Flash 同价折）、Kimi K3.1 Pro = 13 / 68 / 1.3、Kimi K3 = 20 / 100 / 2（`kimi-k3-1` 按 K3 折：那是 WorkBuddy 侧加的 -1 后缀，官方价目表无此 id）、Kimi K2.8 Preview = 6.5 / 27 / 1.7（K2.8 是 K3 之后的新预览版，价目取自腾讯 TokenHub 计费页）、MiniMax-M4 = 5 / 20 / 0.30、MiniMax-M3.1-Flash = 1 / 4 / 0.10（`space-bunny` 是其早期匿名版）、MiMo-V2.6-Pro = 3 / 6 / 0.025、Step 5 Preview = 7 / 20 / 0.70（缓存价 2026-10-14 起调整；TokenHub 仍列 0.35）、混元 Hy3 = 1 / 4 / 0.25（`hy3` / `hy3-x`）、混元 Hy4 = 6 / 18 / 0.3（`hy4std` / `hy4free` / `hy4-preview-x`；官网 2026-12-31 前按目录价 5 折，本表按刊例价）、混元 Hy4 flash = 0.5 / 2 / 0.02（`hy4flash-free`，官方 5 折促销 2026-11-30 已结束，按刊例价）。**只做展示**，不参与 `ModelRate` / credit-floor / 选号。只有 `fast-model` / `balanced-model` / `deep-model` 三个 WorkBuddy 自有档位别名没有官方对应型号，保持「未定价」（按任何官方型号近似都算编，要填就自己在 `data/prices.json` 覆盖） |
-| 定价（牌价/促销） | `internal/upstream/rate_catalog.go`（仅展示兜底） | `credits` 与 `modelPromotions` 由 `/v3/config` **实时**解析（1h 缓存），面板展示「生效价 + 划线牌价」；促销按当前时间窗计算。**远端永远优先**；只有上游缺 `credits` 时才用 2026-11-05 官方快照牌价补位并标 `credits_reference`。静态牌价不参与 `ModelRate` / credit-floor / 选号 |
+| 能力旗标 | `internal/upstream/capability_catalog.go` | 图片、工具调用、推理、仅推理、可关闭思考。**远端字段存在就按远端，包括明确 `false`；只有字段缺失才查静态表**。静态值来自 2026-11-20 WorkBuddy product-config 全部可用对话模型，以及 2026-12-24 厂商模型页 / models.dev 核对的新模型。 |
+| 思考档位 | `internal/upstream/effort_catalog.go` | CN 取 2026-11-20 product-config 快照，按 realm 分表；远端明确空 `supportedEfforts` 时不回落静态档位，也不和 `supportsReasoning=false` 拼出矛盾组合。 |
+| 上下文 / 输出上限 | `internal/upstream/context_catalog.go` + `internal/upstream/model.json` | 75 条，两文件逐条一致。CN 生效上限来自 2026-11-20 product-config 快照；2026-12 新模型和 global 家族按厂商模型页 / models.dev 补值。远端仍是最先一级。 |
+| 官方 API 牌价（面板「已省」折算） | `internal/pricing/prices.go`（内置种子）+ `data/prices.json`（本地覆盖） | 35 条，2026-12-24 复核。只收厂商**中国区官网**人民币 / 百万 tokens 的明确三档价，或 WorkBuddy 所走腾讯 TokenHub 的明确条目；新增 GLM-5.3-FlashX、Kimi K3.1 Pro HighSpeed / K2.7 Code / K2.6、MiniMax-M4 HighSpeed、MiMo-V2.6-Flash、Step 5、Hy4 flash 及 Hy4 通道别名。按输入长度分档（GLM-5.1 / 5-Turbo / 5V-Turbo / 4.6V、MiniMax-M3）、官网已下架的旧型号和没有人民币牌价的国际版保持「未定价」，不填估值。**只做展示**，不参与 `ModelRate` / credit-floor / 选号。 |
+| 定价（credits / 促销） | `internal/upstream/rate_catalog.go`（仅展示兜底） | `credits` 与 `modelPromotions` 由 `/v3/config` **实时**解析（1h 缓存），面板展示「生效价 + 划线牌价」；促销按当前时间窗计算。**远端永远优先**；只有上游缺 `credits` 时才用 2026-11-20 快照里 34 个带 credits 的模型，另保留 3 个历史兜底补位并标 `credits_reference`。静态牌价不参与 `ModelRate` / credit-floor / 选号。 |
 
-更新流程（改完三处后）：
+更新流程（改完数据后）：
 
 ```bash
-gofmt -l internal/upstream/*.go   # 应无输出
-go test ./internal/upstream       # 含快照逐项比对与表/种子一致性
+gofmt -l internal/upstream/*.go internal/pricing/*.go   # 应无输出
+go test ./internal/upstream ./internal/pricing       # 含快照逐项比对、能力优先级与表/种子一致性
 ```
 
 线上目录审计（只读 `/v1/models`，不发推理请求、不消耗积分；默认 skip）：
@@ -1600,7 +1601,7 @@ WB2A_AUDIT_URL=http://127.0.0.1:7863 WB2A_AUDIT_KEY=sk-xxx \
 ```json
 {
   "version": 1,
-  "updated": "2026-12-05",
+  "updated": "2026-12-24",
   "currency": "CNY",
   "unit": "per_1m_tokens",
   "models": {
@@ -1761,7 +1762,7 @@ sudo chown -R 10001:10001 ./auths ./data ./config.json
 已省 = Σ (缓存命中 token × 缓存价 + 缓存未命中 token × 输入价 + 输出 token × 输出价) / 1,000,000
 ```
 
-- 价格取厂商**中国区官网**牌价（人民币 / 百万 tokens，2026-12-05 复核，存量模型未调价），DeepSeek 按**峰谷价**：工作日 9–12、14–18 点高峰原价，其余时段与周末半价；90 天前折叠成日桶的数据按当天高峰小时数加权。
+- 价格取厂商**中国区官网**牌价（人民币 / 百万 tokens，2026-12-24 复核，新增模型已补入种子），DeepSeek 按**峰谷价**：工作日 9–12、14–18 点高峰原价，其余时段与周末半价；90 天前折叠成日桶的数据按当天高峰小时数加权。
 - 上游没回缓存命中信息的请求按**未命中价**算 → 偏高；DeepSeek 取高峰价 → 也偏高。想对得更准就往 `data/prices.json` 里按你的实际口径覆盖（包括把 DeepSeek 改成空闲价）。
 - 模型没有官方牌价时**不计金额**，只在列表末尾标「未定价」、并计入覆盖率缺口；只有失败请求、没有任何 token 的模型不进明细表，只在页脚记「另有 N 个模型无 token 记录」；有未定价 token 时覆盖率最多显示 99.99%（不会四舍五入成 100%）；按模型明细就在同一块里（金额降序，默认显示前 6 个，点「展开全部」看全量），不用切到「用量明细」标签页。牌价的来源 `seed`（内置）/ `seed+file`（读到你的文件）与快照日期在区块 header 右侧。
 - 时间窗与页面其它数字一致（切区间会变），卡片副行另给「累计」（全部历史，不受窗口影响）。

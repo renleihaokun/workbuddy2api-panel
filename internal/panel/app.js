@@ -2181,7 +2181,7 @@ function mdOutBadge(m, pr) {
    WorkBuddy 客户端显示的正是生效价。有折扣：生效价大字 + 标签 + 划线牌价，
    悬停带时段说明；无 factor 只有标签（错峰类）：牌价 + 标签。 */
 function rateCell(m) {
-  const tipText = m.promo_note || (m.credits_reference ? '上游未下发实时倍率，显示 2026-11-05 官方快照参考价' : '');
+  const tipText = m.promo_note || (m.credits_reference ? '上游未下发实时倍率，显示 2026-11-20 官方快照参考价' : '');
   const tip = tipText ? ' title="' + esc(tipText) + '"' : '';
   let html;
   if (m.promo_factor != null && m.promo_credits) {

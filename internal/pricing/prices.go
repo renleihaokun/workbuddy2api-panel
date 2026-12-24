@@ -4,7 +4,7 @@
 // 与 internal/upstream/rate_catalog.go（WorkBuddy 客户端 credits 牌价）是两套东西：
 // 那边是「上游要扣多少积分」，这里是「同样这些 token 走厂商官方 API 要付多少元」。
 //
-// 数据来源：厂商中国区官网定价页快照（2026-12-05 核对），逐条写在 seedPrices 里
+// 数据来源：厂商中国区官网定价页快照（2026-12-24 核对），逐条写在 seedPrices 里
 // 并带 source 出处；用户可在 data/prices.json 覆盖/补充（见 store.go），文件改动
 // 即时生效，无需重启、无需保存配置。
 //
@@ -27,7 +27,7 @@ import (
 )
 
 // seedUpdated 内置牌价快照的核对日期（写进面板「牌价表」卡片）。
-const seedUpdated = "2026-12-05"
+const seedUpdated = "2026-12-24"
 
 // 币种与单位：本期只支持人民币 / 每百万 tokens，其它取值一律拒绝（不猜汇率）。
 const (
@@ -101,6 +101,10 @@ var seedPrices = map[string]Price{
 		Input: 0.8, Output: 2.8, CacheHit: ptr(0.23),
 		Source: "docs.bigmodel.cn/cn/guide/start/pricing（2026-12-05）",
 	},
+	"glm-5.3-flashx": {
+		Input: 2, Output: 7, CacheHit: ptr(0.57),
+		Source: "docs.bigmodel.cn/cn/guide/start/pricing（2026-12-24 复核）",
+	},
 	"glm-5.2": {
 		Input: 8, Output: 28, CacheHit: ptr(2),
 		Source: "docs.bigmodel.cn/cn/guide/start/pricing（2026-12-05）",
@@ -159,6 +163,11 @@ var seedPrices = map[string]Price{
 		Source: "platform.kimi.com/docs/pricing/chat（2026-12-05）",
 		Note:   "K3.1 Pro；缓存写入 5min 13 / 1h 26 元/百万另行计费，这里只算命中与未命中",
 	},
+	"kimi-k3.1-pro-highspeed": {
+		Input: 26, Output: 136, CacheHit: ptr(1.3),
+		Source: "platform.kimi.com/docs/pricing/chat（2026-12-24 复核）",
+		Note:   "K3.1 Pro HighSpeed；缓存写入 5min 26 / 1h 52 元/百万另行计费",
+	},
 	"kimi-k3": {
 		Input: 20, Output: 100, CacheHit: ptr(2),
 		Source: "platform.kimi.com/docs/pricing/chat（2026-12-05）",
@@ -176,14 +185,30 @@ var seedPrices = map[string]Price{
 		Input: 6.5, Output: 27, CacheHit: ptr(1.7),
 		Source: "cloud.tencent.com/document/product/1823/130055（TokenHub 计费页，2026-12-05）",
 	},
+	"kimi-k2.7-code": {
+		Input: 6.5, Output: 27, CacheHit: ptr(1.3),
+		Source: "platform.kimi.com/docs/pricing/chat（2026-12-24 复核）",
+	},
+	"kimi-k2.7-code-highspeed": {
+		Input: 13, Output: 54, CacheHit: ptr(2.6),
+		Source: "platform.kimi.com/docs/pricing/chat（2026-12-24 复核）",
+	},
+	"kimi-k2.6": {
+		Input: 6.5, Output: 27, CacheHit: ptr(1.1),
+		Source: "platform.kimi.com/docs/pricing/chat（2026-12-24 复核）",
+	},
 	// 小米 MiMo
 	"mimo-v2.6-pro": {
 		Input: 3, Output: 6, CacheHit: ptr(0.025),
 		Source: "mimo.mi.com/models/zh-CN/mimo-v2.6-pro（2026-12-05，人民币价）",
 	},
+	"mimo-v2.6-flash": {
+		Input: 1, Output: 2, CacheHit: ptr(0.02),
+		Source: "cloud.tencent.com/document/product/1823/130055（TokenHub 计费页，2026-12-24）",
+	},
 	// 腾讯混元（TokenHub 按量计费）。WorkBuddy 的档位名按下面三组映射到官方型号：
-	//   hy4free / hy4std / hy4-preview-x → Hy4（hy4-preview-x 按 Hy4 preview）
-	//   hy4flash-free → Hy4 flash
+	//   hy4free / hy4std / hy4-preview-{ctrl,exp,x} → Hy4
+	//   hy4flash-free / hy4flash → Hy4 flash
 	//   hy3 / hy3-x → Hy3
 	// 均按对应官方牌价折。
 	"hy3": {
@@ -216,6 +241,28 @@ var seedPrices = map[string]Price{
 		Input: 6, Output: 18, CacheHit: ptr(0.3),
 		Source: "cloud.tencent.com/document/product/1823/130055（Hy4 preview 按量计费，2026-12-05）",
 		Note:   "官网 2026-12-31 前按目录价 5 折，本表按 Hy4 preview 刊例价折",
+	},
+	"hy4-preview-ctrl": {
+		Input: 6, Output: 18, CacheHit: ptr(0.3),
+		Source: "cloud.tencent.com/document/product/1823/130055（Hy4 按量计费，2026-12-24）",
+		Note:   "WorkBuddy 控制通道别名，按 Hy4 刊例价折；官网 2026-12-31 前 5 折",
+	},
+	"hy4-preview-exp": {
+		Input: 6, Output: 18, CacheHit: ptr(0.3),
+		Source: "cloud.tencent.com/document/product/1823/130055（Hy4 按量计费，2026-12-24）",
+		Note:   "WorkBuddy 实验通道别名，按 Hy4 刊例价折；官网 2026-12-31 前 5 折",
+	},
+	"hy4flash": {
+		Input: 0.5, Output: 2, CacheHit: ptr(0.02),
+		Source: "cloud.tencent.com/document/product/1823/130055（Hy4 flash 按量计费，2026-12-24）",
+	},
+	"minimax-m4-highspeed": {
+		Input: 10, Output: 40, CacheHit: ptr(0.6),
+		Source: "platform.minimaxi.com/docs/pricing/overview（2026-12-24 复核）",
+	},
+	"step-5": {
+		Input: 7, Output: 20, CacheHit: ptr(0.7),
+		Source: "platform.stepfun.com/docs/zh/guides/pricing/details（2026-12-24 复核）",
 	},
 }
 

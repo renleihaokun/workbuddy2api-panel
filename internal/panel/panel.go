@@ -1005,14 +1005,16 @@ func (p *Panel) assemblePanelModels(cnInfos, glInfos []upstream.ModelInfo) ([]ma
 }
 
 // panelModelEntry 构造单个模型条目（两域共用）：id 按 style 拼 realm 前缀
-// （调用值即显示值），context_length / max_output_tokens 走四级查找链，effort
-// 档位按 realm 域取 EffortListing（远端权威 ∪ 静态兜底表）——与 /v1/models
+// （调用值即显示值），context_length / max_output_tokens 走四级查找链，能力与
+// effort 走 ResolveModelCapabilities（远端优先、缺字段才兜底）——与 /v1/models
 // 同一口径，两侧不再漂移。
 //
 // 同时下发 realm/model 两个结构化字段：前端（筛选、可用性、探测标注）不再
 // 依赖从 ID 字符串里 split 出域，换冒号/斜杠写法时不会连带失效。
 // realmNamePrefix=true 时 name 前置 "CN · " / "Global · "（仅展示，空 name 不编造）。
 func panelModelEntry(style modelid.Style, realmNamePrefix bool, realm string, mi upstream.ModelInfo, remoteEfforts []string, remoteDefault string, httpc *http.Client) map[string]any {
+	resolved := upstream.ResolveModelCapabilities(realm, mi, remoteEfforts, remoteDefault)
+	mi = resolved.Model
 	name := mi.Name
 	if realmNamePrefix && name != "" {
 		name = modelid.Label(realm) + " · " + name
@@ -1022,8 +1024,8 @@ func panelModelEntry(style modelid.Style, realmNamePrefix bool, realm string, mi
 		"realm":                realm,
 		"model":                mi.ID,
 		"name":                 name,
-		"default_effort":       mi.DefaultEffort,
-		"supported_efforts":    mi.Efforts,
+		"default_effort":       resolved.DefaultEffort,
+		"supported_efforts":    resolved.Efforts,
 		"can_disable_thinking": mi.CanDisableThinking,
 		"supports_reasoning":   mi.SupportsReasoning,
 		"supports_images":      mi.SupportsImages,
@@ -1036,7 +1038,7 @@ func panelModelEntry(style modelid.Style, realmNamePrefix bool, realm string, mi
 		"reasoning_effort":     mi.ReasoningEffort,
 		"reasoning_summary":    mi.ReasoningSummary,
 	}
-	// 牌价：远端原文优先；上游没下发时才落 2026-11-05 官方客户端快照参考价，
+	// 牌价：远端原文优先；上游没下发时才落 2026-11-20 官方客户端快照参考价，
 	// 并标记 credits_reference 供前端/排障区分「实时价」与「参考价」。
 	if credits := upstream.CreditsListing(realm, mi.ID, mi.Credits); credits != "" {
 		entry["credits"] = credits
@@ -1062,12 +1064,6 @@ func panelModelEntry(style modelid.Style, realmNamePrefix bool, realm string, mi
 	entry["context_length"] = upstream.ContextWindowListingV4(mi.ID, mi.ContextWindow, httpc)
 	if mo, ok := upstream.MaxOutputTokensListingV4(mi.ID, mi.MaxTokens, httpc); ok {
 		entry["max_output_tokens"] = mo
-	}
-	if efforts, def := upstream.EffortListing(realm, mi.ID, remoteEfforts, remoteDefault); efforts != nil {
-		entry["supported_efforts"] = efforts
-		if def != "" {
-			entry["default_effort"] = def
-		}
 	}
 	return entry
 }

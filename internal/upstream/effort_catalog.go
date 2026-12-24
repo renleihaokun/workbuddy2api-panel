@@ -5,12 +5,11 @@
 //   - 本文件按 realm 分开的产品级静态兜底表（远端缺失时补齐）；
 //   - 两者皆无 → 不在 /v1/models 输出 effort 字段（omitted，不是空数组）。
 //
-// 数据来源（2026-11-05 重校）：
+// 数据来源（2026-12-24 重校）：
 //   - CN/CodeBuddy 面：官方 WorkBuddy 客户端 product-config 快照（savedAt
-//     2026-11-05T14:45:53Z，61 models / 19 个 CLI 对话模型）。仅收录 CLI 名单内模型，
-//     supportedEfforts / defaultEffort 原样照抄；无 supportedEfforts 的模型按产品语义
-//     记为单档（defaultEffort）。已退役模型（glm-5.1 / kimi-k2.6 等）保留旧条目，
-//     只影响兜底，不主动删除。
+//     2026-11-20T06:52:05Z，全部可用对话模型）。supportedEfforts / defaultEffort
+//     原样照抄；无 supportedEfforts 的模型按产品语义记为单档（defaultEffort）。
+//     已退役模型保留旧条目，只影响兜底，不主动删除；2026-12 新模型补自厂商模型页。
 //   - global/WorkBuddy 国际版面：2026-10 实测。deepseek-v4.1-flash 实测接受
 //     low/high/max（reasoning_tokens 随档位递增），旧表写死 ['high'] 已过时。
 //
@@ -26,43 +25,62 @@ type effortCap struct {
 	defaultEffort string
 }
 
-// cnEffortFallback CN / CodeBuddy 面静态兜底表。
-// 2026-11-05 官方客户端快照：19 个 CLI 模型中带 supportedEfforts 的逐条照抄；
-// 固定档模型（fast/balanced/deep-model、mimo-v2.6-pro、glm-5.1 等）记单档。
+// cnEffortFallback CN / CodeBuddy 面静态兜底表。产品快照里带 supportedEfforts
+// 的逐条照抄；只有固定默认档的模型记单档。
 var cnEffortFallback = map[string]effortCap{
 	// ---- DeepSeek ----
+	"deepseek-flash":      {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
 	"deepseek-v4-flash":   {efforts: []string{"high", "xhigh"}, defaultEffort: "high"},
 	"deepseek-v4.1-flash": {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
 	"deepseek-v4-pro":     {efforts: []string{"high", "xhigh"}, defaultEffort: "high"},
+	"deepseek-v3-2-volc":  {efforts: []string{"medium"}, defaultEffort: "medium"},
 
 	// ---- 混元 ----
-	"hy3":           {efforts: []string{"low", "high"}, defaultEffort: "high"},
-	"hy3-x":         {efforts: []string{"low", "high"}, defaultEffort: "high"},
-	"hy4free":       {efforts: []string{"high"}, defaultEffort: "high"}, // Hy4 正式版限免通道
-	"hy4std":        {efforts: []string{"high"}, defaultEffort: "high"}, // Hy4 正式版标准通道
-	"hy4-preview":   {efforts: []string{"high"}, defaultEffort: "high"}, // 已退役，保留兜底
-	"hy4-preview-x": {efforts: []string{"high"}, defaultEffort: "high"},
+	"hy3":                  {efforts: []string{"low", "high"}, defaultEffort: "high"},
+	"hy3-x":                {efforts: []string{"low", "high"}, defaultEffort: "high"},
+	"hy4free":              {efforts: []string{"high"}, defaultEffort: "high"},
+	"hy4std":               {efforts: []string{"high"}, defaultEffort: "high"},
+	"hy4flash-free":        {efforts: []string{"high"}, defaultEffort: "high"},
+	"hy4flash":             {efforts: []string{"high"}, defaultEffort: "high"},
+	"hy4-preview-ctrl":     {efforts: []string{"high"}, defaultEffort: "high"},
+	"hy4-preview-exp":      {efforts: []string{"high"}, defaultEffort: "high"},
+	"hy4-preview-x":        {efforts: []string{"high"}, defaultEffort: "high"},
+	"hy4-preview":          {efforts: []string{"high"}, defaultEffort: "high"},
+	"hunyuan-2.0-instruct": {efforts: []string{"medium"}, defaultEffort: "medium"},
 
 	// ---- GLM ----
-	"glm-5.3":       {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
-	"glm-5.3-flash": {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
-	"glm-5.2":       {efforts: []string{"high", "xhigh"}, defaultEffort: "high"},
-	"glm-5.1":       {efforts: []string{"medium"}},
-	"glm-5v-turbo":  {efforts: []string{"medium"}},
+	"glm-5.4":        {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"glm-5.3":        {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"glm-5.3-flash":  {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"glm-5.3-flashx": {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"glm-5.2":        {efforts: []string{"high", "xhigh"}, defaultEffort: "high"},
+	"glm-5.1":        {efforts: []string{"medium"}},
+	"glm-5.0-turbo":  {efforts: []string{"medium"}, defaultEffort: "medium"},
+	"glm-5v-turbo":   {efforts: []string{"medium"}},
+	"glm-4.6v":       {efforts: []string{"medium"}, defaultEffort: "medium"},
 
 	// ---- Kimi ----
-	"kimi-k3.1-pro":     {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
-	"kimi-k3-1":         {efforts: []string{"low", "high", "xhigh"}, defaultEffort: "high"},
-	"kimi-k2.8-preview": {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
-	"kimi-k2.7":         {efforts: []string{"medium"}},
-	"kimi-k2.6":         {efforts: []string{"medium"}},
+	"kimi-k3.1-pro":           {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"kimi-k3.1-pro-highspeed": {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"kimi-k3":                 {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"kimi-k3-1":               {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"kimi-k2.8-preview":       {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"kimi-k2.7":               {efforts: []string{"medium"}},
+	"kimi-k2.6":               {efforts: []string{"medium"}},
+	"kimi-k2.5":               {efforts: []string{"medium"}, defaultEffort: "medium"},
+	"kimi-k2-thinking":        {efforts: []string{"medium"}, defaultEffort: "medium"},
 
 	// ---- MiniMax / Step / Space / MiMo ----
-	"minimax-m3.1-flash": {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "max"},
-	"minimax-m3":         {efforts: []string{"medium"}},
-	"step-5-preview":     {efforts: []string{"low", "medium", "high"}, defaultEffort: "high"},
-	"space-bunny":        {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "max"},
-	"mimo-v2.6-pro":      {efforts: []string{"high"}, defaultEffort: "high"},
+	"minimax-m4":           {efforts: []string{"low", "medium", "high", "xhigh", "max"}},
+	"minimax-m4-highspeed": {efforts: []string{"low", "medium", "high", "xhigh", "max"}},
+	"minimax-m3.1-flash":   {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "max"},
+	"minimax-m3":           {efforts: []string{"medium"}},
+	"minimax-m2.7":         {efforts: []string{"medium"}, defaultEffort: "medium"},
+	"minimax-m2.5":         {efforts: []string{"medium"}, defaultEffort: "medium"},
+	"step-5":               {efforts: []string{"low", "medium", "high"}, defaultEffort: "high"},
+	"step-5-preview":       {efforts: []string{"low", "medium", "high"}, defaultEffort: "high"},
+	"space-bunny":          {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "max"},
+	"mimo-v2.6-pro":        {efforts: []string{"high"}, defaultEffort: "high"},
 
 	// ---- 路由别名（固定档）----
 	"fast-model":     {efforts: []string{"medium"}, defaultEffort: "medium"},
@@ -82,6 +100,7 @@ var globalEffortFallback = map[string]effortCap{
 	"hy4-preview-f":       {efforts: []string{"high"}, defaultEffort: "high"},
 	"hy3":                 {efforts: []string{"low", "high"}, defaultEffort: "high"},
 	"deepseek-v4.1-flash": {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
+	"gpt-6.1-sol":         {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
 	"gpt-6-astra":         {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
 	"gpt-5.6-sol":         {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
 	"gpt-5.6-terra":       {efforts: []string{"low", "medium", "high", "xhigh", "max"}, defaultEffort: "high"},
@@ -92,7 +111,7 @@ var globalEffortFallback = map[string]effortCap{
 	"gemini-3.5-flash":    {efforts: []string{"medium"}},
 	"glm-5.3":             {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
 	"glm-5.2":             {efforts: []string{"high", "xhigh"}, defaultEffort: "high"},
-	"kimi-k3":             {efforts: []string{"medium"}},
+	"kimi-k3":             {efforts: []string{"low", "high", "max"}, defaultEffort: "high"},
 	"kimi-k2.6":           {efforts: []string{"medium"}},
 }
 
@@ -162,11 +181,9 @@ func globalEffortMap(remoteEfforts map[string][]string, remoteDefaults map[strin
 			defs[id] = cap.defaultEffort
 		}
 	}
-	// 远端权威覆盖（仅当远端确实下发了该模型档位）。
+	// 远端权威覆盖；空切片同样覆盖，表示上游明确声明「没有可选档位」。
 	for id, v := range remoteEfforts {
-		if len(v) > 0 {
-			efforts[id] = v
-		}
+		efforts[id] = append([]string{}, v...)
 	}
 	for id, v := range remoteDefaults {
 		if v != "" {

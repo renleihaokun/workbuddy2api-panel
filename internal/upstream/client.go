@@ -1766,6 +1766,38 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 	panic("unreachable: chatPaths is never empty") // for range 空集时编译器仍要求兜底 return；chatPaths 恒非空（构造保证），永不触达
 }
 
+// CapabilityKnown 标记远端是否真的下发了某个能力字段。
+//
+// bool 的零值无法区分「上游明确 false」与「上游没给这个字段」。能力兜底只能在
+// 后者生效；否则远端明确关闭的能力会被本地旧快照重新打开。slice 同理：明确
+// 下发空数组表示「没有可选档位」，不能回落静态表。
+type CapabilityKnown uint16
+
+const (
+	CapabilitySupportsImages CapabilityKnown = 1 << iota
+	CapabilitySupportsReasoning
+	CapabilitySupportsToolCall
+	CapabilityOnlyReasoning
+	CapabilityCanDisableThinking
+	CapabilityEfforts
+)
+
+// optionalStrings 保留 JSON 字段是否出现：nil/缺失 = 未知，[] = 明确为空。
+type optionalStrings struct {
+	set    bool
+	values []string
+}
+
+func (o *optionalStrings) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		o.set = false
+		o.values = nil
+		return nil
+	}
+	o.set = true
+	return json.Unmarshal(raw, &o.values)
+}
+
 // ModelInfo 动态模型信息（含 maxInputTokens/maxOutputTokens + 上游模型对象全字段）。
 // CN /console 与 global /v2 的模型对象同构，故共用此结构；上游省略的字段保持零值，
 // /v1/models 侧按「空值省略」透出（不编造）。
@@ -1774,7 +1806,7 @@ type ModelInfo struct {
 	Name          string
 	ContextWindow int64    // = maxInputTokens
 	MaxTokens     int64    // = maxOutputTokens（思考与最终回答共享此预算，上游无独立思考上限字段）
-	Efforts       []string // reasoning.supportedEfforts（空=未知/固定档）
+	Efforts       []string // reasoning.supportedEfforts；是否真的下发看 CapabilityKnown
 	DefaultEffort string   // reasoning.defaultEffort（新模型键）或 reasoning.effort（老模型键）；空=未返回
 
 	// 模型目录全字段（models-full-fields）：
@@ -1791,6 +1823,10 @@ type ModelInfo struct {
 	CanDisableThinking bool     // reasoning.canDisableThinking：思考可关（off 档可用）
 	ReasoningEffort    string   // reasoning.effort 推理模式（与 supportedEfforts 数组不同源）
 	ReasoningSummary   string   // reasoning.summary 推理摘要模式（如 "auto"）
+
+	// CapabilityKnown 记录上面各能力字段在远端 JSON 中是否出现。手工构造的
+	// ModelInfo（测试、窄表目录）为零值，表示远端未知，允许静态表兜底。
+	CapabilityKnown CapabilityKnown
 
 	// 优惠（modelPromotions，/v3/config data.modelPromotions）：Credits 是**牌价**
 	//（转正后基准倍率），Promo* 是当前生效的限时优惠——面板据此显示「生效价 +
@@ -1822,16 +1858,16 @@ type dynModelEntry struct {
 	MaxOutputTokens int64    `json:"maxOutputTokens"`
 	MaxAllowedSize  int64    `json:"maxAllowedSize"`
 	Disabled        bool     `json:"disabled"`
-	SupportsImages  bool     `json:"supportsImages"`
-	SupportsReason  bool     `json:"supportsReasoning"`
-	SupportsTool    bool     `json:"supportsToolCall"`
-	OnlyReasoning   bool     `json:"onlyReasoning"`
+	SupportsImages  *bool    `json:"supportsImages"`
+	SupportsReason  *bool    `json:"supportsReasoning"`
+	SupportsTool    *bool    `json:"supportsToolCall"`
+	OnlyReasoning   *bool    `json:"onlyReasoning"`
 	Reasoning       struct {
-		Effort             string   `json:"effort"`
-		Summary            string   `json:"summary"`
-		DefaultEffort      string   `json:"defaultEffort"`
-		CanDisableThinking bool     `json:"canDisableThinking"`
-		SupportedEfforts   []string `json:"supportedEfforts"`
+		Effort             string          `json:"effort"`
+		Summary            string          `json:"summary"`
+		DefaultEffort      string          `json:"defaultEffort"`
+		CanDisableThinking *bool           `json:"canDisableThinking"`
+		SupportedEfforts   optionalStrings `json:"supportedEfforts"`
 	} `json:"reasoning"`
 }
 
@@ -1842,27 +1878,46 @@ func (m dynModelEntry) modelInfo() ModelInfo {
 	if def == "" {
 		def = m.Reasoning.Effort
 	}
-	return ModelInfo{
-		ID:                 m.ID,
-		Name:               m.Name,
-		ContextWindow:      m.MaxInputTokens,
-		MaxTokens:          m.MaxOutputTokens,
-		Efforts:            m.Reasoning.SupportedEfforts,
-		DefaultEffort:      def,
-		SupportsImages:     m.SupportsImages,
-		Description:        m.Description,
-		Credits:            m.Credits,
-		Tags:               m.Tags,
-		Vendor:             m.Vendor,
-		IsDefault:          m.IsDefault,
-		SupportsReasoning:  m.SupportsReason,
-		SupportsToolCall:   m.SupportsTool,
-		OnlyReasoning:      m.OnlyReasoning,
-		MaxAllowedSize:     m.MaxAllowedSize,
-		CanDisableThinking: m.Reasoning.CanDisableThinking,
-		ReasoningEffort:    m.Reasoning.Effort,
-		ReasoningSummary:   m.Reasoning.Summary,
+	mi := ModelInfo{
+		ID:               m.ID,
+		Name:             m.Name,
+		ContextWindow:    m.MaxInputTokens,
+		MaxTokens:        m.MaxOutputTokens,
+		Efforts:          append([]string(nil), m.Reasoning.SupportedEfforts.values...),
+		DefaultEffort:    def,
+		Description:      m.Description,
+		Credits:          m.Credits,
+		Tags:             m.Tags,
+		Vendor:           m.Vendor,
+		IsDefault:        m.IsDefault,
+		MaxAllowedSize:   m.MaxAllowedSize,
+		ReasoningEffort:  m.Reasoning.Effort,
+		ReasoningSummary: m.Reasoning.Summary,
 	}
+	if m.SupportsImages != nil {
+		mi.CapabilityKnown |= CapabilitySupportsImages
+		mi.SupportsImages = *m.SupportsImages
+	}
+	if m.SupportsReason != nil {
+		mi.CapabilityKnown |= CapabilitySupportsReasoning
+		mi.SupportsReasoning = *m.SupportsReason
+	}
+	if m.SupportsTool != nil {
+		mi.CapabilityKnown |= CapabilitySupportsToolCall
+		mi.SupportsToolCall = *m.SupportsTool
+	}
+	if m.OnlyReasoning != nil {
+		mi.CapabilityKnown |= CapabilityOnlyReasoning
+		mi.OnlyReasoning = *m.OnlyReasoning
+	}
+	if m.Reasoning.CanDisableThinking != nil {
+		mi.CapabilityKnown |= CapabilityCanDisableThinking
+		mi.CanDisableThinking = *m.Reasoning.CanDisableThinking
+	}
+	if m.Reasoning.SupportedEfforts.set {
+		mi.CapabilityKnown |= CapabilityEfforts
+	}
+	return mi
 }
 
 // nonChatModel 判定是否非对话模型（应从模型列表过滤掉）。

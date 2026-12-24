@@ -1,4 +1,4 @@
-// catalog_fields_test.go /v1/models 的牌价兜底：上游 credits 缺失时落 2026-11-05
+// catalog_fields_test.go /v1/models 的牌价兜底：上游 credits 缺失时落 2026-11-20
 // 官方快照参考价并标记 credits_reference；远端有值时不标记、不覆盖。
 package server
 

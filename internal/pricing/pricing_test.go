@@ -253,10 +253,10 @@ func TestSeedTableSane(t *testing.T) {
 	if !m.Enabled || m.Currency != CurrencyCNY || m.Unit != UnitPer1M {
 		t.Fatalf("种子 meta = %+v", m)
 	}
-	// 显式写 24：种子少一条或多一条都要在这里显式改一次，避免「悄悄少一个模型」
+	// 显式写 35：种子少一条或多一条都要在这里显式改一次，避免「悄悄少一个模型」
 	// 只体现在面板覆盖率上。
-	if m.Models != 24 {
-		t.Fatalf("models = %d, want 24（新增模型要同步种子、示例、README 与本断言）", m.Models)
+	if m.Models != 35 {
+		t.Fatalf("models = %d, want 35（新增模型要同步种子、示例、README 与本断言）", m.Models)
 	}
 	for name, p := range seedPrices {
 		if err := validatePrice(p); err != nil {
@@ -283,7 +283,7 @@ func TestSeedTableSane(t *testing.T) {
 	}
 }
 
-// 2026-12-05 复核补录的新模型：必须能查到价，且三档数字与官网一致。
+// 2026-12-24 复核补录的新模型：必须能查到价，且三档数字与官网一致。
 // 生产上 glm-5.4 / minimax-m4 / hy4flash-free / deepseek-v4.1-flash-sg 都已有
 // 真实用量，缺价会让这些 token 落到「未定价」、金额被漏算。
 func TestSeedHasNewModels(t *testing.T) {
@@ -298,6 +298,17 @@ func TestSeedHasNewModels(t *testing.T) {
 		{"hy4flash-free", 0.5, 2, 0.02, false},
 		{"deepseek-flash", 2, 8, 0.04, true},
 		{"deepseek-v4.1-flash-sg", 2, 8, 0.04, true},
+		{"glm-5.3-flashx", 2, 7, 0.57, false},
+		{"kimi-k3.1-pro-highspeed", 26, 136, 1.3, false},
+		{"kimi-k2.7-code", 6.5, 27, 1.3, false},
+		{"kimi-k2.7-code-highspeed", 13, 54, 2.6, false},
+		{"kimi-k2.6", 6.5, 27, 1.1, false},
+		{"mimo-v2.6-flash", 1, 2, 0.02, false},
+		{"hy4flash", 0.5, 2, 0.02, false},
+		{"hy4-preview-ctrl", 6, 18, 0.3, false},
+		{"hy4-preview-exp", 6, 18, 0.3, false},
+		{"minimax-m4-highspeed", 10, 40, 0.6, false},
+		{"step-5", 7, 20, 0.7, false},
 	}
 	for _, c := range cases {
 		p, ok := tbl.Lookup("cn", c.model)

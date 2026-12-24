@@ -402,11 +402,11 @@ func extractEfforts(infos []ModelInfo) (names []string, out []ModelInfo, efforts
 		}
 		names = append(names, mi.ID)
 		out = append(out, mi)
-		if len(mi.Efforts) > 0 {
+		if mi.CapabilityKnown&CapabilityEfforts != 0 {
 			if efforts == nil {
 				efforts = make(map[string][]string)
 			}
-			efforts[mi.ID] = mi.Efforts
+			efforts[mi.ID] = append([]string{}, mi.Efforts...)
 		}
 		if mi.DefaultEffort != "" {
 			if defaults == nil {
@@ -586,11 +586,11 @@ func parseGlobalModelNames(raw []byte) (names []string, infos []ModelInfo, effor
 			mi := m.modelInfo()
 			mi.ID = id // name 兜底形态下 id 取自 name，对齐 names 输出
 			objInfos = append(objInfos, mi)
-			if len(m.Reasoning.SupportedEfforts) > 0 {
+			if m.Reasoning.SupportedEfforts.set {
 				if efforts == nil {
 					efforts = make(map[string][]string)
 				}
-				efforts[id] = m.Reasoning.SupportedEfforts
+				efforts[id] = append([]string{}, m.Reasoning.SupportedEfforts.values...)
 			}
 			if d := m.Reasoning.DefaultEffort; d != "" {
 				if defaults == nil {
@@ -642,11 +642,11 @@ func parseGlobalModelNames(raw []byte) (names []string, infos []ModelInfo, effor
 			}
 			out = append(out, mi.ID)
 			infos = append(infos, mi)
-			if len(mi.Efforts) > 0 {
+			if mi.CapabilityKnown&CapabilityEfforts != 0 {
 				if efforts == nil {
 					efforts = make(map[string][]string)
 				}
-				efforts[mi.ID] = mi.Efforts
+				efforts[mi.ID] = append([]string{}, mi.Efforts...)
 			}
 			if mi.DefaultEffort != "" {
 				if defaults == nil {
@@ -721,8 +721,22 @@ func parseGlobalModelLoose(obj map[string]any) (ModelInfo, bool) {
 		MaxTokens:      num("maxOutputTokens", "maxTokens"),
 		MaxAllowedSize: num("maxAllowedSize"),
 	}
-	mi.SupportsReasoning, _ = obj["supportsReasoning"].(bool)
-	mi.SupportsImages, _ = obj["supportsImages"].(bool)
+	if v, ok := obj["supportsReasoning"].(bool); ok {
+		mi.CapabilityKnown |= CapabilitySupportsReasoning
+		mi.SupportsReasoning = v
+	}
+	if v, ok := obj["supportsImages"].(bool); ok {
+		mi.CapabilityKnown |= CapabilitySupportsImages
+		mi.SupportsImages = v
+	}
+	if v, ok := obj["supportsToolCall"].(bool); ok {
+		mi.CapabilityKnown |= CapabilitySupportsToolCall
+		mi.SupportsToolCall = v
+	}
+	if v, ok := obj["onlyReasoning"].(bool); ok {
+		mi.CapabilityKnown |= CapabilityOnlyReasoning
+		mi.OnlyReasoning = v
+	}
 	if r, ok := obj["reasoning"].(map[string]any); ok {
 		reasonStr := func(key string) string {
 			s, _ := r[key].(string)
@@ -732,8 +746,12 @@ func parseGlobalModelLoose(obj map[string]any) (ModelInfo, bool) {
 		if mi.DefaultEffort == "" {
 			mi.DefaultEffort = reasonStr("effort") // 老模型键兜底，与 CN 侧同款
 		}
-		mi.CanDisableThinking, _ = r["canDisableThinking"].(bool)
+		if v, ok := r["canDisableThinking"].(bool); ok {
+			mi.CapabilityKnown |= CapabilityCanDisableThinking
+			mi.CanDisableThinking = v
+		}
 		if arr, ok := r["supportedEfforts"].([]any); ok {
+			mi.CapabilityKnown |= CapabilityEfforts
 			for _, item := range arr {
 				if s, ok := item.(string); ok {
 					if s = strings.TrimSpace(s); s != "" {
