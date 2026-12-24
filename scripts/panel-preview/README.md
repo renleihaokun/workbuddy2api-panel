@@ -21,7 +21,7 @@ node scripts/panel-preview/shoot.mjs
 node scripts/panel-preview/shoot.mjs --baseline
 ```
 
-默认写入 `scripts/panel-preview/out/`，`--baseline` 写入 `out/baseline/`。会生成 6 档视口 × 浅色/深色 × 7 个页面共 84 张 PNG，以及 `report.json`。脚本自动启动并关闭预览服务，自动寻找 Edge；也可以用 `CHROME` 环境变量指定浏览器。
+默认写入 `scripts/panel-preview/out/`，`--baseline` 写入 `out/baseline/`。会生成 6 档视口 × 浅色/深色 × 7 个页面共 84 张 PNG，以及 `report.json`。脚本自动启动并关闭预览服务，自动寻找 Edge；也可以用 `CHROME` 环境变量指定浏览器。截图通过 CDP 精确校准视口，需要 Node 22+ 的内置 `WebSocket`。
 
 `report.json` 记录横向溢出、越界元素、无文本且无 `aria-label` 的按钮和页面错误；有失败时命令返回非零。`out/` 不进仓库。
 

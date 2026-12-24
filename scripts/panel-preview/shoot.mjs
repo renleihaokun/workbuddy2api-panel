@@ -1,6 +1,7 @@
 // 一条命令生成 6 个视口 × 浅/深主题 × 7 个页面的截图和自检报告。
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +34,8 @@ const PAGES = [
 ];
 const THEMES = ['light', 'dark'];
 const CONCURRENCY = Math.max(1, Math.min(8, Number(process.env.PREVIEW_CONCURRENCY || 3)));
+const JOB_TIMEOUT_MS = 45000;
+const COMMAND_TIMEOUT_MS = 15000;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -91,81 +94,147 @@ function stopServer(child) {
   });
 }
 
-function decodeEntities(text) {
-  return text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&');
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(err => err ? reject(err) : resolve(port));
+    });
+  });
 }
 
-function parsePreviewReport(dom) {
-  const m = dom.match(/<pre[^>]*id="__preview_report"[^>]*>([\s\S]*?)<\/pre>/i);
-  if (!m) return { ok: false, errors: [{ type: 'preview', message: 'DOM 中没有 __preview_report' }] };
+function pngSize(buf) {
+  if (buf.length < 24 || buf.toString('ascii', 1, 4) !== 'PNG') return null;
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+function parsePreviewReport(text) {
   try {
-    return JSON.parse(decodeEntities(m[1]));
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object') {
+      return { ok: false, errors: [{ type: 'preview', message: '__preview_report 不是对象' }] };
+    }
+    return parsed;
   } catch (err) {
     return { ok: false, errors: [{ type: 'preview', message: '无法解析 __preview_report：' + err.message }] };
   }
 }
 
-function runBrowser(browser, args, expectedFile) {
+function cdpConnect(wsUrl) {
   return new Promise((resolve, reject) => {
-    const child = spawn(browser, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    let settled = false;
-    let finishTimer = null;
-    let pollTimer = null;
-    const finish = (code, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (finishTimer) clearTimeout(finishTimer);
-      if (pollTimer) clearInterval(pollTimer);
-      resolve({ code, signal, stdout, stderr, timedOut });
+    const ws = new WebSocket(wsUrl);
+    let seq = 0;
+    const pending = new Map();
+    const rejectPending = err => {
+      for (const p of pending.values()) p.reject(err);
+      pending.clear();
     };
-    const finishFromDom = () => {
-      if (settled) return;
-      let waited = 0;
-      pollTimer = setInterval(() => {
-        waited += 50;
-        if (fs.existsSync(expectedFile) && fs.statSync(expectedFile).size > 0) {
-          clearInterval(pollTimer);
-          pollTimer = null;
-          try { child.kill(); } catch (_) {}
-          finish(0, null);
-        } else if (waited >= 1200) {
-          clearInterval(pollTimer);
-          pollTimer = null;
-          try { child.kill(); } catch (_) {}
-          finish(0, null);
-        }
-      }, 50);
-    };
-    child.stdout.on('data', chunk => {
-      stdout += chunk.toString();
-      if (!settled && !pollTimer && !finishTimer && stdout.includes('</html>')) {
-        finishFromDom();
-      }
+    ws.addEventListener('open', () => {
+      resolve({
+        send(method, params = {}) {
+          return new Promise((res, rej) => {
+            const id = ++seq;
+            const timeout = setTimeout(() => {
+              if (pending.delete(id)) rej(new Error('CDP 命令超时：' + method));
+            }, COMMAND_TIMEOUT_MS);
+            pending.set(id, {
+              resolve: value => { clearTimeout(timeout); res(value); },
+              reject: err => { clearTimeout(timeout); rej(err); },
+            });
+            try {
+              ws.send(JSON.stringify({ id, method, params }));
+            } catch (err) {
+              clearTimeout(timeout);
+              pending.delete(id);
+              rej(err);
+            }
+          });
+        },
+        close() {
+          try { ws.close(); } catch (_) {}
+        },
+      });
     });
-    child.stderr.on('data', chunk => { stderr += chunk.toString(); });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try { child.kill(); } catch (_) {}
-    }, 40000);
-    child.on('error', err => { if (!settled) { settled = true; clearTimeout(timer); reject(err); } });
-    child.on('exit', (code, signal) => {
-      if (!settled) finishTimer = setTimeout(() => finish(code, signal), 120);
+    ws.addEventListener('message', ev => {
+      let msg;
+      try { msg = JSON.parse(String(ev.data)); } catch (_) { return; }
+      if (!msg || !msg.id || !pending.has(msg.id)) return;
+      const p = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+      else p.resolve(msg.result);
     });
-    child.on('close', (code, signal) => finish(code, signal));
+    ws.addEventListener('error', () => rejectPending(new Error('CDP WebSocket 连接失败')));
+    ws.addEventListener('close', () => rejectPending(new Error('CDP WebSocket 已关闭')));
   });
 }
 
-async function runJob(job, browser, profileDir) {
-  const args = [
+async function waitForPageSocket(port, child, stderrRef) {
+  for (let i = 0; i < 150; i++) {
+    if (child.exitCode != null) {
+      throw new Error('浏览器启动失败：' + (stderrRef.text || '').trim());
+    }
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/json/list`);
+      if (response.ok) {
+        const targets = await response.json();
+        const page = targets.find(item => item && item.type === 'page' && item.webSocketDebuggerUrl);
+        if (page) return page.webSocketDebuggerUrl;
+      }
+    } catch (_) {}
+    await sleep(100);
+  }
+  throw new Error('浏览器启动超时');
+}
+
+async function waitForReport(cdp, child, stderrRef) {
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    if (child.exitCode != null) {
+      throw new Error('浏览器提前退出：' + (stderrRef.text || '').trim());
+    }
+    try {
+      const result = await cdp.send('Runtime.evaluate', {
+        expression: `(() => { const p = document.getElementById('__preview_report'); return p ? p.textContent : null; })()`,
+        returnByValue: true,
+      });
+      if (result && result.result && typeof result.result.value === 'string') {
+        return result.result.value;
+      }
+    } catch (err) {
+      const message = String(err && err.message || err);
+      if (!/Execution context|Cannot find context|Target closed|WebSocket|closed/i.test(message)) {
+        throw err;
+      }
+    }
+    await sleep(100);
+  }
+  throw new Error('等待页面自检报告超时');
+}
+
+function stopBrowser(child) {
+  return new Promise(resolve => {
+    if (!child || child.exitCode != null) { resolve(); return; }
+    let settled = false;
+    const finish = () => { if (!settled) { settled = true; resolve(); } };
+    child.once('exit', finish);
+    try { child.kill(); } catch (_) {}
+    setTimeout(() => {
+      if (!settled && child.exitCode == null) {
+        try { child.kill('SIGKILL'); } catch (_) {}
+      }
+      finish();
+    }, 2000);
+  });
+}
+
+async function startBrowser(browser) {
+  const port = await freePort();
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wb2api-shoot-'));
+  const child = spawn(browser, [
     '--headless=new',
     '--no-sandbox',
     '--disable-gpu',
@@ -180,24 +249,123 @@ async function runJob(job, browser, profileDir) {
     '--no-default-browser-check',
     '--hide-scrollbars',
     '--force-device-scale-factor=1',
-    `--window-size=${job.viewport.width},${job.viewport.height}`,
+    `--remote-debugging-port=${port}`,
+    '--remote-debugging-address=127.0.0.1',
     `--user-data-dir=${profileDir}`,
-    '--virtual-time-budget=5000',
-    `--screenshot=${job.screenshotPath}`,
-    '--dump-dom',
-    job.url,
-  ];
-  const run = await runBrowser(browser, args, job.screenshotPath);
-  const report = parsePreviewReport(run.stdout || '');
-  const shotExists = fs.existsSync(job.screenshotPath) && fs.statSync(job.screenshotPath).size > 0;
+    'about:blank',
+  ], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  const stderrRef = { text: '' };
+  child.stderr.on('data', chunk => { stderrRef.text += chunk.toString(); });
+  try {
+    const wsUrl = await waitForPageSocket(port, child, stderrRef);
+    const cdp = await cdpConnect(wsUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    return { child, cdp, stderrRef, profileDir };
+  } catch (err) {
+    try { child.kill(); } catch (_) {}
+    try { fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 }); } catch (_) {}
+    throw err;
+  }
+}
+
+async function closeBrowser(session) {
+  if (!session) return;
+  try { session.cdp.close(); } catch (_) {}
+  await stopBrowser(session.child);
+  try { fs.rmSync(session.profileDir, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 }); } catch (_) {}
+}
+
+function makeFailureResult(job, errors) {
+  return {
+    viewport: `${job.viewport.width}x${job.viewport.height}`,
+    theme: job.theme,
+    page: job.page.hash,
+    screenshot: path.relative(outDir, job.screenshotPath).replace(/\\/g, '/'),
+    pass: false,
+    report: { ok: false, errors },
+  };
+}
+
+async function runJobInSession(job, session) {
+  let timedOut = false;
+  let report = { ok: false, errors: [] };
   const extraErrors = [];
-  if (run.timedOut) extraErrors.push({ type: 'preview', message: '浏览器运行超时' });
-  if (run.code !== 0) extraErrors.push({ type: 'preview', message: '浏览器退出码 ' + run.code + (run.signal ? ' / ' + run.signal : '') });
+  let shotExists = false;
+  let size = null;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try { session.child.kill(); } catch (_) {}
+  }, JOB_TIMEOUT_MS);
+
+  try {
+    try {
+      await session.cdp.send('Storage.clearDataForOrigin', {
+        origin: new URL(BASE_URL).origin,
+        storageTypes: 'local_storage',
+      });
+    } catch (_) {}
+    try {
+      await session.cdp.send('Runtime.evaluate', {
+        expression: `(() => { const p = document.getElementById('__preview_report'); if (p) p.remove(); })()`,
+      });
+    } catch (_) {}
+    await session.cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: job.viewport.width,
+      height: job.viewport.height,
+      deviceScaleFactor: 1,
+      mobile: job.viewport.width <= 700,
+      screenWidth: job.viewport.width,
+      screenHeight: job.viewport.height,
+    });
+    await session.cdp.send('Page.navigate', { url: job.url });
+    const reportText = await waitForReport(session.cdp, session.child, session.stderrRef);
+    report = parsePreviewReport(reportText);
+    try {
+      await session.cdp.send('Runtime.evaluate', {
+        expression: 'document.fonts && document.fonts.ready',
+        awaitPromise: true,
+      });
+    } catch (_) {}
+    await sleep(250);
+    const shot = await session.cdp.send('Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+      captureBeyondViewport: false,
+    });
+    const buf = Buffer.from((shot && shot.data) || '', 'base64');
+    if (!buf.length) throw new Error('截图数据为空');
+    fs.writeFileSync(job.screenshotPath, buf);
+    shotExists = fs.existsSync(job.screenshotPath) && fs.statSync(job.screenshotPath).size > 0;
+    size = pngSize(buf);
+  } catch (err) {
+    if (!timedOut) {
+      extraErrors.push({ type: 'preview', message: String(err && err.message || err) });
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (timedOut) extraErrors.push({ type: 'preview', message: '浏览器运行超时' });
   if (!shotExists) extraErrors.push({ type: 'preview', message: '截图文件未生成' });
+  if (size && (size.width !== job.viewport.width || size.height !== job.viewport.height)) {
+    extraErrors.push({
+      type: 'preview',
+      message: `截图尺寸 ${size.width}x${size.height}，期望 ${job.viewport.width}x${job.viewport.height}`,
+    });
+  }
+  if (!report.viewport || report.viewport.width !== job.viewport.width || report.viewport.height !== job.viewport.height) {
+    const actual = report.viewport ? `${report.viewport.width}x${report.viewport.height}` : '缺失';
+    extraErrors.push({
+      type: 'preview',
+      message: `页面视口 ${actual}，期望 ${job.viewport.width}x${job.viewport.height}`,
+    });
+  }
   if (extraErrors.length) {
     report.ok = false;
     report.errors = (report.errors || []).concat(extraErrors);
   }
+
   return {
     viewport: `${job.viewport.width}x${job.viewport.height}`,
     theme: job.theme,
@@ -206,21 +374,6 @@ async function runJob(job, browser, profileDir) {
     pass: !!report.ok && shotExists,
     report,
   };
-}
-
-async function runJobFresh(job, browser) {
-  let last = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wb2api-shoot-'));
-    try {
-      last = await runJob(job, browser, profileDir);
-    } finally {
-      try { fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 }); } catch (_) {}
-    }
-    const infraError = (last.report.errors || []).some(e => e && e.type === 'preview');
-    if (last.pass || !infraError) return last;
-  }
-  return last;
 }
 
 function failureLine(result) {
@@ -235,6 +388,9 @@ function failureLine(result) {
 }
 
 async function main() {
+  if (typeof WebSocket !== 'function') {
+    throw new Error('截图脚本需要 Node 22+（内置 WebSocket）；请升级 Node 后重试。');
+  }
   const browser = findBrowser();
   prepareOutDir();
   const jobs = [];
@@ -265,20 +421,53 @@ async function main() {
     let next = 0;
     let completed = 0;
     const worker = async () => {
-      while (true) {
-        const idx = next++;
-        if (idx >= jobs.length) break;
-        const job = jobs[idx];
-        const result = await runJobFresh(job, browser);
-        results[idx] = result;
-        completed++;
-        const tag = result.pass ? 'PASS' : 'FAIL';
-        console.log(`[${String(completed).padStart(2, '0')}/${jobs.length}] ${tag} ${result.viewport} ${result.theme} ${result.page}${result.pass ? '' : ' · ' + failureLine(result)}`);
+      let session = null;
+      const closeSession = async () => {
+        if (!session) return;
+        const current = session;
+        session = null;
+        await closeBrowser(current);
+      };
+      try {
+        while (true) {
+          const idx = next++;
+          if (idx >= jobs.length) break;
+          const job = jobs[idx];
+          let result = null;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (!session) {
+              try {
+                session = await startBrowser(browser);
+              } catch (err) {
+                result = makeFailureResult(job, [{
+                  type: 'preview',
+                  message: '浏览器启动失败：' + String(err && err.message || err),
+                }]);
+                continue;
+              }
+            }
+            result = await runJobInSession(job, session);
+            const infraError = (result.report.errors || []).some(e => e && e.type === 'preview');
+            if (result.pass || !infraError) break;
+            await closeSession();
+          }
+          if (!result) {
+            result = makeFailureResult(job, [{ type: 'preview', message: '浏览器启动失败' }]);
+          }
+          results[idx] = result;
+          completed++;
+          const tag = result.pass ? 'PASS' : 'FAIL';
+          console.log(`[${String(completed).padStart(2, '0')}/${jobs.length}] ${tag} ${result.viewport} ${result.theme} ${result.page}${result.pass ? '' : ' · ' + failureLine(result)}`);
+          if (session && session.child.exitCode != null) await closeSession();
+          if (!result.pass && (result.report.errors || []).some(e => e && e.type === 'preview')) await closeSession();
+        }
+      } finally {
+        await closeSession();
       }
     };
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker));
 
-    // 并发时 Edge 偶尔会因启动竞争超时；剩下的基础设施失败串行再补两轮。
+    // 并发时浏览器偶尔会因启动竞争超时；剩下的基础设施失败串行再补两轮。
     for (let round = 0; round < 2; round++) {
       const retryIdx = results
         .map((r, i) => ({ r, i }))
@@ -286,10 +475,26 @@ async function main() {
         .map(({ i }) => i);
       if (!retryIdx.length) break;
       console.log(`串行重试 ${retryIdx.length} 个浏览器超时项（第 ${round + 1} 轮）`);
-      for (const idx of retryIdx) {
-        const result = await runJobFresh(jobs[idx], browser);
-        results[idx] = result;
-        console.log(`[retry] ${result.pass ? 'PASS' : 'FAIL'} ${result.viewport} ${result.theme} ${result.page}${result.pass ? '' : ' · ' + failureLine(result)}`);
+      let session = null;
+      try {
+        for (const idx of retryIdx) {
+          const job = jobs[idx];
+          let result = null;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (!session) session = await startBrowser(browser);
+            result = await runJobInSession(job, session);
+            const infraError = (result.report.errors || []).some(e => e && e.type === 'preview');
+            if (result.pass || !infraError) break;
+            await closeBrowser(session);
+            session = null;
+          }
+          if (!result) result = makeFailureResult(job, [{ type: 'preview', message: '浏览器启动失败' }]);
+          results[idx] = result;
+          console.log(`[retry] ${result.pass ? 'PASS' : 'FAIL'} ${result.viewport} ${result.theme} ${result.page}${result.pass ? '' : ' · ' + failureLine(result)}`);
+          if (session && session.child.exitCode != null) { await closeBrowser(session); session = null; }
+        }
+      } finally {
+        if (session) await closeBrowser(session);
       }
     }
 
