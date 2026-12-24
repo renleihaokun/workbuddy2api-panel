@@ -1,19 +1,11 @@
 import { $, esc } from '../core/dom.js';
-import { ago } from '../core/format.js';
+import { ago, fmtCompact } from '../core/format.js';
 import { renderTrendChart } from '../charts/trend.js';
 import { createAPI } from '../core/api.js';
 
 (() => {
   'use strict';
   const n = v => Number(v) || 0;
-  const fmt = v => {
-    const x = Number(v);
-    if (!Number.isFinite(x)) return '—';
-    if (Math.abs(x) >= 1e9) return (x / 1e9).toFixed(2).replace(/\.00$/, '') + 'B';
-    if (Math.abs(x) >= 1e6) return (x / 1e6).toFixed(2).replace(/\.00$/, '') + 'M';
-    if (Math.abs(x) >= 1e3) return (x / 1e3).toFixed(1).replace(/\.0$/, '') + 'K';
-    return String(Math.round(x));
-  };
   const pct = v => Number.isFinite(Number(v)) ? (Number(v) * 100).toFixed(1) + '%' : '—';
   let overview = null, usage24 = null, usage7 = null, metrics = null, loading = false, lastLoad = 0;
   let loadAbort = null;
@@ -28,7 +20,7 @@ import { createAPI } from '../core/api.js';
     if (n(d.cooling)) items.push({ tone: 'warn', title: n(d.cooling) + ' 个账号处于冷却', sub: '限流、熔断或连败降权中', action: '#accounts/pool' });
     if (n(d.paused)) items.push({ tone: 'warn', title: n(d.paused) + ' 个账号已暂停选号', sub: '暂停只让位流量，保号任务仍照常运行', action: '#accounts/pool' });
     const expiring = a.reduce((sum, x) => sum + n(x.credits_expiring), 0);
-    if (expiring > 0) items.push({ tone: 'warn', title: '近 7 天有 ' + fmt(expiring) + ' 积分到期', sub: '进入积分构成查看批次与账号', action: '#accounts/packages' });
+    if (expiring > 0) items.push({ tone: 'warn', title: '近 7 天有 ' + fmtCompact(expiring) + ' 积分到期', sub: '进入积分构成查看批次与账号', action: '#accounts/packages' });
     if ((d.model_locks || []).length) items.push({ tone: 'warn', title: (d.model_locks || []).length + ' 个模型处于锁池', sub: '查看可选账号数与最早解锁时间', action: '#accounts/pool' });
     const gate = d.batch_dead_gate;
     if (gate && (gate.active || gate.triggered || gate.paused)) items.push({ tone: 'bad', title: '批量掉号风控闸门已触发', sub: '后台定时任务已暂停，确认上游后手动恢复', action: '#accounts/pool' });
@@ -49,9 +41,9 @@ import { createAPI } from '../core/api.js';
     const issues = attentionItems(d).length;
     const items = [
       ['可用账号', n(d.healthy) + ' / ' + n(d.total), n(d.total) ? '可用率 ' + (n(d.healthy) / n(d.total) * 100).toFixed(1) + '%' : '暂无账号', n(d.healthy) ? 'good' : 'bad'],
-      ['剩余积分', unlimited === a.length && a.length ? '不限量' : fmt(rem), total ? '总额 ' + fmt(total) : '未返回总额度', ''],
-      ['24h 请求', t.requests == null ? '—' : fmt(t.requests), t.errors == null ? '正在读取用量' : '失败 ' + fmt(t.errors) + ' 次', ''],
-      ['24h token', t.total_tokens == null ? '—' : fmt(t.total_tokens), t.avg_tokens_per_second ? '平均 ' + Number(t.avg_tokens_per_second).toFixed(1) + ' tok/s' : '窗口内累计', ''],
+      ['剩余积分', unlimited === a.length && a.length ? '不限量' : fmtCompact(rem), total ? '总额 ' + fmtCompact(total) : '未返回总额度', ''],
+      ['24h 请求', t.requests == null ? '—' : fmtCompact(t.requests), t.errors == null ? '正在读取用量' : '失败 ' + fmtCompact(t.errors) + ' 次', ''],
+      ['24h token', t.total_tokens == null ? '—' : fmtCompact(t.total_tokens), t.avg_tokens_per_second ? '平均 ' + Number(t.avg_tokens_per_second).toFixed(1) + ' tok/s' : '窗口内累计', ''],
       ['错误率', errRate == null ? '—' : (errRate * 100).toFixed(2) + '%', errRate == null ? '正在读取用量' : '失败请求占比', errRate > .02 ? 'bad' : 'good'],
       ['待处理', String(issues), issues ? '需要人工关注' : '当前没有明显异常', issues ? 'warn' : 'good'],
     ];
@@ -86,7 +78,7 @@ import { createAPI } from '../core/api.js';
     if (!host) return;
     const rows = ((metrics && metrics.recent) || []).slice(-8).reverse();
     if (!rows.length) { host.innerHTML = '<div class="empty inline">还没有请求记录。</div>'; return; }
-    host.innerHTML = rows.map(r => '<div class="activity-row"><span class="time">' + esc(ago(r.time)) + '</span><span class="what">' + esc((r.ok ? '成功' : '失败') + ' · ' + (r.model || '—') + ' · ' + (r.account || '—')) + '</span><span class="amount ' + (r.ok ? '' : 'out') + '">' + esc((r.total_tokens ? fmt(r.total_tokens) + ' tok' : '') + (r.status ? ' · ' + r.status : '')) + '</span></div>').join('');
+    host.innerHTML = rows.map(r => '<div class="activity-row"><span class="time">' + esc(ago(r.time)) + '</span><span class="what">' + esc((r.ok ? '成功' : '失败') + ' · ' + (r.model || '—') + ' · ' + (r.account || '—')) + '</span><span class="amount ' + (r.ok ? '' : 'out') + '">' + esc((r.total_tokens ? fmtCompact(r.total_tokens) + ' tok' : '') + (r.status ? ' · ' + r.status : '')) + '</span></div>').join('');
   }
 
   async function load() {

@@ -1,16 +1,8 @@
 import { $, esc } from './core/dom.js';
-import { ago } from './core/format.js';
+import { ago, fmtCompact } from './core/format.js';
 
 (() => {
   'use strict';
-  const fmt = n => {
-    const v = Number(n);
-    if (!Number.isFinite(v)) return '—';
-    if (Math.abs(v) >= 1e9) return (v / 1e9).toFixed(2).replace(/\.00$/, '') + 'B';
-    if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(2).replace(/\.00$/, '') + 'M';
-    if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1).replace(/\.0$/, '') + 'K';
-    return String(Math.round(v));
-  };
   const stateOf = s => s.disabled ? '已禁用' : (s.paused ? '已暂停' : ((Number(s.cool_remaining_sec) || 0) > 0 ? '冷却中' : '可用'));
   const stateClass = s => s.disabled ? 'bad' : (s.paused || (Number(s.cool_remaining_sec) || 0) > 0 ? 'warn' : 'ok');
   function setInert(el, on) {
@@ -63,15 +55,15 @@ import { ago } from './core/format.js';
         '<div class="drawer-body">' +
           '<dl class="drawer-kv">' +
             '<dt>状态</dt><dd><span class="tag ' + stateClass(s) + '">' + stateOf(s) + '</span></dd>' +
-            '<dt>积分</dt><dd>' + (s.credits_total === -1 ? '不限量' : fmt(s.credits) + (s.credits_total > 0 ? ' / ' + fmt(s.credits_total) : '')) + '</dd>' +
+            '<dt>积分</dt><dd>' + (s.credits_total === -1 ? '不限量' : fmtCompact(s.credits) + (s.credits_total > 0 ? ' / ' + fmtCompact(s.credits_total) : '')) + '</dd>' +
             '<dt>最近成功</dt><dd>' + ago(s.last_success) + '</dd>' +
-            '<dt>成功率</dt><dd>' + fmt(s.success_count) + ' 成功 / ' + fmt(s.err_total) + ' 失败</dd>' +
-            '<dt>窗口用量</dt><dd>' + fmt(tu.request_count) + ' 次 · ' + fmt(tu.total_tokens) + ' token</dd>' +
-            '<dt>最近延迟</dt><dd>' + (Number(tu.last_latency_ms) > 0 ? fmt(tu.last_latency_ms) + ' ms' : '—') + '</dd>' +
-            '<dt>最近速率</dt><dd>' + (Number(tu.last_tokens_per_second) > 0 ? fmt(tu.last_tokens_per_second) + ' tok/s' : '—') + '</dd>' +
+            '<dt>成功率</dt><dd>' + fmtCompact(s.success_count) + ' 成功 / ' + fmtCompact(s.err_total) + ' 失败</dd>' +
+            '<dt>窗口用量</dt><dd>' + fmtCompact(tu.request_count) + ' 次 · ' + fmtCompact(tu.total_tokens) + ' token</dd>' +
+            '<dt>最近延迟</dt><dd>' + (Number(tu.last_latency_ms) > 0 ? fmtCompact(tu.last_latency_ms) + ' ms' : '—') + '</dd>' +
+            '<dt>最近速率</dt><dd>' + (Number(tu.last_tokens_per_second) > 0 ? fmtCompact(tu.last_tokens_per_second) + ' tok/s' : '—') + '</dd>' +
             '<dt>最近错误</dt><dd>' + (s.last_error || s.last_err && !String(s.last_err).startsWith('0001-') ? esc(s.last_error || s.last_err) : '—') + '</dd>' +
           '</dl>' +
-          (buckets.length ? '<div class="drawer-section"><h4>积分到期批次</h4><dl class="drawer-kv">' + buckets.slice(0, 10).map(b => '<dt>' + esc(b.date || '—') + '</dt><dd>' + fmt(b.remain) + '</dd>').join('') + '</dl></div>' : '') +
+          (buckets.length ? '<div class="drawer-section"><h4>积分到期批次</h4><dl class="drawer-kv">' + buckets.slice(0, 10).map(b => '<dt>' + esc(b.date || '—') + '</dt><dd>' + fmtCompact(b.remain) + '</dd>').join('') + '</dl></div>' : '') +
           (costs.length ? '<div class="drawer-section"><h4>实测单价（credits / 1K）</h4><dl class="drawer-kv">' + costs.slice(0, 10).map(c => '<dt>' + esc(c.model || '—') + '</dt><dd>' + (Number(c.cost_per_1k) <= 0 ? '免费' : esc(c.cost_per_1k)) + '</dd>').join('') + '</dl></div>' : '') +
           '<div class="drawer-section"><h4>操作</h4><div class="drawer-actions">' + actions.map(a => '<button type="button" class="' + a[2] + '" data-drawer-action="' + a[0] + '">' + esc(a[1]) + '</button>').join('') + '</div></div>' +
         '</div>' +

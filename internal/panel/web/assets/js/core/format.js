@@ -68,6 +68,15 @@ export function trimFixed(value) {
   return s.replace(/0+$/, '').replace(/\.$/, '');
 }
 
+export function fmtCompact(value) {
+  const v = Number(value);
+  if (!Number.isFinite(v)) return '—';
+  if (Math.abs(v) >= 1e9) return (v / 1e9).toFixed(2).replace(/\.00$/, '') + 'B';
+  if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(2).replace(/\.00$/, '') + 'M';
+  if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1).replace(/\.0$/, '') + 'K';
+  return String(Math.round(v));
+}
+
 export function fmtTok(value) {
   if (value == null || value === '') return '—';
   const n = Number(value);

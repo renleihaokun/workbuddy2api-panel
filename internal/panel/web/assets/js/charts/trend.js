@@ -1,13 +1,5 @@
 import { esc } from '../core/dom.js';
-
-function compact(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return '—';
-  if (Math.abs(n) >= 1e9) return (n / 1e9).toFixed(2).replace(/\.00$/, '') + 'B';
-  if (Math.abs(n) >= 1e6) return (n / 1e6).toFixed(2).replace(/\.00$/, '') + 'M';
-  if (Math.abs(n) >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'K';
-  return String(Math.round(n));
-}
+import { fmtCompact } from '../core/format.js';
 
 /** Draw the overview's request bars + token line as a small dependency-free SVG. */
 export function renderTrendChart(host, points, options = {}) {
@@ -38,12 +30,12 @@ export function renderTrendChart(host, points, options = {}) {
   }
   pts.forEach((p, i) => {
     const bx = x(i) - barWidth / 2;
-    out += '<rect x="' + bx.toFixed(1) + '" y="' + yReq(p.requests).toFixed(1) + '" width="' + barWidth.toFixed(1) + '" height="' + Math.max(1, top + innerH - yReq(p.requests)).toFixed(1) + '" fill="var(--chart-1)" opacity=".34"><title>' + esc((p.t || '') + ' · ' + compact(p.requests) + ' 请求') + '</title></rect>';
+    out += '<rect x="' + bx.toFixed(1) + '" y="' + yReq(p.requests).toFixed(1) + '" width="' + barWidth.toFixed(1) + '" height="' + Math.max(1, top + innerH - yReq(p.requests)).toFixed(1) + '" fill="var(--chart-1)" opacity=".34"><title>' + esc((p.t || '') + ' · ' + fmtCompact(p.requests) + ' 请求') + '</title></rect>';
   });
   const line = pts.map((p, i) => x(i).toFixed(1) + ',' + yTok(p.total_tokens).toFixed(1)).join(' ');
   out += '<polyline points="' + line + '" fill="none" stroke="var(--chart-2)" stroke-width="2"/>';
   pts.forEach((p, i) => {
-    out += '<circle cx="' + x(i).toFixed(1) + '" cy="' + yTok(p.total_tokens).toFixed(1) + '" r="2.4" fill="var(--chart-2)"><title>' + esc((p.t || '') + ' · ' + compact(p.total_tokens) + ' token') + '</title></circle>';
+    out += '<circle cx="' + x(i).toFixed(1) + '" cy="' + yTok(p.total_tokens).toFixed(1) + '" r="2.4" fill="var(--chart-2)"><title>' + esc((p.t || '') + ' · ' + fmtCompact(p.total_tokens) + ' token') + '</title></circle>';
   });
   out += '<text x="' + left + '" y="' + (height - 8) + '" fill="var(--ink-3)" font-size="10" font-family="var(--mono)">' + esc(String(pts[0].t || '').slice(-11)) + '</text>';
   out += '<text x="' + (width - right) + '" y="' + (height - 8) + '" fill="var(--ink-3)" font-size="10" text-anchor="end" font-family="var(--mono)">' + esc(String(pts[pts.length - 1].t || '').slice(-11)) + '</text>';
