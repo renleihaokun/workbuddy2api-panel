@@ -376,10 +376,11 @@
           <h3>用量总览</h3>
           <span class="grow"></span>
           <span class="note" id="usNote">—</span>
+          <button type="button" class="xs ghost" data-goto="models">模型与价格 →</button>
           <span class="trange" id="usRange"></span>
           <button class="xs" id="btnUsage">刷新</button>
         </header>
-        <div class="kpis" id="usStats"></div>
+        <div class="ledger-strip" id="usStats"></div>
         <div class="pad">
           <div class="uschart">
             <div class="uschart-hd">
@@ -403,7 +404,7 @@
           <span class="grow"></span>
           <span class="note" id="usSearchNote">—</span>
         </header>
-        <div class="kpis" id="usSearchStats"></div>
+        <div class="ledger-strip" id="usSearchStats"></div>
       </div>
 
       <!-- 已省：同样这些 token 走厂商官方 API 要付多少钱（只读统计，不参与计费） -->
@@ -440,13 +441,6 @@
           </div>
         </div>
         <div class="sav-foot" id="usSaveFoot">—</div>
-      </div>
-
-      <!-- 积分单价（峰谷/综合/走势）已移到「模型与价格」页：用量页只保留
-           token 与积分消耗统计，避免两个页面各自维护一套模型列表。 -->
-      <div class="mdv-moved">
-        <span class="note">积分单价、峰谷时段与价格走势已移到「模型与价格」页。</span>
-        <button type="button" class="xs ghost" data-goto="models">查看模型与价格 →</button>
       </div>
 
       <div class="box">
@@ -502,7 +496,7 @@
           <span class="grow"></span>
           <span class="note" id="usCreditNote">—</span>
         </header>
-        <div class="kpis k5" id="usCreditStats"></div>
+        <div class="ledger-strip" id="usCreditStats"></div>
         <div class="fbar" id="usCreditFilterBar">
           <input type="search" id="usCreditQ" placeholder="搜账号 / 模型 / UID…">
           <select id="usCreditRealm" aria-label="域筛选">

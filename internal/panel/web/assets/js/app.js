@@ -8,6 +8,7 @@ import {
   fmtShare, fmtShareValue,
 } from './core/format.js';
 import { toast } from './components/toast.js';
+import { stateBlock } from './components/state.js';
 import { ACCOUNTS_PAGE } from './pages/accounts.js';
 import { OBSERVABILITY_PAGE } from './pages/observability.js';
 import { SYSTEM_PAGE } from './pages/system.js';
@@ -6350,7 +6351,7 @@ function saveRowsHtml(rows, total, all) {
     .sort((a, b) => Number(b.total_tokens || 0) - Number(a.total_tokens || 0));
   const shown = all ? priced : priced.slice(0, SAVE_ROWS);
   const out = shown.concat(unpriced);
-  if (!out.length) return '<tr><td colspan="5"><div class="empty inline">暂无用量数据</div></td></tr>';
+  if (!out.length) return '<tr><td colspan="5">' + stateBlock({ kind: 'empty', title: '暂无用量数据', desc: '发起一次对话后再查看。' }) + '</td></tr>';
   return out.map(r => saveRowHtml(r, total)).join('');
 }
 
@@ -6577,7 +6578,7 @@ function renderUsageDim() {
       mid,
       m.withPerf,
       isAcct ? remarkName(x.key, esc(primary)) : '');
-  }).join('') || '<tr><td colspan="' + m.span + '"><div class="empty inline">' + (q || (realmF && usDim !== 'key') ? '没有匹配的用量明细' : '暂无数据') + '</div></td></tr>';
+  }).join('') || '<tr><td colspan="' + m.span + '">' + stateBlock({ kind: 'empty', title: (q || (realmF && usDim !== 'key')) ? '没有匹配的用量明细' : '暂无数据', desc: (q || realmF) ? '换个关键词或筛选条件试试。' : '发起一次对话后这里会出现统计。' }) + '</td></tr>';
   if ($('usDimPager') && typeof pagerHtml === 'function') {
     $('usDimPager').innerHTML = pagerHtml({
       total: sorted.length,
@@ -6687,7 +6688,7 @@ function renderCreditDim() {
         '<td class="num">' + fmtCreditRatio(row.credits_per_1m_tokens, row.credit_samples, row.credit_tokens) + '</td>' +
         '<td class="num">' + cacheRateCell(row.cache_hit_tokens, row.cache_miss_tokens) + '</td>' +
       '</tr>'
-    ).join('') || '<tr><td colspan="8"><div class="empty inline">' + (q || realmF ? '没有匹配的积分扣除记录' : empty) + '</div></td></tr>';
+    ).join('') || '<tr><td colspan="8">' + stateBlock({ kind: 'empty', title: (q || realmF) ? '没有匹配的积分扣除记录' : '暂无积分扣除记录', desc: (q || realmF) ? '换个关键词或筛选条件试试。' : empty }) + '</td></tr>';
   } else {
     $('usCreditBody').innerHTML = pageRows.map(row => {
       const uid = String(row.key || '');
@@ -6701,7 +6702,7 @@ function renderCreditDim() {
         '<td class="num">' + fmtCreditRatio(row.credits_per_1m_tokens, row.credit_samples, row.credit_tokens) + '</td>' +
         '<td class="num">' + cacheRateCell(row.cache_hit_tokens, row.cache_miss_tokens) + '</td>' +
         '</tr>';
-    }).join('') || '<tr><td colspan="7"><div class="empty inline">' + (q || realmF ? '没有匹配的积分扣除记录' : empty) + '</div></td></tr>';
+    }).join('') || '<tr><td colspan="7">' + stateBlock({ kind: 'empty', title: (q || realmF) ? '没有匹配的积分扣除记录' : '暂无积分扣除记录', desc: (q || realmF) ? '换个关键词或筛选条件试试。' : empty }) + '</td></tr>';
   }
   if ($('usCreditPager') && typeof pagerHtml === 'function') {
     $('usCreditPager').innerHTML = pagerHtml({
@@ -6728,7 +6729,7 @@ function renderSearchUsage(d) {
   const errs = Number(s.errors || 0);
   const rate = reqs ? Number(s.success_rate || 0) : null;
   if (!reqs) {
-    host.innerHTML = '<div class="empty inline">暂无搜索请求。发起一次搜索后再刷新。</div>';
+    host.innerHTML = stateBlock({ kind: 'empty', title: '暂无搜索请求', desc: '发起一次搜索后再刷新。' });
     if (note) note.textContent = '按客户端请求计数 · 含参数校验失败 · 不含鉴权失败';
     return;
   }
@@ -7219,8 +7220,8 @@ async function loadUsage() {
     $('usCreditTabs').innerHTML = usTabsHtml([['account', '按账号'], ['model', '按模型']], usCreditDim, null);
     const dimSpan = (US_DIMS[usDim] || US_DIMS.account).span;
     const creditSpan = usCreditDim === 'model' ? 8 : 7;
-    $('usDimBody').innerHTML = '<tr><td colspan="' + dimSpan + '"><div class="empty inline">读取用量失败</div></td></tr>';
-    $('usCreditBody').innerHTML = '<tr><td colspan="' + creditSpan + '"><div class="empty inline">读取用量失败</div></td></tr>';
+    $('usDimBody').innerHTML = '<tr><td colspan="' + dimSpan + '">' + stateBlock({ kind: 'error', title: '读取用量失败', desc: shortErr(e.message), actionHtml: '<button type="button" class="xs" data-usage-retry>重试</button>' }) + '</td></tr>';
+    $('usCreditBody').innerHTML = '<tr><td colspan="' + creditSpan + '">' + stateBlock({ kind: 'error', title: '读取用量失败', desc: shortErr(e.message), actionHtml: '<button type="button" class="xs" data-usage-retry>重试</button>' }) + '</td></tr>';
     if ($('usDimPager')) $('usDimPager').innerHTML = '';
     if ($('usCreditPager')) $('usCreditPager').innerHTML = '';
     if ($('usSaveNum')) { $('usSaveNum').textContent = '—'; $('usSaveNum').classList.add('off'); }
@@ -7230,11 +7231,12 @@ async function loadUsage() {
     if ($('usSaveMeta')) $('usSaveMeta').textContent = '—';
     if ($('usSaveFoot')) $('usSaveFoot').textContent = '—';
     if ($('usSaveMore')) $('usSaveMore').hidden = true;
-    if ($('usSaveRows')) $('usSaveRows').innerHTML = '<tr><td colspan="5"><div class="empty inline">读取用量失败</div></td></tr>';
+    if ($('usSaveRows')) $('usSaveRows').innerHTML = '<tr><td colspan="5">' + stateBlock({ kind: 'error', title: '读取用量失败', desc: shortErr(e.message), actionHtml: '<button type="button" class="xs" data-usage-retry>重试</button>' }) + '</td></tr>';
   }
 }
 
 if ($('btnUsage')) $('btnUsage').onclick = loadUsage;
+if ($('view-usage')) $('view-usage').addEventListener('click', ev => { if (ev.target.closest('[data-usage-retry]')) loadUsage(); });
 // 时间范围控件绑定：任何改动（预设切换 / 自定义起止）都重新拉一次用量。
 if ($('usRange')) trangeBind('usRange', loadUsage);
 
