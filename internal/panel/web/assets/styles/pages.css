@@ -257,6 +257,10 @@ button.primary:active:not(:disabled) { transform: none !important; box-shadow: i
 .acct-pane .acc.pool.compact td:nth-child(3) { display: table-cell; }
 .acct-pane .acc.pool.compact td:nth-child(3) .tag { white-space: normal; overflow-wrap: anywhere; }
 .acct-pane .acc.pool.compact td:nth-child(3) { min-width: 0; overflow: hidden; }
+.acct-pane .acc.pool.compact td.status-cell { white-space: nowrap; }
+.acct-pane .acc.pool.compact td.status-cell .status-sub { max-width: 100%; margin-top: 3px; overflow: hidden; color: var(--ink-3); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.acct-dense .acct-pane .acc.pool.compact td { padding-top: 5px; padding-bottom: 5px; }
+.acct-dense .acct-pane .acc.pool.compact td.status-cell .status-sub { display: none; }
 .acct-pane .acc.pool.compact td:nth-child(3) .rate-limits,
 .acct-pane .acc.pool.compact td:nth-child(3) .rate-limit,
 .acct-pane .acc.pool.compact td:nth-child(3) .rate-limit b,

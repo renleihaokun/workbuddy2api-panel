@@ -1511,11 +1511,32 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
       (left > 0 ? ' · AT 剩 ' + dur(left) : '') + '</span>';
   }
   const hb = bgHeartbeatInfo(s);
-  const pauseNote = state === 'paused'
-    ? '<div class="sub-note"' + (hb.tip ? ' title="' + esc(hb.tip) + '"' : '') + '>' + esc(hb.short ? '保号: ' + hb.short : '保号任务照常运行') + '</div>'
-    : '';
-  const note = (s.reason ? '<div class="sub-note">' + esc(s.reason) + '</div>' : '') + pauseNote;
-  const rateLimits = rateLimitRowsHtml(s.rate_limited_models, now);
+  const lastOk = s.last_success ? ago(s.last_success) : '—';
+  const inFlight = Number(s.in_flight) > 0
+    ? '<span class="tag mute" title="当前在途请求">在途 ' + Number(s.in_flight) + '</span>' : '';
+  const rateList = Array.isArray(s.rate_limited_models) ? s.rate_limited_models.filter(r => r && r.model) : [];
+  let rateSummary = '';
+  let rateTitle = '';
+  if (rateList.length) {
+    let earliest = Infinity;
+    rateTitle = rateList.map(row => {
+      const m = rateLimitMeta(row, now);
+      const until = parseAPITime(row.until) || parseAPITime(row.reset_at);
+      if (until > now) earliest = Math.min(earliest, until - now);
+      return m.model + '：' + m.detail;
+    }).join('\n');
+    const left = Number.isFinite(earliest) ? dur(Math.round(earliest / 1000)) : '';
+    rateSummary = rateList.length + ' 个模型限流' + (left ? ' · 最早 ' + left + ' 后恢复' : '');
+  }
+  const pauseSub = state === 'paused' ? (hb.short ? '保号: ' + hb.short : '保号任务照常运行') : '';
+  const subText = s.reason ? String(s.reason) : (rateSummary || pauseSub || ('最近成功 ' + lastOk));
+  const statusTitle = [
+    s.reason ? '原因：' + s.reason : '',
+    rateTitle,
+    hb.tip,
+    '最近成功 ' + lastOk,
+  ].filter(Boolean).join('\n');
+  const secondaryTag = rtTag || inFlight;
   const short = uid.length > 16 ? uid.slice(0, 16) + '…' : uid;
   // 企业版不限量：上游 limitNum == -1，网关以 credits_total=-1 透出（见 upstream
   // enterpriseUnlimitedTotal）。此时剩余额度不参与展示，直接标「不限」。
@@ -1552,9 +1573,6 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
   const rateText = Number(tu.last_tokens_per_second) > 0
     ? Number(tu.last_tokens_per_second).toFixed(1) : '—';
   const usageTitle = '最近一次：' + req + ' 次 / ' + totalTok + ' tok / 延迟 ' + latency + ' / ' + rate;
-  const inFlight = Number(s.in_flight) > 0
-    ? '<span class="tag mute" title="当前在途请求">在途 ' + Number(s.in_flight) + '</span>' : '';
-  const lastOk = s.last_success ? ago(s.last_success) : '—';
   const success = Number(s.success_count) || 0;
   const failed = Number(s.err_total) || 0;
   // 双栏账号列只有 ~170px：可见副行只放 uid8 + 成功/失败压缩值；完整
@@ -1577,8 +1595,8 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
     // 名字单独包一层 .nm-text：省略号只作用于名字，realm 徽标固定不收缩——
     // 否则长邮箱名会把徽标一起裁掉（2026-11-06 面板截图反馈）。
     '<td class="who"><div class="nm"><span class="nm-text" title="' + esc(s.nickname || '') + '">' + remarkName(uid, esc(dispName)) + '</span>' + realmTag(acctRealm(s)) + (s.enterprise ? '<span class="realm-tag realm-enterprise">企业版</span>' : '') + '</div><div class="id" title="' + esc(subTitle) + '">' + esc(subLine) + '</div></td>' +
-    '<td>' + tag + rtTag + inFlight + note + rateLimits +
-      '<div class="sub-note">最近成功 ' + esc(lastOk) + '</div></td>' +
+    '<td class="status-cell" title="' + esc(statusTitle) + '">' + tag + secondaryTag +
+      '<div class="status-sub">' + esc(subText) + '</div></td>' +
     '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
     '<td class="usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
       '<span class="usage-item usage-count"><b>' + req + '</b><em>次</em></span>' +
