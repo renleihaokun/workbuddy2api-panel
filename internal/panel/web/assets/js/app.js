@@ -8791,16 +8791,16 @@ function chCoverText(d) {
    st 为 null = handler 未接线，显示「状态不可用」而不是编造「从未触发」。 */
 function chStateChips(st, fallbacks) {
   if (!st) {
-    return '<span class="ch-badge mute">状态不可用</span>' +
+    return '<span class="gstat mute"><i></i>状态不可用</span>' +
       '<span class="ch-fact">看板状态源未接线</span>';
   }
   const MODE = { custom: '替换（custom）', append: '追加（append）', passthrough: '透传（passthrough）' };
   let out = '';
   if (st.active) {
     const until = parseAPITime(st.until);
-    out += '<span class="ch-badge warn">提示词降级中' + (until ? ' · 至 ' + esc(fmtStampShort(until)) : '') + '</span>';
+    out += '<span class="gstat warn"><i></i>提示词降级中' + (until ? ' · 至 ' + esc(fmtStampShort(until)) : '') + '</span>';
   } else {
-    out += '<span class="ch-badge ok">通道正常</span>';
+    out += '<span class="gstat ok"><i></i>通道正常</span>';
   }
   out += '<span class="ch-fact">提示词 <b>' + esc(MODE[st.mode] || st.mode || '—') + '</b></span>';
   const last = parseAPITime(st.degrade_last_at);
@@ -9347,6 +9347,7 @@ function renderChannelHealth(d) {
   for (const k in realms) fallbacks += Number(realms[k].fallbacks || 0);
   $('dgState').innerHTML = chStateChips(channelData.state || null, fallbacks);
   $('dgCover').innerHTML = chCoverText(channelData);
+  if ($('dgCover')) $('dgCover').title = $('dgCover').textContent || '';
   renderChannelKpis(channelData);
   renderChannelTrend(channelData);
   renderChannelRateChart(channelData);
