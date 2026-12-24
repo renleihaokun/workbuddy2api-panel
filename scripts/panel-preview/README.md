@@ -26,3 +26,11 @@ node scripts/panel-preview/shoot.mjs --baseline
 `report.json` 记录横向溢出、越界元素、无文本且无 `aria-label` 的按钮和页面错误；有失败时命令返回非零。`out/` 不进仓库。
 
 **数据全部为合成数据。** 账号、UID、昵称、密钥、配置和日志都只是界面演示，不对应任何真实用户或服务。
+
+## legacy 规则使用率
+
+```powershell
+node scripts/panel-preview/legacy-usage.mjs
+```
+
+只读扫描 `legacy.css` / `legacy-mobile.css`，列出类名和 id 在 v8 HTML/JS 中完全找不到的规则候选；不会自动删除，动态拼接的类名需要人工复核。
