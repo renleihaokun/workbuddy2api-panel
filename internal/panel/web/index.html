@@ -957,7 +957,7 @@
               <label class="fld"><span class="lb">清扫间隔（分钟）</span>
                 <input name="task_sweep_minutes" type="number" min="1" placeholder="60"></label>
             </div>
-            <div class="hint">周期扫描全部账号，把「进度已达标但尚未领奖」的成长任务补领掉（不含自动动作的口令任务也能领），并顺带接受未接受的任务。只发 accept / claim 两条<b>幂等</b>请求，不跑任何对话或上报行为。<br>用途：真实对话点亮的任务不在自动动作白名单里，成长队列与「一键完成」都不会去领它——积分因此卡在半路上不去（#174）。</div>
+            <details class="hint-more"><summary>说明</summary>周期扫描全部账号，把「进度已达标但尚未领奖」的成长任务补领掉（不含自动动作的口令任务也能领），并顺带接受未接受的任务。只发 accept / claim 两条<b>幂等</b>请求，不跑任何对话或上报行为。<br>用途：真实对话点亮的任务不在自动动作白名单里，成长队列与「一键完成」都不会去领它——积分因此卡在半路上不去（#174）。</details>
             <div class="hr"></div>
             <label class="fld"><span class="lb">高频轮询夜间静默窗口</span>
               <input name="quiet_hours" placeholder="00:00-08:00" autocomplete="off" spellcheck="false">
@@ -965,7 +965,7 @@
             <div class="hr"></div>
             <label class="switch"><span class="lb">保号任务覆盖已禁用账号</span>
               <input type="checkbox" name="include_disabled_in_tasks"></label>
-            <div class="hint">仅对人工手动禁用的账号生效：打开后手动禁用号仍会签到 / 活跃上报 / 保活 / 刷新余额（依旧不参与选号）；<code>session_dead</code>（待重登）与 <code>banned</code>（封禁）终态账号<b>始终跳过</b>，避免拿已吊销凭据撞 401。<br>若只想让特定账号退出选号但继续自动签到 / 做任务 / 领积分 / 保活，直接用账号行的「<b>暂停选号</b>」按钮（账号级，无需打开本开关）。</div>
+            <details class="hint-more"><summary>说明</summary>仅对人工手动禁用的账号生效：打开后手动禁用号仍会签到 / 活跃上报 / 保活 / 刷新余额（依旧不参与选号）；<code>session_dead</code>（待重登）与 <code>banned</code>（封禁）终态账号<b>始终跳过</b>，避免拿已吊销凭据撞 401。<br>若只想让特定账号退出选号但继续自动签到 / 做任务 / 领积分 / 保活，直接用账号行的「<b>暂停选号</b>」按钮（账号级，无需打开本开关）。</details>
             <div class="hr"></div>
             <div class="grid2">
               <label class="fld"><span class="lb">账号时刻抖动窗口（分钟）</span>
@@ -975,7 +975,7 @@
                 <input name="keepalive_renew_before" placeholder="168h" autocomplete="off" spellcheck="false">
                 <span class="hint">默认 168h（7 天）；0 = 每次都刷</span></label>
             </div>
-            <div class="hint">排程只精确到小时，而网关出口只有一个 IP——不抖动时全部账号会在同一整点做完全相同的动作（签到 / 上报 / 保活 / 夜猫子），上游不需要任何指纹就能把它们归到一起。开启后每个账号按 uid 稳定散列到该小时内的不同分钟（跨重启不漂、按自然日轮换）。<br>只影响<b>定时排程</b>：面板上手动点「立即签到 / 上报 / 保活」仍会立刻对全部账号执行。<span class="tag ok sm">即时生效</span>。</div>
+            <details class="hint-more"><summary>说明</summary>排程只精确到小时，而网关出口只有一个 IP——不抖动时全部账号会在同一整点做完全相同的动作（签到 / 上报 / 保活 / 夜猫子），上游不需要任何指纹就能把它们归到一起。开启后每个账号按 uid 稳定散列到该小时内的不同分钟（跨重启不漂、按自然日轮换）。<br>只影响<b>定时排程</b>：面板上手动点「立即签到 / 上报 / 保活」仍会立刻对全部账号执行。<span class="tag ok sm">即时生效</span>。</details>
           </div>
         </div>
 
@@ -1072,7 +1072,7 @@
               <input type="checkbox" name="cross_domain_fallback"></label>
             <label class="switch"><span class="lb">同名模型跨域回退（含显式前缀）</span>
               <input type="checkbox" name="cross_domain_model_fallback"></label>
-            <div class="hint">两个跨域开关互相独立：旧的只对裸模型名生效；新的对显式 <code>cn:</code> / <code>global:</code> 前缀也生效，但要求另一域目录里确有同名模型（目录未探测到时不猜）。同开时裸名沿用旧开关的宽松语义。</div>
+            <details class="hint-more"><summary>说明</summary>两个跨域开关互相独立：旧的只对裸模型名生效；新的对显式 <code>cn:</code> / <code>global:</code> 前缀也生效，但要求另一域目录里确有同名模型（目录未探测到时不猜）。同开时裸名沿用旧开关的宽松语义。</details>
           </div>
         </div>
 
@@ -1144,7 +1144,7 @@
             </div>
             <label class="switch"><span class="lb">模型名带域前缀（CN · / Global ·）</span>
               <input type="checkbox" name="realm_name_prefix"></label>
-            <div class="hint">Cherry Studio 2.x 用内置 registry 识别模型：它只认 <code>/</code> 后面的最后一段，<code>cn:glm-5.2</code> 会被当成未收录模型（能力/上下文为空、Pi/DSH 智能体里可能选不到）；改成斜杠后 <code>cn/glm-5.2</code> 能直接命中内置元数据。RikkaHub 等不查 registry 的客户端两种都行。切换后需在客户端重新同步模型。</div>
+            <details class="hint-more"><summary>说明</summary>Cherry Studio 2.x 用内置 registry 识别模型：它只认 <code>/</code> 后面的最后一段，<code>cn:glm-5.2</code> 会被当成未收录模型（能力/上下文为空、Pi/DSH 智能体里可能选不到）；改成斜杠后 <code>cn/glm-5.2</code> 能直接命中内置元数据。RikkaHub 等不查 registry 的客户端两种都行。切换后需在客户端重新同步模型。</details>
           </div>
         </div>
 

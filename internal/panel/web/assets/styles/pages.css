@@ -84,6 +84,9 @@ body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
 .cfg-toc-link.on { border-left-color: var(--accent); background: var(--accent-soft); color: var(--ink); font-weight: 600; }
 .lb .tag { margin-left: 6px; vertical-align: middle; }
 .fld.dirty, .switch.dirty { padding-left: 10px; border-left: 2px solid var(--accent); }
+.hint-more { margin: 8px 0 0; color: var(--ink-3); font-size: 12px; line-height: 1.45; }
+.hint-more > summary { width: fit-content; color: var(--ink-2); cursor: pointer; font-weight: 500; }
+.hint-more[open] > summary { margin-bottom: 6px; }
 #view-config .cfg-tools { position: sticky; top: 132px; }
 #cfgForm .box[id^="cfg-sec-"] { scroll-margin-top: 132px; }
 @media (min-width: 1281px) {
