@@ -1154,8 +1154,8 @@ http://127.0.0.1:7863/panel/
 
 - 新前端位于 internal/panel/web/，使用零构建原生 ES Modules：`core/`（API/路由/DOM/格式化）、`components/`、`pages/`、`charts/` 分层；CSS 按 `layers / legacy / tokens / base / layout / components / pages / responsive` 拆分，全部通过 `go:embed` 打包。`ui.js` 负责移动端表格字段标签、抽屉焦点和图表可读性。
 - 静态资源经 go:embed 打包；严格 CSP 新增 font-src 'self'，不请求外部字体、图标或 CDN。`theme-init.js` 在样式表之前恢复手动锁定的主题，避免深色首屏闪白。
-- v7 是 `/panel/` 默认入口；旧的 `/panel/preview/` 以 308 重定向到 `/panel/`，`/panel/classic/` 保留一个发布周期用于回滚。
-- 详细设计决策、路由映射和合成数据截图见 [docs/ui-v7/README.md](docs/ui-v7/README.md)。
+- v8 是 `/panel/` 默认入口；旧的 `/panel/preview/` 以 308 重定向到 `/panel/`，`/panel/classic/` 保留一个发布周期用于回滚。
+- 详细设计决策、路由映射和合成数据截图见 [docs/ui-v8/README.md](docs/ui-v8/README.md)。
 
 ### 手机端（≤1000px）
 
