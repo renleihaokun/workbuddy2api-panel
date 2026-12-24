@@ -19,6 +19,24 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnAdd 
 body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefresh { display: none; }
 .nav-veil { position: fixed; inset: 0; z-index: 55; display: none; background: rgba(23, 20, 17, .32); }
 .nav-veil.on { display: block; }
+@media (min-width: 1001px) and (max-width: 1280px) {
+  .app-shell { grid-template-columns: 64px minmax(0, 1fr); }
+  .workspace-rail { padding: 16px 8px 12px; }
+  .brand { justify-content: center; padding: 0 0 20px; }
+  .brand-copy, .workspace-link .ws-no, .workspace-link .ws-label {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+    clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+  .workspace-nav { justify-items: center; padding: 16px 0; }
+  .workspace-link { width: 44px; min-height: 44px; padding: 0; gap: 0; justify-content: center; }
+  .workspace-link .ws-ico { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; }
+  .workspace-link .ws-ico svg { width: 18px; height: 18px; }
+  .sig { width: 100%; }
+  .nav-status { display: flex; align-items: center; justify-content: center; width: 44px; min-height: 44px; padding: 0; }
+  .nav-status .row { justify-content: center; min-height: 44px; }
+  .nav-status .row:not(:first-child), .nav-status #navState { display: none; }
+  .nav-status .pulse { width: 9px; height: 9px; }
+}
 @media (min-width: 1001px) {
   .nav-btn, .nav-veil { display: none; }
 }

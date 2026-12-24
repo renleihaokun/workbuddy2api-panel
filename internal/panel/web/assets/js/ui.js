@@ -1,5 +1,6 @@
 import { $, esc } from './core/dom.js';
 import { ago, fmtCompact } from './core/format.js';
+import { icon } from './components/icons.js';
 
 (() => {
   'use strict';
@@ -232,6 +233,15 @@ import { ago, fmtCompact } from './core/format.js';
     new MutationObserver(collectTables).observe(document.body, { childList: true, subtree: true });
   }
 
+  function initWorkspaceIcons() {
+    document.querySelectorAll('.workspace-link[data-workspace]').forEach(link => {
+      const host = link.querySelector('.ws-ico');
+      if (host && !host.firstChild) host.innerHTML = icon(link.dataset.workspace, 18);
+      const label = link.querySelector('.ws-label');
+      if (label && !link.title) link.title = String(label.textContent || '').trim();
+    });
+  }
+
   function initHeaderHints() {
     document.querySelectorAll('.box > header h3 .hint').forEach(el => {
       if (!el.title) el.title = String(el.textContent || '').trim();
@@ -243,6 +253,7 @@ import { ago, fmtCompact } from './core/format.js';
     initAccountDrawer();
     initMobileLabels();
     initHeaderHints();
+    initWorkspaceIcons();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
   else init();

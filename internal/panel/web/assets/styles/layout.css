@@ -36,6 +36,7 @@
 .workspace-link.on { color: var(--ink); background: var(--accent-soft); border-left-color: var(--accent); font-weight: 600; }
 .workspace-link .ws-no { width: 22px; color: var(--ink-3); font-size: 10px; letter-spacing: .08em; }
 .workspace-link.on .ws-no { color: var(--accent-strong); }
+.ws-ico { display: none; }
 .rail-spacer { flex: 1; }
 .sig { padding-top: 16px; border-top: 1px solid var(--rule); }
 .nav-status { padding: 10px; background: var(--paper-2); border: 1px solid var(--rule); border-radius: 3px; font-size: 12px; }
