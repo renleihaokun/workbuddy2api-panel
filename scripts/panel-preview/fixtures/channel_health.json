@@ -1,0 +1,302 @@
+{
+  "bucket": "hour",
+  "tz": "+08:00",
+  "window_from": "2026-12-24T08:45:00+08:00",
+  "window_to": "2026-12-24T13:45:00+08:00",
+  "state": {
+    "active": false,
+    "mode": "append",
+    "until": "",
+    "degrade_last_at": "2026-12-21T13:45:00+08:00",
+    "learned_now": 12,
+    "learned_total": 46
+  },
+  "sources": {
+    "events": {
+      "since": "2026-12-17T13:45:00+08:00"
+    },
+    "usage": {
+      "since": "2026-11-24T13:45:00+08:00"
+    },
+    "archive": {
+      "since": "2026-11-24T13:45:00+08:00"
+    }
+  },
+  "groups": [
+    {
+      "key": "refusal",
+      "label": "通道拒绝"
+    },
+    {
+      "key": "throttle",
+      "label": "限流 / 容量"
+    },
+    {
+      "key": "stream",
+      "label": "流中断 / 超时"
+    },
+    {
+      "key": "other",
+      "label": "其他"
+    }
+  ],
+  "totals": {
+    "requests": 1140,
+    "errors": 17,
+    "failure_rate": 1.49,
+    "kinds": {
+      "channel_refused": 9,
+      "sys_as_user": 3,
+      "role_normalized": 33,
+      "sanitize": 9,
+      "soft_rate": 17,
+      "model_busy": 2
+    },
+    "groups": {
+      "refusal": 9,
+      "throttle": 19,
+      "stream": 3,
+      "other": 0
+    }
+  },
+  "requests": [
+    {
+      "t": "2026-12-24T08",
+      "scope": "hour",
+      "req": 180,
+      "err": 2
+    },
+    {
+      "t": "2026-12-24T09",
+      "scope": "hour",
+      "req": 194,
+      "err": 3
+    },
+    {
+      "t": "2026-12-24T10",
+      "scope": "hour",
+      "req": 208,
+      "err": 4
+    },
+    {
+      "t": "2026-12-24T11",
+      "scope": "hour",
+      "req": 222,
+      "err": 2
+    },
+    {
+      "t": "2026-12-24T12",
+      "scope": "hour",
+      "req": 236,
+      "err": 3
+    },
+    {
+      "t": "2026-12-24T13",
+      "scope": "hour",
+      "req": 250,
+      "err": 4
+    }
+  ],
+  "events": [
+    {
+      "t": "2026-12-24T08",
+      "scope": "hour",
+      "groups": {
+        "refusal": 1,
+        "throttle": 2,
+        "stream": 0,
+        "other": 0
+      },
+      "kinds": {
+        "channel_refused": 1,
+        "soft_rate": 2,
+        "role_normalized": 3,
+        "sanitize": 1,
+        "sys_as_user": 0
+      }
+    },
+    {
+      "t": "2026-12-24T09",
+      "scope": "hour",
+      "groups": {
+        "refusal": 2,
+        "throttle": 3,
+        "stream": 1,
+        "other": 0
+      },
+      "kinds": {
+        "channel_refused": 2,
+        "soft_rate": 3,
+        "role_normalized": 4,
+        "sanitize": 2,
+        "sys_as_user": 1
+      }
+    },
+    {
+      "t": "2026-12-24T10",
+      "scope": "hour",
+      "groups": {
+        "refusal": 1,
+        "throttle": 4,
+        "stream": 0,
+        "other": 0
+      },
+      "kinds": {
+        "channel_refused": 1,
+        "soft_rate": 4,
+        "role_normalized": 5,
+        "sanitize": 1,
+        "sys_as_user": 0
+      }
+    },
+    {
+      "t": "2026-12-24T11",
+      "scope": "hour",
+      "groups": {
+        "refusal": 2,
+        "throttle": 2,
+        "stream": 1,
+        "other": 0
+      },
+      "kinds": {
+        "channel_refused": 2,
+        "soft_rate": 2,
+        "role_normalized": 6,
+        "sanitize": 2,
+        "sys_as_user": 1
+      }
+    },
+    {
+      "t": "2026-12-24T12",
+      "scope": "hour",
+      "groups": {
+        "refusal": 1,
+        "throttle": 3,
+        "stream": 0,
+        "other": 0
+      },
+      "kinds": {
+        "channel_refused": 1,
+        "soft_rate": 3,
+        "role_normalized": 7,
+        "sanitize": 1,
+        "sys_as_user": 0
+      }
+    },
+    {
+      "t": "2026-12-24T13",
+      "scope": "hour",
+      "groups": {
+        "refusal": 2,
+        "throttle": 4,
+        "stream": 1,
+        "other": 0
+      },
+      "kinds": {
+        "channel_refused": 2,
+        "soft_rate": 4,
+        "role_normalized": 8,
+        "sanitize": 2,
+        "sys_as_user": 1
+      }
+    }
+  ],
+  "kinds": [
+    {
+      "kind": "channel_refused",
+      "label": "通道拒绝",
+      "group": "refusal",
+      "unit": "request",
+      "count": 9,
+      "per_1k": 7.89,
+      "last_at": "2026-12-24T13:25:00+08:00",
+      "hint": "上游拒绝当前请求"
+    },
+    {
+      "kind": "soft_rate",
+      "label": "软限流",
+      "group": "throttle",
+      "unit": "request",
+      "count": 17,
+      "per_1k": 14.91,
+      "last_at": "2026-12-24T13:33:00+08:00",
+      "hint": "429 / 6004 限流"
+    },
+    {
+      "kind": "role_normalized",
+      "label": "角色归一",
+      "group": "other",
+      "unit": "work",
+      "count": 33,
+      "last_at": "2026-12-24T13:37:00+08:00",
+      "hint": "developer 归一为 system"
+    },
+    {
+      "kind": "sanitize",
+      "label": "指纹清洗",
+      "group": "other",
+      "unit": "work",
+      "count": 9,
+      "last_at": "2026-12-24T13:27:00+08:00",
+      "hint": "清洗请求指纹"
+    }
+  ],
+  "realms": {
+    "cn": {
+      "requests": 880,
+      "success": 870,
+      "success_rate": 98.9,
+      "fallbacks": 4
+    },
+    "global": {
+      "requests": 260,
+      "success": 253,
+      "success_rate": 97.3,
+      "fallbacks": 1
+    }
+  },
+  "realm_labeled": 1140,
+  "realm_total": 1140,
+  "upstreams": [
+    {
+      "model": "deepseek-v4.1-flash",
+      "requests": 720,
+      "tps_samples": 680,
+      "avg_tps": 61.2,
+      "slow_share": 4.1,
+      "avg_ttfb_ms": 310,
+      "last_at": "2026-12-24T13:39:00+08:00"
+    },
+    {
+      "model": "glm-5.2",
+      "requests": 360,
+      "tps_samples": 330,
+      "avg_tps": 54.8,
+      "slow_share": 6.3,
+      "avg_ttfb_ms": 420,
+      "last_at": "2026-12-24T13:36:00+08:00"
+    }
+  ],
+  "model_mismatches": [
+    {
+      "requested": "glm-5.2",
+      "actual": "deepseek-v4.1-flash-economy",
+      "requests": 12,
+      "share_of_requested": 3.3,
+      "tps_samples": 10,
+      "avg_tps": 66.0,
+      "slow_share": 0,
+      "avg_ttfb_ms": 280,
+      "last_at": "2026-12-24T13:20:00+08:00"
+    }
+  ],
+  "upstream_totals": {
+    "total": 1140,
+    "labeled": 1080,
+    "economy": 12
+  },
+  "model_mismatch_totals": {
+    "mismatch": 12,
+    "unknown": 60
+  }
+}

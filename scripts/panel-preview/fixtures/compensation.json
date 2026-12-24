@@ -1,0 +1,33 @@
+{
+  "fetched_at": "2026-12-24T12:45:00+08:00",
+  "scanning": false,
+  "done": 3,
+  "total": 3,
+  "accounts": [
+    {
+      "uid": "preview-cn-01",
+      "nickname": "预览账号一",
+      "status": {
+        "active": true,
+        "claimed": false,
+        "credit_num": 500,
+        "end_time": "2026-12-25 23:59:59"
+      }
+    },
+    {
+      "uid": "preview-cn-13",
+      "nickname": "已签到账号",
+      "status": {
+        "active": true,
+        "claimed": true,
+        "credit_num": 200,
+        "end_time": "2026-12-26 23:59:59"
+      }
+    },
+    {
+      "uid": "preview-cn-02",
+      "nickname": "零积分账号",
+      "error": "合成上游响应超时"
+    }
+  ]
+}

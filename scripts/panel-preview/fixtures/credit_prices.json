@@ -1,0 +1,122 @@
+{
+  "currency": "credits",
+  "unit": "per_1m_tokens",
+  "generated": "2026-12-24T12:45:00+08:00",
+  "tz": "Asia/Shanghai",
+  "tz_offset": 28800,
+  "now_hour": 13,
+  "now_dow": 4,
+  "window_from": "2026-12-17T13:45:00+08:00",
+  "window_to": "2026-12-24T13:45:00+08:00",
+  "totals": {
+    "models": 5,
+    "priced": 3,
+    "split_models": 1,
+    "samples": 22087,
+    "requests": 22135,
+    "coverage_pct": 99.8,
+    "changes_7d": 1
+  },
+  "models": [
+    {
+      "model": "deepseek-v4.1-flash",
+      "realm": "cn",
+      "rate": "0.11",
+      "samples": 22035,
+      "requests": 22080,
+      "coverage_pct": 99.8,
+      "cache_samples": 21900,
+      "cache_hit_rate": 97.1,
+      "mode": "3p",
+      "confidence": "high",
+      "r2": 0.997,
+      "input": 68.57,
+      "cache": 1.371,
+      "output": 274.4,
+      "effective": 2.403,
+      "price_samples": 22035,
+      "price_from": "2026-12-21T13:45:00+08:00",
+      "price_to": "2026-12-24T13:45:00+08:00",
+      "first_seen": "2026-11-24T13:45:00+08:00",
+      "last_seen": "2026-12-24T13:44:00+08:00",
+      "credits": 12108.41,
+      "tokens": 5038906757,
+      "levels": {
+        "detected": true,
+        "metric": "output",
+        "ratio": 2.01,
+        "peak": 274.1,
+        "off": 136.1,
+        "fits": 96,
+        "from": "2026-12-19T13:45:00+08:00",
+        "to": "2026-12-24T13:45:00+08:00"
+      },
+      "peak": {
+        "input": 68.57,
+        "cache": 1.371,
+        "output": 274.1,
+        "effective": 3.62,
+        "samples": 7282,
+        "share": 0.343,
+        "mode": "3p",
+        "confidence": "high"
+      },
+      "off_peak": {
+        "input": 34.01,
+        "cache": 0.681,
+        "output": 136.1,
+        "effective": 1.74,
+        "samples": 14050,
+        "share": 0.657,
+        "mode": "3p",
+        "confidence": "high"
+      },
+      "mix": {
+        "peak": 3.58,
+        "off": 1.777
+      },
+      "now": {
+        "tier": "off",
+        "dow": 4,
+        "hour": 13,
+        "input": 34.01,
+        "cache": 0.681,
+        "output": 136.1,
+        "effective": 1.74
+      },
+      "change": {
+        "effective": -2
+      },
+      "last_change": {
+        "at": "2026-12-22T13:45:00+08:00",
+        "pct": -50,
+        "metric": "output"
+      }
+    },
+    {
+      "model": "glm-5.2",
+      "realm": "cn",
+      "mode": "none",
+      "confidence": "none",
+      "samples": 0,
+      "requests": 3
+    },
+    {
+      "model": "hy3",
+      "realm": "global",
+      "mode": "free",
+      "confidence": "high",
+      "samples": 40,
+      "requests": 40,
+      "effective": 0,
+      "output": 0,
+      "credits": 0,
+      "tokens": 500
+    }
+  ],
+  "series": [],
+  "storage": {
+    "since": "2026-11-24T13:45:00+08:00",
+    "file_bytes": 53248
+  }
+}

@@ -1,0 +1,104 @@
+{
+  "fetched_at": "2026-12-24T12:45:00+08:00",
+  "baseline": false,
+  "scanning": false,
+  "done": 4,
+  "total": 4,
+  "accounts": [
+    {
+      "uid": "preview-cn-01",
+      "nickname": "预览账号一",
+      "realm": "cn",
+      "size": 24000,
+      "remain": 18600,
+      "packages": [
+        {
+          "name": "每日签到包",
+          "package_code": "PREVIEW_DAILY",
+          "sub_product_code": "sp_preview_preview_daily",
+          "size": 6000,
+          "remain": 2400,
+          "used": 3600,
+          "created_at": "2026-12-22T13:45:00+08:00",
+          "end_time": "2026-12-28T13:45:00+08:00"
+        },
+        {
+          "name": "成长任务包",
+          "package_code": "PREVIEW_GROWTH",
+          "sub_product_code": "sp_preview_preview_growth",
+          "size": 12000,
+          "remain": 5200,
+          "used": 6800,
+          "created_at": "2026-12-15T13:45:00+08:00",
+          "end_time": "2027-01-08T13:45:00+08:00"
+        },
+        {
+          "name": "旧版体验包",
+          "package_code": "PREVIEW_LEGACY",
+          "sub_product_code": "sp_preview_preview_legacy",
+          "size": 6000,
+          "remain": 0,
+          "used": 6000,
+          "created_at": "2026-11-24T13:45:00+08:00",
+          "end_time": "2026-12-22T13:45:00+08:00"
+        }
+      ]
+    },
+    {
+      "uid": "preview-cn-10",
+      "nickname": "企业版不限量账号",
+      "realm": "cn",
+      "size": 1099511627776,
+      "remain": 1099511627776,
+      "packages": [
+        {
+          "name": "企业版额度",
+          "package_code": "PREVIEW_ENTERPRISE",
+          "sub_product_code": "sp_preview_preview_enterprise",
+          "size": 1099511627776,
+          "remain": 1099511627776,
+          "used": 0,
+          "created_at": "2026-12-04T13:45:00+08:00",
+          "end_time": "2027-12-31T23:59:59+08:00"
+        }
+      ]
+    },
+    {
+      "uid": "preview-global-01",
+      "nickname": "Global 可用账号",
+      "realm": "global",
+      "size": 12000,
+      "remain": 8200,
+      "packages": [
+        {
+          "name": "Global 试用包",
+          "package_code": "PREVIEW_GLOBAL_TRIAL",
+          "sub_product_code": "sp_preview_preview_global_trial",
+          "size": 8000,
+          "remain": 4200,
+          "used": 3800,
+          "created_at": "2026-12-19T13:45:00+08:00",
+          "end_time": "2027-01-02T13:45:00+08:00"
+        },
+        {
+          "name": "Global 活动包",
+          "package_code": "PREVIEW_GLOBAL_CAMPAIGN",
+          "sub_product_code": "sp_preview_preview_global_campaign",
+          "size": 4000,
+          "remain": 4000,
+          "used": 0,
+          "created_at": "2026-12-23T13:45:00+08:00",
+          "end_time": "2027-01-14T13:45:00+08:00"
+        }
+      ]
+    },
+    {
+      "uid": "preview-cn-07",
+      "nickname": "人工禁用账号",
+      "realm": "cn",
+      "size": 0,
+      "remain": 0,
+      "error": "合成上游暂不可用"
+    }
+  ]
+}

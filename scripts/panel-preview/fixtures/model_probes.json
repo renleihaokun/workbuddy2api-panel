@@ -1,0 +1,18 @@
+{
+  "probes": {
+    "cn:deepseek-v4.1-flash": {
+      "verdict": "clamped",
+      "claimed": 128000,
+      "measured": 64000,
+      "note": "合成探测结果",
+      "tested_at": "2026-12-20T13:45:00+08:00"
+    },
+    "global:hy3": {
+      "verdict": "at_least",
+      "claimed": 393000,
+      "measured": 320000,
+      "note": "合成探测结果",
+      "tested_at": "2026-12-18T13:45:00+08:00"
+    }
+  }
+}

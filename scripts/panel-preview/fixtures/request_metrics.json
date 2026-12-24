@@ -1,0 +1,39 @@
+{
+  "completed": 1140,
+  "in_flight": 2,
+  "success_rate": 98.5,
+  "http_success_rate": 98.9,
+  "avg_duration_ms": 842,
+  "recent": [
+    {
+      "time": "2026-12-24T13:42:00+08:00",
+      "ok": true,
+      "model": "deepseek-v4.1-flash",
+      "account": "preview-cn-01",
+      "total_tokens": 1260,
+      "status": 200
+    },
+    {
+      "time": "2026-12-24T13:40:00+08:00",
+      "ok": true,
+      "model": "glm-5.2",
+      "account": "preview-cn-10",
+      "total_tokens": 940,
+      "status": 200
+    },
+    {
+      "time": "2026-12-24T13:37:00+08:00",
+      "ok": false,
+      "model": "hy3",
+      "account": "preview-global-02",
+      "total_tokens": 0,
+      "status": 429
+    }
+  ],
+  "archive": {
+    "enabled": true,
+    "bytes": 184320,
+    "dropped_writes": 0,
+    "last_error": ""
+  }
+}

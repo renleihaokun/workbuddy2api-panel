@@ -1,0 +1,11 @@
+{
+  "authenticated": true,
+  "mode": "password",
+  "legacy": false,
+  "password_configured": true,
+  "session_ttl": "24h",
+  "session_ttl_sec": 86400,
+  "session_idle": "2h",
+  "session_idle_sec": 7200,
+  "session_persistent": true
+}

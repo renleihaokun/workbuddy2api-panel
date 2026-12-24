@@ -1,0 +1,31 @@
+{
+  "entries": [
+    {
+      "time": "2026-12-24T11:45:00+08:00",
+      "uid": "preview-cn-01",
+      "account": "预览账号一",
+      "delta": 500,
+      "before": 18100,
+      "after": 18600
+    },
+    {
+      "time": "2026-12-24T08:45:00+08:00",
+      "uid": "preview-cn-10",
+      "account": "企业版不限量账号",
+      "delta": -120,
+      "before": 120,
+      "after": 0
+    },
+    {
+      "time": "2026-12-24T04:45:00+08:00",
+      "uid": "preview-cn-13",
+      "account": "已签到账号",
+      "delta": 200,
+      "before": 14900,
+      "after": 15100
+    }
+  ],
+  "total": 3,
+  "limit": 50,
+  "offset": 0
+}

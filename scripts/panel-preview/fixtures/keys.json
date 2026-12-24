@@ -1,0 +1,24 @@
+{
+  "keys": [
+    {
+      "id": "key-preview-01",
+      "name": "本地预览密钥",
+      "note": "仅用于合成预览",
+      "prefix": "wb2a_preview_01",
+      "enabled": true,
+      "request_count": 982,
+      "last_used_at": "2026-12-24T13:42:00+08:00",
+      "created_at": "2026-12-04T13:45:00+08:00"
+    },
+    {
+      "id": "key-preview-02",
+      "name": "只读演示密钥",
+      "note": "合成数据",
+      "prefix": "wb2a_preview_02",
+      "enabled": false,
+      "request_count": 158,
+      "last_used_at": "2026-12-22T13:45:00+08:00",
+      "created_at": "2026-12-14T13:45:00+08:00"
+    }
+  ]
+}

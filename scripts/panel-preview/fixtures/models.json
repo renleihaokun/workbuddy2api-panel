@@ -1,0 +1,114 @@
+{
+  "ok": true,
+  "cached": true,
+  "fetched_at": "2026-12-24T12:45:00+08:00",
+  "hidden_count": 1,
+  "models": [
+    {
+      "id": "cn:deepseek-v4.1-flash",
+      "realm": "cn",
+      "model": "deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "vendor": "DeepSeek",
+      "description": "快速对话模型（合成目录）",
+      "credits": "0.11",
+      "supported_efforts": [
+        "high",
+        "xhigh"
+      ],
+      "default_effort": "high",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": true,
+      "can_disable_thinking": true,
+      "context_length": 1000000,
+      "max_output_tokens": 128000,
+      "tags": [
+        "工具",
+        "视觉"
+      ]
+    },
+    {
+      "id": "cn:glm-5.2",
+      "realm": "cn",
+      "model": "glm-5.2",
+      "name": "GLM-5.2",
+      "vendor": "Zhipu",
+      "description": "支持夜间折扣（合成目录）",
+      "credits": "0.79",
+      "promo_factor": 0.5,
+      "promo_credits": "0.40",
+      "promo_label": "夜间折扣",
+      "supported_efforts": [
+        "high",
+        "xhigh"
+      ],
+      "default_effort": "high",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": false,
+      "can_disable_thinking": true,
+      "context_length": 1000000,
+      "max_output_tokens": 131000,
+      "tags": [
+        "推理"
+      ]
+    },
+    {
+      "id": "cn:hy3",
+      "realm": "cn",
+      "model": "hy3",
+      "name": "Hy3",
+      "vendor": "Preview",
+      "description": "限时免费（合成目录）",
+      "credits": "0",
+      "promo_factor": 0,
+      "promo_credits": "0",
+      "promo_label": "限时免费",
+      "supported_efforts": [
+        "low",
+        "high"
+      ],
+      "default_effort": "high",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": true,
+      "can_disable_thinking": false,
+      "context_length": 192000,
+      "max_output_tokens": 64000,
+      "tags": [
+        "免费"
+      ]
+    },
+    {
+      "id": "global:hy3",
+      "realm": "global",
+      "model": "hy3",
+      "name": "Hy3 Global",
+      "vendor": "Preview",
+      "description": "国际版目录条目（合成目录）",
+      "credits": "0.11",
+      "supported_efforts": [],
+      "supports_reasoning": false,
+      "supports_tool_call": false,
+      "supports_images": false,
+      "context_length": 1000000,
+      "max_output_tokens": 393000
+    },
+    {
+      "id": "cn:auto",
+      "realm": "cn",
+      "model": "auto",
+      "name": "Auto",
+      "vendor": "Preview",
+      "description": "默认自动路由（合成目录）",
+      "credits": null,
+      "is_default": true,
+      "supports_tool_call": true,
+      "supports_images": true,
+      "supports_reasoning": true,
+      "context_length": 256000,
+      "max_output_tokens": 32000
+    }
+  ]
+}
