@@ -4513,12 +4513,25 @@ function cfgChangedPathsBetween(before, after) {
 }
 function syncCfgDirty() {
   if (!cfgReady || !cfgBaseline) return;
-  const n = cfgChangedPathsBetween(cfgBaseline, collectConfig()).length;
+  const changed = cfgChangedPathsBetween(cfgBaseline, collectConfig());
+  const changedSet = new Set(changed);
+  const n = changed.length;
   cfgDirty = n;
+  let needRestart = 0;
+  const form = $('cfgForm');
+  for (const [name, path] of Object.entries(CFG_MAP)) {
+    const el = form && form.elements ? form.elements[name] : null;
+    const field = el && el.closest ? el.closest('.fld, .switch') : null;
+    if (!field) continue;
+    const key = path.join('.');
+    const dirty = changedSet.has(key);
+    field.classList.toggle('dirty', dirty);
+    if (dirty && field.querySelector('.tag.warn')) needRestart++;
+  }
   const bar = $('cfgSavebar'), save = $('btnCfgSave'), note = $('cfgNote');
   if (bar) bar.hidden = n === 0;
   if (save) save.disabled = n === 0;
-  if (note) note.textContent = n ? '已修改 ' + n + ' 项' : '';
+  if (note) note.textContent = n ? n + ' 项未保存 · 其中 ' + needRestart + ' 项需重启' : '';
 }
 function setConfigReady(ready, note, retryLabel) {
   cfgReady = !!ready;
