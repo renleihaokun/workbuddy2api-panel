@@ -22,6 +22,17 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.50.0-panel（面板 UI v8：账本 2.0）
+
+- **版本**：`appVersion = "1.50.0-panel"`，目标 tag `v1.50.0`。
+- **性质**：前端视觉与交互优化版本，**不是**重要迁移版本；不改 `/panel/api/*`、`config.json`、`auths/`、`data/`、磁盘格式或 `/panel/classic/` 回退入口。
+- **视觉基础**：统一字号、等宽字体使用边界与组件规范；Global 域色从焦橙改为紫灰（`--realm-global`），避免与主操作和告警色冲突；新增 `button.soft` 取代行内实心橙按钮；统一 `.tag`、`.realm-tag` / `.grp-badge`、`.gstat`、`.vtabs` / `.seg` 分段控件与 `.state-block` 状态块；收口浅深色对比度（全部正文/语义色 ≥ 4.5:1）并清理 `legacy.css` 4 条未使用规则。
+- **壳层与导航**：顶栏改为中文面包屑；「刷新余额」仅在总览与账号页可见；1001–1280px 侧栏收为 64px 图标栏（并修复底部状态点在图标栏下的边距与居中）；账号入口增加待处理角标；二级导航吸顶。
+- **总览与账号池**：总览快捷动作并入 hero 右侧、补「运行状态」卡，告警支持直达已筛选账号池（`wb:acct-filter`），趋势图补双 Y 轴刻度、可读时间标签与全桶悬停提示，最近活动结构化为 6 列网格；账号池顶部压成单行 7 列 ledger strip、到期提醒与官方补偿默认折叠并记忆选择、工具栏收敛为单行 +「批量操作」菜单、行内状态列瘦身、账号名支持键盘打开详情抽屉；重做抽屉（sticky 顶底、限流/凭证/保号心跳分节、原地响应刷新），并修复抽屉内触发弹窗/确认框时的 `z-index` 层级、`inert`/`lock` 解锁与 `Esc` 冒泡问题。
+- **观测、系统与基建**：用量页指标区对齐 ledger strip，请求表加展开指示，配置页新增左侧目录、实时搜索、`需重启` / `即时生效` 标签（补齐抖动窗口与账号顺序字段标签位置）、修改高亮与长说明折叠；新增 `scripts/panel-preview/` 合成数据预览夹具、84 视口截图自检和对比度脚本，详见 [docs/ui-v8/README.md](ui-v8/README.md)。
+- **验证**：`gofmt`、`go test ./...`、`go vet ./...`、全量前端 JS `node --check`、`node --test internal/panel/web_tests/`、`contrast.mjs`、`shoot.mjs`（84/84 通过）、`node scripts/check-docs.js` 与抽屉确认框 CDP 层级验证；非作者独立复核。
+- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag `v1.50.0` / Release，并按单文件流程部署 `oci`。部署前备份 `auths/`、`data/`、`config.json`；若需回退，换回上一版 `1.49.0-panel` 二进制并重启（或临时访问 `/panel/classic/`），不需要回滚数据文件。
+
 ## 1.49.0-panel（DeepSeek Fetch 兼容抓取端点）
 
 - **版本**：`appVersion = "1.49.0-panel"`，目标 tag `v1.49.0`。

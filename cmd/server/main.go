@@ -57,7 +57,8 @@ import (
 // 1.47.2-panel 修复账号池内部滚动后右侧操作表头脱离、正文列与表头错位。
 // 1.48.0-panel 将 v7 编辑式账本切为默认入口，补深链恢复、首屏主题与移动端收口。
 // 1.49.0-panel 新增 DeepSeek Fetch 兼容抓取端点（/v1/tools/fetch、/v1/fetch）。
-const appVersion = "1.49.0-panel"
+// 1.50.0-panel 面板 UI v8（账本 2.0）：视觉基础收口、账号池首屏上移与抽屉重做、总览与配置页优化、图标侧栏与预览自检。
+const appVersion = "1.50.0-panel"
 
 // configSaveMu 串行化面板并发保存，避免两个标签页各自基于旧文件合并后互相覆盖。
 var configSaveMu sync.Mutex
