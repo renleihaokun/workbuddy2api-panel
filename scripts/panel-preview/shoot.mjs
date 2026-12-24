@@ -236,7 +236,7 @@ async function startBrowser(browser) {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wb2api-shoot-'));
   const child = spawn(browser, [
     '--headless=new',
-    '--no-sandbox',
+    ...(process.env.PREVIEW_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
     '--disable-gpu',
     '--disable-background-networking',
     '--disable-component-update',
@@ -283,7 +283,15 @@ function makeFailureResult(job, errors) {
     page: job.page.hash,
     screenshot: path.relative(outDir, job.screenshotPath).replace(/\\/g, '/'),
     pass: false,
-    report: { ok: false, errors },
+    report: {
+      ok: false,
+      overflow: false,
+      scrollWidth: 0,
+      offenders: [],
+      unlabeledButtons: [],
+      missingTogglePressed: [],
+      errors,
+    },
   };
 }
 
