@@ -76,6 +76,9 @@ body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
 .mdv-body, .mdv-layout, .mdv { min-width: 0; }
 .mdv-head > header { flex-wrap: wrap; padding-top: 10px; padding-bottom: 10px; }
 .mdv-realms { border-bottom: 0; }
+.mdv-list-title, .mdv-kv .k, .mdv-price-hd .lb { color: var(--ink-2); font-family: var(--sans); }
+.mdv-item-id, .mdv-model-id, .mdv-kv .v.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.mdv-item-top .tag { font-size: 12px; }
 .mdv .pk-split, .pk-split { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 18px; }
 .pk-list, .pk-detail { min-width: 0; border: 1px solid var(--rule); background: var(--paper); }
 .pk-list { max-height: 650px; overflow: auto; }
