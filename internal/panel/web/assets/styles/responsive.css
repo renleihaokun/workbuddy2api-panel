@@ -38,6 +38,12 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
   .nav-status .row:not(:first-child), .nav-status #navState { display: none; }
   .nav-status .pulse { width: 9px; height: 9px; }
 }
+@media (max-width: 1280px) {
+  #view-accounts .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #view-accounts .stats .stat { border-right: 1px solid var(--rule); border-top: 1px solid var(--rule); }
+  #view-accounts .stats .stat:nth-child(-n+4) { border-top: 0; }
+  #view-accounts .stats .stat:nth-child(4n), #view-accounts .stats .stat:last-child { border-right: 0; }
+}
 @media (min-width: 1001px) {
   .nav-btn, .nav-veil { display: none; }
 }
@@ -116,6 +122,10 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
   .ledger-strip .metric:nth-child(-n+2) { border-top: 0; }
   .ledger-strip .metric:nth-child(odd) { border-right: 1px solid var(--rule); }
   .stats, .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #view-accounts .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #view-accounts .stats .stat { border-right: 0; border-top: 1px solid var(--rule); }
+  #view-accounts .stats .stat:nth-child(-n+2) { border-top: 0; }
+  #view-accounts .stats .stat:nth-child(odd) { border-right: 1px solid var(--rule); }
   .stat:nth-child(n), .kpis > *:nth-child(n) { border-right: 0; border-top: 1px solid var(--rule); }
   .stat:nth-child(-n+2), .kpis > *:nth-child(-n+2) { border-top: 0; }
   .stat:nth-child(odd), .kpis > *:nth-child(odd) { border-right: 1px solid var(--rule); }

@@ -36,7 +36,7 @@ const LEGACY_LS_KEY = 'wb2api.key';
 let authStateCache = null;
 let loginShown = false;
 /* 账号备注与「积分到期提醒」折叠的本机键（同上：模块级声明放顶部，避开 TDZ）。 */
-const LS_REMARKS = 'wb2api.remarks.v1', LS_EXP_FOLD = 'wb2api.expfold.v1';
+const LS_REMARKS = 'wb2api.remarks.v1', LS_EXP_FOLD = 'wb2api.expfold.v1', LS_COMP_FOLD = 'wb2api.compfold.v1';
 let remarksCache = null;
 let theme = 'auto'; // auto | light | dark
 try { theme = localStorage.getItem(LS_THEME) || 'auto'; } catch (e) { /* 隐私模式：跟随系统 */ }
@@ -1652,11 +1652,14 @@ function renderModelLocks(rows) {
   const tb = $('mlBody');
   if (!tb) return;
   const note = $('mlNote');
+  const wrap = tb.closest ? tb.closest('.tbl-wrap') : null;
   if (!rows || !rows.length) {
-    tb.innerHTML = '<tr><td colspan="8"><div class="empty inline">当前没有模型级限流 —— 所有模型均可选</div></td></tr>';
-    if (note) note.textContent = '';
+    if (wrap) wrap.hidden = true;
+    tb.innerHTML = '';
+    if (note) note.textContent = '当前没有模型级限流';
     return;
   }
+  if (wrap) wrap.hidden = false;
   const STATE = { locked: ['bad', '整池不可用'], starved: ['warn', '没号可用'], partial: ['warn', '部分限流'] };
   const left = iso => {
     const ms = parseAPITime(iso);
@@ -5251,7 +5254,12 @@ function renderCompensation(d) {
   if (typeof applyCompFold === 'function') applyCompFold(rows);
 }
 
-let compFoldState = null; // null = 自动(>8行折叠), true/false = 用户显式切换
+let compFoldState = null; // null = 本机没有记忆，默认折叠
+try {
+  const v = localStorage.getItem(LS_COMP_FOLD);
+  if (v === '1') compFoldState = true;
+  else if (v === '0') compFoldState = false;
+} catch (e) { /* localStorage 不可用时仍默认折叠 */ }
 function compRowCount(rows) {
   const active = (rows || []).filter(r => r && !r.error && r.status && r.status.active);
   return active.length + compErrored(rows || []).length;
@@ -5260,7 +5268,7 @@ function applyCompFold(rows) {
   const pad = $('compPad'), btn = $('btnCompFold');
   if (!pad || !btn) return;
   const n = rows ? compRowCount(rows) : (compCache ? compRowCount(compCache.accounts || []) : 0);
-  const folded = compFoldState !== null ? compFoldState : n > 8;
+  const folded = compFoldState !== null ? compFoldState : true;
   pad.hidden = folded;
   btn.textContent = folded ? '展开 (' + n + ')' : '收起明细';
   if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-expanded', folded ? 'false' : 'true');
@@ -5269,6 +5277,7 @@ if ($('btnCompFold')) {
   $('btnCompFold').onclick = () => {
     const pad = $('compPad');
     compFoldState = !(pad && pad.hidden);
+    try { localStorage.setItem(LS_COMP_FOLD, compFoldState ? '1' : '0'); } catch (e) {}
     applyCompFold();
   };
 }
@@ -8434,29 +8443,19 @@ if ($('btnRemarkClear')) $('btnRemarkClear').onclick = async () => {
 };
 if ($('btnRemarkSave')) $('btnRemarkSave').onclick = saveRemarkForm;
 
-/* ══ 首页「积分到期提醒」折叠（选择记在本机；账号多时默认折叠）════════════
+/* ══ 首页「积分到期提醒」折叠（选择记在本机；没有选择时默认折叠）════════════
    issue #137 的教训是「入口藏在自己的隐藏卡片里」——所以卡片头、摘要、展开按钮、
-   刷新明细始终可见。默认展开只适合少量账号；19 个账号时它会把账号池推到第二屏，
-   因此没有显式选择且账号数 >8 时自动折叠，摘要仍给出最近到期与 7 天内合计。 */
+   刷新明细始终可见。默认折叠把首屏让给账号表；用户手动展开后按本机选择保持。 */
 const EXP_AUTO_FOLD_OVER = 8;
 function expFolded() {
-  // 注意：前端 harness 会从本函数起单独切片求值，不能依赖切片外的 helper；
-  // 这里把「本地偏好 + 账号数」都收进函数体内，并为无 DOM/无 overview 的测试桩兜底。
+  // 本机没有显式选择时默认折叠；用户点过展开/收起后按 localStorage 记忆。
   let pref = '';
   try {
     const v = localStorage.getItem('wb2api.expfold.v1');
     pref = v === '1' ? 'fold' : (v === '0' ? 'open' : '');
-  } catch (e) { /* localStorage 不可用时走自动折叠 */ }
+  } catch (e) { /* localStorage 不可用时仍默认折叠 */ }
   if (pref) return pref === 'fold';
-  let count = 0;
-  if (typeof overviewData !== 'undefined' && overviewData && Array.isArray(overviewData.accounts)) {
-    count = overviewData.accounts.length;
-  } else {
-    const list = $('expList');
-    count = list && list.querySelectorAll ? list.querySelectorAll('.exp-row').length : 0;
-  }
-  const limit = typeof EXP_AUTO_FOLD_OVER === 'number' ? EXP_AUTO_FOLD_OVER : 8;
-  return count > limit;
+  return true;
 }
 function expSummaryText() {
   const list = (overviewData && overviewData.accounts) || [];

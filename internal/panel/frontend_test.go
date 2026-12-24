@@ -2587,7 +2587,7 @@ func TestMobileCSSFontFloor(t *testing.T) {
 	}
 }
 
-// TestAppJSExpiryAutoFold 账号多时默认折叠，账号少时默认展开；用户显式选择优先。
+// TestAppJSExpiryFold 没有本机选择时默认折叠；用户显式选择优先。
 func TestAppJSExpiryAutoFold(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -2622,7 +2622,7 @@ process.stdout.write(JSON.stringify({
 	if err != nil {
 		t.Fatalf("expiry auto fold node test failed: %v\n%s", err, out)
 	}
-	want := `{"many":true,"few":false,"manyOpen":false,"fewFold":true}`
+	want := `{"many":true,"few":true,"manyOpen":false,"fewFold":true}`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("expiry auto fold=%s want %s", strings.TrimSpace(string(out)), want)
 	}
