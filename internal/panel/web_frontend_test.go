@@ -250,7 +250,7 @@ func TestNewPanelJSSyntax(t *testing.T) {
 	files := []string{
 		"app.js", "routes.js", "overview.js", "ui.js", "controls.js", "theme-init.js",
 		"core/dom.js", "core/format.js", "core/router.js", "core/api.js", "components/toast.js",
-		"components/shell.js", "pages/overview.js", "pages/accounts.js",
+		"components/shell.js", "components/state.js", "pages/overview.js", "pages/accounts.js",
 		"pages/observability.js", "pages/system.js", "charts/trend.js",
 	}
 	for _, name := range files {

@@ -1,12 +1,13 @@
 import { esc } from '../core/dom.js';
 import { fmtCompact } from '../core/format.js';
+import { stateBlock } from '../components/state.js';
 
 /** Draw the overview's request bars + token line as a small dependency-free SVG. */
 export function renderTrendChart(host, points, options = {}) {
   if (!host) return { points: 0, note: '—' };
   const pts = Array.isArray(points) ? points.slice(-168) : [];
   if (!pts.length) {
-    host.innerHTML = '<div class="empty inline">还没有用量数据。</div>';
+    host.innerHTML = stateBlock({ kind: 'empty', title: '还没有用量数据', desc: '发起一次对话后再刷新。' });
     return { points: 0, note: '—' };
   }
   const width = 1000;

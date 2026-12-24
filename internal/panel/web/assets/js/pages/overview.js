@@ -2,6 +2,7 @@ import { $, esc } from '../core/dom.js';
 import { ago, fmtCompact } from '../core/format.js';
 import { renderTrendChart } from '../charts/trend.js';
 import { createAPI } from '../core/api.js';
+import { stateBlock } from '../components/state.js';
 
 (() => {
   'use strict';
@@ -9,6 +10,7 @@ import { createAPI } from '../core/api.js';
   const pct = v => Number.isFinite(Number(v)) ? (Number(v) * 100).toFixed(1) + '%' : '—';
   let overview = null, usage24 = null, usage7 = null, metrics = null, loading = false, lastLoad = 0;
   let loadAbort = null;
+  let loadError = '';
 
   const api = createAPI();
 
@@ -69,15 +71,39 @@ import { createAPI } from '../core/api.js';
   function renderChart() {
     const host = $('ovTrend');
     if (!host) return;
-    const result = renderTrendChart(host, (usage7 && usage7.series) || []);
+    if (loadError) {
+      host.innerHTML = stateBlock({
+        kind: 'error', title: '趋势读取失败', desc: loadError,
+        actionHtml: '<button type="button" class="xs" data-ov-retry>重试</button>',
+      });
+      if ($('ovTrendNote')) $('ovTrendNote').textContent = '—';
+      return;
+    }
+    const series = (usage7 && usage7.series) || [];
+    if (!series.length) {
+      host.innerHTML = stateBlock({ kind: 'empty', title: '还没有用量数据', desc: '发起一次对话后再刷新。' });
+      if ($('ovTrendNote')) $('ovTrendNote').textContent = '—';
+      return;
+    }
+    const result = renderTrendChart(host, series);
     if ($('ovTrendNote')) $('ovTrendNote').textContent = result.note;
   }
 
   function renderActivity() {
     const host = $('ovActivity');
     if (!host) return;
+    if (loadError) {
+      host.innerHTML = stateBlock({
+        kind: 'error', title: '最近活动读取失败', desc: loadError,
+        actionHtml: '<button type="button" class="xs" data-ov-retry>重试</button>',
+      });
+      return;
+    }
     const rows = ((metrics && metrics.recent) || []).slice(-8).reverse();
-    if (!rows.length) { host.innerHTML = '<div class="empty inline">还没有请求记录。</div>'; return; }
+    if (!rows.length) {
+      host.innerHTML = stateBlock({ kind: 'empty', title: '还没有请求记录', desc: '发起一次对话后，这里会显示最近活动。' });
+      return;
+    }
     host.innerHTML = rows.map(r => '<div class="activity-row"><span class="time">' + esc(ago(r.time)) + '</span><span class="what">' + esc((r.ok ? '成功' : '失败') + ' · ' + (r.model || '—') + ' · ' + (r.account || '—')) + '</span><span class="amount ' + (r.ok ? '' : 'out') + '">' + esc((r.total_tokens ? fmtCompact(r.total_tokens) + ' tok' : '') + (r.status ? ' · ' + r.status : '')) + '</span></div>').join('');
   }
 
@@ -98,11 +124,12 @@ import { createAPI } from '../core/api.js';
         }),
       ]);
       usage24 = u24; usage7 = u7; metrics = m;
-    } catch (e) {
+      loadError = '';    } catch (e) {
       if (e.aborted) {
         if (loadAbort === controller) loading = false;
         return;
       }
+      loadError = e.message || '网络错误';
       if ($('ovStatusSub')) $('ovStatusSub').textContent = '摘要读取失败：' + e.message;
     } finally {
       if (loadAbort === controller) {
@@ -120,6 +147,12 @@ import { createAPI } from '../core/api.js';
   }
 
   function initQuickActions() {
+    for (const id of ['ovTrend', 'ovActivity']) {
+      const box = $(id);
+      if (box) box.addEventListener('click', ev => {
+        if (ev.target.closest('[data-ov-retry]')) load();
+      });
+    }
     const host = $('ovQuick');
     if (!host) return;
     host.addEventListener('click', ev => {
