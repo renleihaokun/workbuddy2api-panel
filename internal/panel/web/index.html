@@ -87,9 +87,17 @@
             <h1>今天，系统运行得怎么样</h1>
             <p id="ovStatusSub">正在读取运行摘要…</p>
           </div>
-          <div class="ledger-stamp">
-            <span id="ovUpdated">等待数据</span>
-            <span id="ovVersion">—</span>
+          <div class="ledger-hero-side">
+            <div id="ovQuick" class="quick-actions quick-actions-hero">
+              <button type="button" class="action-link" data-ov-action="add">添加账号 <span>→</span></button>
+              <button type="button" class="action-link" data-ov-action="balance">刷新余额 <span>→</span></button>
+              <button type="button" class="action-link" data-ov-action="tasks">扫描任务 <span>→</span></button>
+              <button type="button" class="action-link" data-ov-action="logs">查看日志 <span>→</span></button>
+            </div>
+            <div class="ledger-stamp">
+              <span id="ovUpdated">等待数据</span>
+              <span id="ovVersion">—</span>
+            </div>
           </div>
         </div>
         <div class="ledger-strip" id="ovKpis" aria-live="polite"></div>
@@ -98,14 +106,9 @@
             <header><h3>需要处理</h3><span class="grow"></span><span class="note" id="ovAttentionNote">—</span></header>
             <div id="ovAttention" class="ledger-list"></div>
           </section>
-          <section class="box ledger-actions">
-            <header><h3>快捷动作</h3><span class="grow"></span><span class="note">不离开当前页</span></header>
-            <div id="ovQuick" class="quick-actions">
-              <button type="button" class="action-link" data-ov-action="add">添加账号 <span>→</span></button>
-              <button type="button" class="action-link" data-ov-action="balance">刷新余额 <span>→</span></button>
-              <button type="button" class="action-link" data-ov-action="tasks">扫描任务 <span>→</span></button>
-              <button type="button" class="action-link" data-ov-action="logs">查看日志 <span>→</span></button>
-            </div>
+          <section class="box ledger-sys-card">
+            <header><h3>运行状态</h3><span class="grow"></span><span class="note">实时</span></header>
+            <div id="ovSys" class="ledger-sys"></div>
           </section>
         </div>
         <section class="box ledger-trend-box">

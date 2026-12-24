@@ -1,5 +1,5 @@
 import { $, esc } from '../core/dom.js';
-import { ago, fmtCompact } from '../core/format.js';
+import { ago, fmtCompact, dur } from '../core/format.js';
 import { renderTrendChart } from '../charts/trend.js';
 import { createAPI } from '../core/api.js';
 import { stateBlock } from '../components/state.js';
@@ -56,8 +56,26 @@ import { stateBlock } from '../components/state.js';
     const host = $('ovAttention');
     if (!host) return;
     const items = attentionItems(overview || {});
+    const card = host.closest ? host.closest('.ledger-attention') : null;
+    if (card) card.classList.toggle('is-ok', !items.length);
     $('ovAttentionNote').textContent = items.length ? items.length + ' 项' : '无异常';
-    host.innerHTML = items.length ? items.map(x => '<div class="ledger-item"><i class="dot ' + x.tone + '"></i><div class="item-copy"><div class="item-title">' + esc(x.title) + '</div><div class="item-sub">' + esc(x.sub) + '</div></div><a class="item-action" href="' + esc(x.action) + '"' + (x.filter ? ' data-filter="' + esc(x.filter) + '"' : '') + (x.focus ? ' data-focus="' + esc(x.focus) + '"' : '') + '>查看 →</a></div>').join('') : '<div class="ledger-item"><i class="dot"></i><div class="item-copy"><div class="item-title">当前没有需要处理的异常</div><div class="item-sub">账号、积分、模型锁池和后台任务都在正常范围内</div></div></div>';
+    host.innerHTML = items.length ? items.map(x => '<div class="ledger-item"><i class="dot ' + x.tone + '"></i><div class="item-copy"><div class="item-title">' + esc(x.title) + '</div><div class="item-sub">' + esc(x.sub) + '</div></div><a class="item-action" href="' + esc(x.action) + '"' + (x.filter ? ' data-filter="' + esc(x.filter) + '"' : '') + (x.focus ? ' data-focus="' + esc(x.focus) + '"' : '') + '>查看 →</a></div>').join('') : '<div class="ledger-ok"><i class="dot"></i><span>当前没有需要处理的异常</span></div>';
+  }
+
+  function renderSysCard() {
+    const host = $('ovSys');
+    if (!host) return;
+    const d = overview || {};
+    const gate = d.batch_dead_gate || {};
+    const gateOn = !!(gate.active || gate.triggered || gate.paused);
+    const rows = [
+      ['Redis 模式', d.redis_mode === 'upstash' ? 'Redis 镜像' : '本地内存'],
+      ['版本', d.version ? 'v' + d.version : '—'],
+      ['运行时长', Number(d.uptime_sec) > 0 ? dur(Number(d.uptime_sec)) : '—'],
+      ['粘性会话', String(n(d.sticky_sessions))],
+      ['批量掉号闸门', gateOn ? '已触发' : '正常'],
+    ];
+    host.innerHTML = rows.map(x => '<dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd>').join('');
   }
 
   function renderStatus() {
@@ -142,7 +160,7 @@ import { stateBlock } from '../components/state.js';
 
   function onOverview(d) {
     overview = d || {};
-    renderStatus(); renderKpis(); renderAttention();
+    renderStatus(); renderKpis(); renderAttention(); renderSysCard();
     if (!lastLoad || Date.now() - lastLoad > 30000) load();
   }
 
