@@ -17,7 +17,7 @@
 .workspace-rail .workspace-link.on .ws-no { color: var(--accent-strong); }
 body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnAdd { display: none; }
 body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefresh { display: none; }
-.nav-veil { position: fixed; inset: 0; z-index: 55; display: none; background: rgba(23, 20, 17, .32); }
+.nav-veil { position: fixed; inset: 0; z-index: 55; display: none; background: var(--overlay); }
 .nav-veil.on { display: block; }
 @media (min-width: 1001px) and (max-width: 1280px) {
   .app-shell { grid-template-columns: 64px minmax(0, 1fr); }

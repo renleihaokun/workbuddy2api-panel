@@ -27,6 +27,8 @@
 [data-theme="light"] {
   color-scheme: light;
   --canvas: #f7f2ea;
+  --overlay: rgba(23, 20, 17, .34);
+  --press-shadow: inset 0 1px 0 rgba(0, 0, 0, .12);
   --paper: #fbf8f2;
   --paper-2: #f6f0e6;
   --paper-3: #eee6d9;
@@ -144,6 +146,8 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
     color-scheme: dark;
+    --overlay: rgba(0, 0, 0, .52);
+    --press-shadow: inset 0 1px 0 rgba(255, 255, 255, .06);
     --fs-kicker: 11px;
     --fs-label: 12px;
     --fs-box: 15px;
@@ -223,6 +227,8 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
+  --overlay: rgba(0, 0, 0, .52);
+  --press-shadow: inset 0 1px 0 rgba(255, 255, 255, .06);
   --fs-kicker: 11px;
   --fs-label: 12px;
   --fs-box: 15px;

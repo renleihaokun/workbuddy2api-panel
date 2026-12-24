@@ -158,7 +158,7 @@ body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
 .text-right { text-align: right; }
 .heat-cell { border: 0; border-radius: 0; padding: 0; }
 /* Account detail drawer */
-.account-drawer-veil { position: fixed; inset: 0; z-index: 70; display: flex; justify-content: flex-end; background: rgba(23, 20, 17, .30); }
+.account-drawer-veil { position: fixed; inset: 0; z-index: 70; display: flex; justify-content: flex-end; background: var(--overlay); }
 .account-drawer { display: flex; flex-direction: column; width: min(480px, 100%); height: 100%; overflow: hidden; background: var(--paper); border-left: 1px solid var(--rule-strong); box-shadow: var(--sh-3); animation: drawer-in var(--dur-2) var(--ease); }
 @keyframes drawer-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 .account-drawer > header { position: sticky; top: 0; z-index: 2; display: flex; flex: 0 0 auto; align-items: flex-start; gap: 12px; padding: 20px; border-bottom: 1px solid var(--rule); background: var(--paper); }
@@ -289,7 +289,7 @@ button.primary:hover:not(:disabled) {
   color: var(--accent-ink) !important;
   transform: none !important;
 }
-button.primary:active:not(:disabled) { transform: none !important; box-shadow: inset 0 1px 0 rgba(0,0,0,.12) !important; }
+button.primary:active:not(:disabled) { transform: none !important; box-shadow: var(--press-shadow) !important; }
 .topbar #btnAdd { background: var(--accent) !important; border-color: var(--accent) !important; color: var(--accent-ink) !important; }
 .stat, .kpi { box-shadow: none !important; }
 .tbl-wrap.tall thead th, .acc th, .req-wrap thead th { background: var(--paper-2) !important; color: var(--ink-3) !important; }
