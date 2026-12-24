@@ -267,7 +267,7 @@ body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
 }
 .ctx-pop button:hover { background: var(--paper-2); color: var(--ink); }
 .ctx-pop button.danger { color: var(--bad); }
-.confirm-veil { display: grid; place-items: center; }
+.confirm-veil { z-index: 85; display: grid; place-items: center; }
 .confirm-copy { white-space: pre-wrap; line-height: 1.65; }
 html.lock, html.lock body { overflow: hidden; }
 #accBody tbody tr[data-uid] { cursor: pointer; }

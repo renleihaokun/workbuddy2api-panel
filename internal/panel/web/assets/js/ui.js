@@ -23,8 +23,10 @@ import { icon } from './components/icons.js';
     }
     drawerTrap = null;
     openDrawerUid = null;
-    setInert(document.querySelector('.app-shell'), false);
-    document.documentElement.classList.remove('lock');
+    const stillLocked = !!document.querySelector('.confirm-veil, .veil.on');
+    const stillInert = !!document.querySelector('.confirm-veil');
+    if (!stillInert) setInert(document.querySelector('.app-shell'), false);
+    if (!stillLocked) document.documentElement.classList.remove('lock');
     if (restore && drawerReturnFocus && typeof drawerReturnFocus.focus === 'function') drawerReturnFocus.focus({ preventScroll: true });
     drawerReturnFocus = null;
   }
@@ -163,9 +165,9 @@ import { icon } from './components/icons.js';
       const uid = openDrawerUid;
       const item = drawerItems(uid).find(x => x.action === action);
       if (action === 'relogin' || action === 'tasks') {
-        closeDrawer(false);
-        if (item && typeof item.onPick === 'function') { item.onPick(b); return; }
-        if (window.WBAccountActions && typeof window.WBAccountActions.run === 'function') window.WBAccountActions.run(action, uid, b);
+        closeDrawer(true);
+        if (item && typeof item.onPick === 'function') { item.onPick(null); return; }
+        if (window.WBAccountActions && typeof window.WBAccountActions.run === 'function') window.WBAccountActions.run(action, uid, null);
         return;
       }
       if (item && typeof item.onPick === 'function') { item.onPick(b); return; }
@@ -208,6 +210,7 @@ import { icon } from './components/icons.js';
     if (rail) rail.addEventListener('click', ev => { if (ev.target.closest('a')) close(true); });
     document.addEventListener('keydown', ev => {
       if (ev.key === 'Escape') {
+        if (document.querySelector('.confirm-veil, .veil.on, .ctx-pop')) return;
         if ($('accountDrawerVeil')) closeDrawer();
         else close();
       }

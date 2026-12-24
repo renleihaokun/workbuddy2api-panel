@@ -441,9 +441,10 @@ function closeVeil(id) {
 document.addEventListener('keydown', e => {
   if (!DLG_STACK.length) return;
   // 下拉候选层/行内菜单开着时，Esc 先交给它们处理（controls.js 的 capture 监听更晚注册）
-  if (document.querySelector('.sel-pop, .sel-sheet, .ctx-pop')) return;
+  if (document.querySelector('.sel-pop, .sel-sheet, .ctx-pop, .confirm-veil')) return;
   const top = DLG_STACK[DLG_STACK.length - 1];
   if (e.key === 'Escape') {
+    e.stopPropagation();
     if (top.veil.hasAttribute('data-lock')) return;
     e.preventDefault();
     closeVeil(top.veil.id);

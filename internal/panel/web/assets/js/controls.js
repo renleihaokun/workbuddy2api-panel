@@ -28,6 +28,7 @@
     if (!openMenu) return;
     if (ev.key === 'Escape') {
       ev.preventDefault();
+      ev.stopPropagation();
       closeMenu();
       return;
     }
@@ -107,10 +108,11 @@
       if (appShell) { appShell.inert = true; appShell.setAttribute('aria-hidden', 'true'); }
       const finish = value => {
         veil.remove();
-        const stillModal = !!document.querySelector('.account-drawer-veil, .veil.on, .confirm-veil');
-        if (!stillModal) document.documentElement.classList.remove('lock');
+        const stillLocked = !!document.querySelector('.account-drawer-veil, .veil.on, .confirm-veil');
+        const stillInert = !!document.querySelector('.account-drawer-veil, .confirm-veil');
+        if (!stillLocked) document.documentElement.classList.remove('lock');
         document.removeEventListener('keydown', onDialogKey, true);
-        if (appShell && !stillModal) { appShell.inert = false; appShell.removeAttribute('aria-hidden'); }
+        if (appShell && !stillInert) { appShell.inert = false; appShell.removeAttribute('aria-hidden'); }
         if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus({ preventScroll: true });
         resolve(value);
       };

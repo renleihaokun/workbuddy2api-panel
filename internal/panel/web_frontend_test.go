@@ -380,6 +380,7 @@ func TestWebV7RealmColorsAndAccountLayout(t *testing.T) {
 		}
 	}
 }
+
 func TestWebV8DrawerModalLayering(t *testing.T) {
 	read := func(name string) string {
 		t.Helper()
@@ -392,8 +393,18 @@ func TestWebV8DrawerModalLayering(t *testing.T) {
 	if !strings.Contains(read("styles/components.css"), ".veil { z-index: 80;") {
 		t.Error("components.css missing .veil { z-index: 80; } above drawer veil")
 	}
-	if !strings.Contains(read("js/controls.js"), ".account-drawer-veil") {
-		t.Error("controls.js confirm modal must guard unlock when drawer veil is open")
+	if !strings.Contains(read("styles/pages.css"), ".confirm-veil { z-index: 85;") {
+		t.Error("pages.css missing .confirm-veil { z-index: 85; } above regular veil")
+	}
+	controls := read("js/controls.js")
+	if !strings.Contains(controls, "stillLocked") || !strings.Contains(controls, "stillInert") {
+		t.Error("controls.js confirm modal must guard lock and inert separately")
+	}
+	if !strings.Contains(read("js/app.js"), "'.sel-pop, .sel-sheet, .ctx-pop, .confirm-veil'") {
+		t.Error("app.js keydown trap must skip .confirm-veil")
+	}
+	if !strings.Contains(read("js/ui.js"), "'.confirm-veil, .veil.on, .ctx-pop'") {
+		t.Error("ui.js global Escape handler must skip open modals and context menu")
 	}
 	if !strings.Contains(read("styles/responsive.css"), ".nav .sig, .sig") {
 		t.Error("responsive.css icon rail must reset legacy .nav .sig padding")
