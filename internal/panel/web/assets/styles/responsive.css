@@ -139,8 +139,13 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
   .acc.pool tbody tr > td.cred { grid-column: 1 / 13; grid-row: 3; }
   .acc.pool tbody tr > td.usage-cell { display: none; }
   .acc.pool tbody tr > td.acts { grid-column: 1 / 13; grid-row: 4; }
-  .activity-row { grid-template-columns: 64px minmax(0, 1fr); }
-  .activity-row .amount { grid-column: 2; }
+  .activity-row { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "status model http" "time account tokens"; gap: 4px 8px; }
+  .activity-row .status { grid-area: status; }
+  .activity-row .model { grid-area: model; }
+  .activity-row .http { grid-area: http; }
+  .activity-row .time { grid-area: time; }
+  .activity-row .account { grid-area: account; }
+  .activity-row .tokens { grid-area: tokens; }
 }
 
 @media (max-width: 700px) {

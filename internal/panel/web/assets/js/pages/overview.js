@@ -117,12 +117,26 @@ import { stateBlock } from '../components/state.js';
       });
       return;
     }
-    const rows = ((metrics && metrics.recent) || []).slice(-8).reverse();
+    const rows = ((metrics && metrics.recent) || []).slice(-10).reverse();
     if (!rows.length) {
       host.innerHTML = stateBlock({ kind: 'empty', title: '还没有请求记录', desc: '发起一次对话后，这里会显示最近活动。' });
       return;
     }
-    host.innerHTML = rows.map(r => '<div class="activity-row"><span class="time">' + esc(ago(r.time)) + '</span><span class="what">' + esc((r.ok ? '成功' : '失败') + ' · ' + (r.model || '—') + ' · ' + (r.account || '—')) + '</span><span class="amount ' + (r.ok ? '' : 'out') + '">' + esc((r.total_tokens ? fmtCompact(r.total_tokens) + ' tok' : '') + (r.status ? ' · ' + r.status : '')) + '</span></div>').join('');
+    host.innerHTML = rows.map(r => {
+      const ok = !!r.ok;
+      const model = r.model || '—';
+      const account = r.account || '—';
+      const tokens = r.total_tokens ? fmtCompact(r.total_tokens) : '—';
+      const http = r.status == null ? '—' : String(r.status);
+      return '<div class="activity-row' + (ok ? '' : ' fail') + '">' +
+        '<span class="time">' + esc(ago(r.time)) + '</span>' +
+        '<span class="status"><span class="tag ' + (ok ? 'ok' : 'bad') + '">' + (ok ? '成功' : '失败') + '</span></span>' +
+        '<span class="model" title="' + esc(model) + '">' + esc(model) + '</span>' +
+        '<span class="account" title="' + esc(account) + '">' + esc(account) + '</span>' +
+        '<span class="tokens">' + esc(tokens) + '</span>' +
+        '<span class="http">' + esc(http) + '</span>' +
+      '</div>';
+    }).join('');
   }
 
   async function load() {
