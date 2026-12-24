@@ -108,19 +108,30 @@ body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
 .heat-cell { border: 0; border-radius: 0; padding: 0; }
 /* Account detail drawer */
 .account-drawer-veil { position: fixed; inset: 0; z-index: 70; display: flex; justify-content: flex-end; background: rgba(23, 20, 17, .30); }
-.account-drawer { width: min(440px, 100%); height: 100%; overflow: auto; background: var(--paper); border-left: 1px solid var(--rule-strong); box-shadow: var(--sh-3); animation: drawer-in var(--dur-2) var(--ease); }
+.account-drawer { display: flex; flex-direction: column; width: min(480px, 100%); height: 100%; overflow: hidden; background: var(--paper); border-left: 1px solid var(--rule-strong); box-shadow: var(--sh-3); animation: drawer-in var(--dur-2) var(--ease); }
 @keyframes drawer-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
-.account-drawer > header { display: flex; align-items: flex-start; gap: 12px; padding: 20px; border-bottom: 1px solid var(--rule); }
-.account-drawer > header h3 { margin: 0; font-size: 18px; }
-.account-drawer > header .hint { margin-top: 4px; }
-.account-drawer > header button { margin-left: auto; }
-.account-drawer .drawer-body { padding: 18px 20px 32px; }
+.account-drawer > header { position: sticky; top: 0; z-index: 2; display: flex; flex: 0 0 auto; align-items: flex-start; gap: 12px; padding: 20px; border-bottom: 1px solid var(--rule); background: var(--paper); }
+.drawer-title { min-width: 0; }
+.account-drawer > header h3 { margin: 0; overflow: hidden; font-size: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-meta { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.drawer-close { flex: none; width: 36px; min-width: 36px; height: 36px; margin-left: auto; padding: 0; }
+.account-drawer .drawer-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 18px 20px 24px; }
 .drawer-kv { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 10px 12px; margin-bottom: 22px; }
 .drawer-kv dt { color: var(--ink-3); font-family: var(--mono); font-size: 10px; }
 .drawer-kv dd { margin: 0; overflow-wrap: anywhere; color: var(--ink-2); font-size: 12px; }
 .drawer-section { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--rule); }
+.drawer-section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .drawer-section h4 { margin: 0 0 10px; color: var(--ink-3); font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; }
+.drawer-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin: 0; }
+.drawer-grid > div { min-width: 0; }
+.drawer-grid dt { color: var(--ink-3); font-family: var(--mono); font-size: 10px; }
+.drawer-grid dd { margin: 3px 0 0; overflow-wrap: anywhere; color: var(--ink-2); font-size: 12px; }
+.drawer-section .rate-limits { display: grid; gap: 6px; margin-top: 0; }
+.drawer-section .rate-limit { display: flex; justify-content: space-between; gap: 10px; padding: 6px 8px; border-radius: 2px; font-family: var(--sans); font-size: 12px; }
 .drawer-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.drawer-footer { position: sticky; bottom: 0; z-index: 2; flex: 0 0 auto; padding: 12px 20px; border-top: 1px solid var(--rule); background: var(--paper-2); }
+.drawer-footer .drawer-actions { gap: 8px; }
+.drawer-footer .drawer-actions button { min-height: 36px; }
 /* Keep the old utility shell from fighting the ledger shell. */
 .shell { display: block; }
 .topbar .nav-btn { display: none; }
@@ -180,9 +191,8 @@ body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
   .ledger-intro h1 { font-size: 23px; }
   .metric { padding: 13px 12px; }
   .metric-value { font-size: 20px; }
-  .account-drawer { width: 100%; border-left: 0; }
   .account-drawer-veil { align-items: flex-end; }
-  .account-drawer { height: 92dvh; border-top: 1px solid var(--rule-strong); border-left: 0; }
+  .account-drawer { inset: auto 0 0 0; width: 100%; height: 88vh; border-top: 1px solid var(--rule-strong); border-left: 0; border-radius: 8px 8px 0 0; }
 }
 @media (max-width: 420px) {
   .topbar #btnAdd { min-width: 0; font-size: 11px; }

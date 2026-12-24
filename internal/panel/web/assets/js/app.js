@@ -1917,12 +1917,47 @@ async function runAccountAction(a, u, triggerBtn) {
 }
 
 /* 新前端壳层通过这个只读桥接复用旧面板的动作实现，避免另写一套业务路径。 */
+function accountMenuItems(s, uid, btn) {
+  const items = [];
+  const realm = acctRealm(s);
+  const add = (label, action, opts) => {
+    items.push(Object.assign({
+      label, action,
+      onPick: trigger => runAccountAction(action, uid, trigger || btn),
+    }, opts || {}));
+  };
+  // 企业版无个人成长体系（签到 400 / 成长任务 403）；国际版同样没有 CN 签到与成长任务。
+  if (realm === 'cn' && !s.enterprise) add('签到', 'checkin');
+  add(s.enterprise ? '刷新额度' : '刷新余额', 'balance');
+  if (!s.disabled && !s.paused) add('暂停选号', 'pause');
+  else if (s.paused) add('恢复选号', 'resume');
+  else if (s.disabled) add('解冻', 'revive');
+  if (s.needs_relogin || s.refresh_token_dead) {
+    items.push({ label: '重新登录', action: 'relogin', onPick: () => openRelogin(uid) });
+  }
+  // 刷新令牌：手动问一次上游，立刻知道「还能不能自愈」（回包带 needs_relogin）。
+  add('刷新令牌', 'refresh');
+  if (realm === 'cn' && !s.enterprise) add('成长任务', 'tasks');
+  if (!s.disabled) add('禁用账号', 'disable', { danger: true });
+  add('移除账号', 'remove', { danger: true });
+  return items;
+}
+
+/* 新前端壳层通过这个只读桥接复用旧面板的动作实现，避免另写一套业务路径。 */
 if (typeof window !== 'undefined') {
   window.WBAccountActions = {
     run: runAccountAction,
     menu: openAccountMenu,
     relogin: openRelogin,
     tasks: openTasks,
+    items: uid => {
+      const s = ((overviewData && overviewData.accounts) || []).find(x => String(x.uid) === String(uid)) || {};
+      return accountMenuItems(s, uid, null);
+    },
+    rateLimitHtml: uid => {
+      const s = ((overviewData && overviewData.accounts) || []).find(x => String(x.uid) === String(uid));
+      return s ? rateLimitRowsHtml(s.rate_limited_models, Date.now()) : '';
+    },
   };
 }
 
@@ -1930,28 +1965,9 @@ if (typeof window !== 'undefined') {
    按域 / 企业版 / 当前状态动态给项；所有条目仍走 runAccountAction / openRelogin，
    不新开执行路径。controls.js 不可用时退回原生 confirm，至少保留移除入口。 */
 function openAccountMenu(btn, uid) {
-  const s = ((overviewData && overviewData.accounts) || []).find(x => x.uid === uid) || {};
+  const s = ((overviewData && overviewData.accounts) || []).find(x => String(x.uid) === String(uid)) || {};
   if (window.WBControls && typeof WBControls.menu === 'function') {
-    const items = [];
-    const realm = acctRealm(s);
-    const add = (label, action, opts) => {
-      items.push(Object.assign({ label, onPick: () => runAccountAction(action, uid, btn) }, opts || {}));
-    };
-    // 企业版无个人成长体系（签到 400 / 成长任务 403）；国际版同样没有 CN 签到与成长任务。
-    if (realm === 'cn' && !s.enterprise) add('签到', 'checkin');
-    add(s.enterprise ? '刷新额度' : '刷新余额', 'balance');
-    if (!s.disabled && !s.paused) add('暂停选号', 'pause');
-    else if (s.paused) add('恢复选号', 'resume');
-    else if (s.disabled) add('解冻', 'revive');
-    if (s.needs_relogin || s.refresh_token_dead) {
-      items.push({ label: '重新登录', onPick: () => openRelogin(uid) });
-    }
-    // 刷新令牌：手动问一次上游，立刻知道「还能不能自愈」（回包带 needs_relogin）。
-    add('刷新令牌', 'refresh');
-    if (realm === 'cn' && !s.enterprise) add('成长任务', 'tasks');
-    if (!s.disabled) add('禁用账号', 'disable', { danger: true });
-    add('移除账号', 'remove', { danger: true });
-    WBControls.menu(btn, items);
+    WBControls.menu(btn, accountMenuItems(s, uid, btn));
     return;
   }
   if (window.confirm('移除账号将删除池状态与凭证文件，且不可恢复。确认移除？')) {

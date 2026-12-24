@@ -1,5 +1,5 @@
 import { $, esc } from './core/dom.js';
-import { ago, fmtCompact } from './core/format.js';
+import { ago, fmtCompact, dur, parseAPITime } from './core/format.js';
 import { icon } from './components/icons.js';
 
 (() => {
@@ -13,6 +13,7 @@ import { icon } from './components/icons.js';
   }
   let drawerReturnFocus = null;
   let drawerTrap = null;
+  let openDrawerUid = null;
 
   function closeDrawer(restore = true) {
     const veil = $('accountDrawerVeil');
@@ -21,10 +22,111 @@ import { icon } from './components/icons.js';
       veil.remove();
     }
     drawerTrap = null;
+    openDrawerUid = null;
     setInert(document.querySelector('.app-shell'), false);
     document.documentElement.classList.remove('lock');
     if (restore && drawerReturnFocus && typeof drawerReturnFocus.focus === 'function') drawerReturnFocus.focus({ preventScroll: true });
     drawerReturnFocus = null;
+  }
+
+  function drawerStatusTag(s) {
+    return '<span class="tag ' + stateClass(s) + '">' + esc(stateOf(s)) + '</span>';
+  }
+
+  function drawerRealmTag(s) {
+    const gl = s && s.realm === 'global';
+    return '<span class="realm-tag ' + (gl ? 'realm-global' : 'realm-cn') + '">' + (gl ? 'Global' : 'CN') + '</span>';
+  }
+
+  function drawerGrid(items) {
+    return '<dl class="drawer-grid">' + items.map(x => {
+      const value = x[1] == null || x[1] === '' ? '—' : esc(String(x[1]));
+      return '<div><dt>' + esc(x[0]) + '</dt><dd>' + value + '</dd></div>';
+    }).join('') + '</dl>';
+  }
+
+  function drawerItems(uid) {
+    if (window.WBAccountActions && typeof window.WBAccountActions.items === 'function') {
+      try { return window.WBAccountActions.items(uid) || []; } catch (_) {}
+    }
+    return [];
+  }
+
+  function drawerRateHtml(uid) {
+    if (window.WBAccountActions && typeof window.WBAccountActions.rateLimitHtml === 'function') {
+      try { return window.WBAccountActions.rateLimitHtml(uid) || ''; } catch (_) {}
+    }
+    return '';
+  }
+
+  function drawerContentHtml(s, uid) {
+    const tu = s.token_usage || {};
+    const buckets = Array.isArray(s.credits_expiry_buckets) ? s.credits_expiry_buckets : [];
+    const costs = Array.isArray(s.model_costs) ? s.model_costs : [];
+    const rateHtml = drawerRateHtml(uid);
+    const atMs = parseAPITime(s.access_token_expires_at);
+    const atText = atMs ? (atMs > Date.now() ? '剩余 ' + dur(Math.round((atMs - Date.now()) / 1000)) : '已过期') : '—';
+    const errText = s.last_error || (s.last_err && !String(s.last_err).startsWith('0001-') ? s.last_err : '');
+    const ciLabels = { ok: '成功', already: '已签', error: '失败' };
+    const kaLabels = { renewed: '已续期', skipped_fresh: '未临期跳过', skipped_rt_dead: 'RT 已失效跳过', error: '失败' };
+    const heartbeat = [
+      ['签到', s.last_checkin_at ? ago(s.last_checkin_at) + (s.last_checkin_status ? ' · ' + (ciLabels[s.last_checkin_status] || s.last_checkin_status) : '') : '—'],
+      ['余额', s.last_balance_at ? ago(s.last_balance_at) : '—'],
+      ['保活', s.last_keepalive_at ? ago(s.last_keepalive_at) + (s.last_keepalive_status ? ' · ' + (kaLabels[s.last_keepalive_status] || s.last_keepalive_status) : '') : '—'],
+      ['任务', s.last_task_at ? ago(s.last_task_at) + (s.last_task_summary ? ' · ' + s.last_task_summary : '') : '—'],
+    ];
+    const overview = [
+      ['积分', s.credits_total === -1 ? '不限量' : fmtCompact(s.credits) + (s.credits_total > 0 ? ' / ' + fmtCompact(s.credits_total) : '')],
+      ['最近成功', s.last_success ? ago(s.last_success) : '—'],
+      ['成功 / 失败', fmtCompact(s.success_count) + ' 成功 / ' + fmtCompact(s.err_total) + ' 失败'],
+      ['窗口用量', fmtCompact(tu.request_count) + ' 次 · ' + fmtCompact(tu.total_tokens) + ' token'],
+      ['最近延迟', Number(tu.last_latency_ms) > 0 ? fmtCompact(tu.last_latency_ms) + ' ms' : '—'],
+      ['最近速率', Number(tu.last_tokens_per_second) > 0 ? fmtCompact(tu.last_tokens_per_second) + ' tok/s' : '—'],
+      ['在途', String(Number(s.in_flight) || 0)],
+      ['最近错误', errText || '—'],
+    ];
+    const items = drawerItems(uid).slice().sort((a, b) => Number(!!a.danger) - Number(!!b.danger));
+    const recovery = items.find(x => x.action === 'relogin') || items.find(x => x.action === 'revive') || items.find(x => x.action === 'resume');
+    const actionButtons = items.map(item => {
+      const cls = item === recovery ? 'xs soft' : (item.danger ? 'xs danger' : 'xs ghost');
+      return '<button type="button" class="' + cls + '" data-drawer-action="' + esc(item.action || '') + '">' + esc(item.label || '') + '</button>';
+    }).join('');
+
+    return '<aside class="account-drawer" role="dialog" aria-modal="true" aria-labelledby="acctDrawerTitle">' +
+      '<header><div class="drawer-title"><h3 id="acctDrawerTitle">' + esc(s.nickname || s.uid || '账号详情') + '</h3>' +
+        '<div class="drawer-meta">' + drawerRealmTag(s) + drawerStatusTag(s) + '</div></div>' +
+        '<button type="button" class="icon ghost drawer-close" data-close aria-label="关闭">' + icon('close', 16) + '</button></header>' +
+      '<div class="drawer-body">' +
+        '<div class="drawer-section"><h4>概况</h4>' + drawerGrid(overview) + '</div>' +
+        (rateHtml ? '<div class="drawer-section"><h4>限流模型</h4>' + rateHtml + '</div>' : '') +
+        '<div class="drawer-section"><h4>凭证</h4>' + drawerGrid([
+          ['RT 状态', s.refresh_token_dead ? '已失效' : '有效'],
+          ['AT 剩余时间', atText],
+        ]) + '</div>' +
+        '<div class="drawer-section"><h4>后台保号心跳</h4>' + drawerGrid(heartbeat) + '</div>' +
+        (buckets.length ? '<div class="drawer-section"><h4>积分到期批次</h4>' + drawerGrid(buckets.slice(0, 10).map(b => [b.date || '—', fmtCompact(b.remain)])) + '</div>' : '') +
+        (costs.length ? '<div class="drawer-section"><h4>实测单价（credits / 1K）</h4>' + drawerGrid(costs.slice(0, 10).map(c => [c.model || '—', Number(c.cost_per_1k) <= 0 ? '免费' : String(c.cost_per_1k)])) + '</div>' : '') +
+      '</div>' +
+      '<footer class="drawer-footer"><div class="drawer-actions">' + actionButtons + '</div></footer>' +
+    '</aside>';
+  }
+
+  function renderDrawer(veil, s) {
+    const oldBody = veil.querySelector('.drawer-body');
+    const scrollTop = oldBody ? oldBody.scrollTop : 0;
+    const active = document.activeElement;
+    const focusAction = active && active.dataset ? active.dataset.drawerAction || '' : '';
+    const focusClose = !!(active && active.hasAttribute && active.hasAttribute('data-close'));
+    veil.innerHTML = drawerContentHtml(s, String(s.uid || ''));
+    const body = veil.querySelector('.drawer-body');
+    if (body) body.scrollTop = scrollTop;
+    if (focusAction) {
+      const target = Array.from(veil.querySelectorAll('[data-drawer-action]')).find(b => b.dataset.drawerAction === focusAction);
+      if (target) target.focus({ preventScroll: true });
+    } else if (focusClose) {
+      const target = veil.querySelector('[data-close]');
+      if (target) target.focus({ preventScroll: true });
+    }
   }
 
   function openDrawer(uid) {
@@ -33,45 +135,14 @@ import { icon } from './components/icons.js';
     if (!s) return;
     closeDrawer(false);
     drawerReturnFocus = document.activeElement;
-    const tu = s.token_usage || {};
-    const buckets = Array.isArray(s.credits_expiry_buckets) ? s.credits_expiry_buckets : [];
-    const costs = Array.isArray(s.model_costs) ? s.model_costs : [];
-    const actions = [];
-    if (s.needs_relogin || s.refresh_token_dead) actions.push(['relogin', '重新登录', 'soft']);
-    if (s.disabled) actions.push(['revive', '解冻', 'soft']);
-    else if (s.paused) actions.push(['resume', '恢复选号', 'soft']);
-    else {
-      if (s.realm !== 'global' && !s.enterprise) actions.push(['checkin', s.checkin_done ? '已签到' : '签到', '']);
-      actions.push(['balance', s.enterprise ? '刷新额度' : '刷新余额', '']);
-    }
-    actions.push(['more', '更多操作', 'ghost']);
+    openDrawerUid = String(uid);
     const veil = document.createElement('div');
     veil.className = 'account-drawer-veil';
     veil.id = 'accountDrawerVeil';
-    veil.innerHTML =
-      '<aside class="account-drawer" role="dialog" aria-modal="true" aria-labelledby="acctDrawerTitle">' +
-        '<header><div><h3 id="acctDrawerTitle">' + esc(s.nickname || s.uid || '账号详情') + '</h3>' +
-          '<div class="hint">' + esc(s.realm === 'global' ? 'Global 国际版' : 'CN 国内版') + ' · ' + esc(s.uid || '') + '</div></div>' +
-          '<button type="button" class="ghost" data-close>关闭</button></header>' +
-        '<div class="drawer-body">' +
-          '<dl class="drawer-kv">' +
-            '<dt>状态</dt><dd><span class="tag ' + stateClass(s) + '">' + stateOf(s) + '</span></dd>' +
-            '<dt>积分</dt><dd>' + (s.credits_total === -1 ? '不限量' : fmtCompact(s.credits) + (s.credits_total > 0 ? ' / ' + fmtCompact(s.credits_total) : '')) + '</dd>' +
-            '<dt>最近成功</dt><dd>' + ago(s.last_success) + '</dd>' +
-            '<dt>成功率</dt><dd>' + fmtCompact(s.success_count) + ' 成功 / ' + fmtCompact(s.err_total) + ' 失败</dd>' +
-            '<dt>窗口用量</dt><dd>' + fmtCompact(tu.request_count) + ' 次 · ' + fmtCompact(tu.total_tokens) + ' token</dd>' +
-            '<dt>最近延迟</dt><dd>' + (Number(tu.last_latency_ms) > 0 ? fmtCompact(tu.last_latency_ms) + ' ms' : '—') + '</dd>' +
-            '<dt>最近速率</dt><dd>' + (Number(tu.last_tokens_per_second) > 0 ? fmtCompact(tu.last_tokens_per_second) + ' tok/s' : '—') + '</dd>' +
-            '<dt>最近错误</dt><dd>' + (s.last_error || s.last_err && !String(s.last_err).startsWith('0001-') ? esc(s.last_error || s.last_err) : '—') + '</dd>' +
-          '</dl>' +
-          (buckets.length ? '<div class="drawer-section"><h4>积分到期批次</h4><dl class="drawer-kv">' + buckets.slice(0, 10).map(b => '<dt>' + esc(b.date || '—') + '</dt><dd>' + fmtCompact(b.remain) + '</dd>').join('') + '</dl></div>' : '') +
-          (costs.length ? '<div class="drawer-section"><h4>实测单价（credits / 1K）</h4><dl class="drawer-kv">' + costs.slice(0, 10).map(c => '<dt>' + esc(c.model || '—') + '</dt><dd>' + (Number(c.cost_per_1k) <= 0 ? '免费' : esc(c.cost_per_1k)) + '</dd>').join('') + '</dl></div>' : '') +
-          '<div class="drawer-section"><h4>操作</h4><div class="drawer-actions">' + actions.map(a => '<button type="button" class="' + a[2] + '" data-drawer-action="' + a[0] + '">' + esc(a[1]) + '</button>').join('') + '</div></div>' +
-        '</div>' +
-      '</aside>';
     document.body.appendChild(veil);
     document.documentElement.classList.add('lock');
     setInert(document.querySelector('.app-shell'), true);
+    renderDrawer(veil, s);
     drawerTrap = ev => {
       if (ev.key === 'Escape') { ev.preventDefault(); closeDrawer(); return; }
       if (ev.key !== 'Tab') return;
@@ -82,21 +153,15 @@ import { icon } from './components/icons.js';
       else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
     };
     veil.addEventListener('keydown', drawerTrap);
-    veil.querySelector('[data-close]').addEventListener('click', () => closeDrawer());
-    veil.addEventListener('click', ev => { if (ev.target === veil) closeDrawer(); });
     veil.addEventListener('click', ev => {
+      if (ev.target === veil) { closeDrawer(); return; }
+      if (ev.target.closest('[data-close]')) { closeDrawer(); return; }
       const b = ev.target.closest('[data-drawer-action]');
       if (!b) return;
       const action = b.dataset.drawerAction;
-      if (action === 'more') {
-        closeDrawer();
-        const rowBtn = document.querySelector('#accBody tr[data-uid="' + CSS.escape(String(uid)) + '"] button[data-a="more"]');
-        if (rowBtn && window.WBAccountActions) window.WBAccountActions.menu(rowBtn, uid);
-        return;
-      }
-      if (window.WBAccountActions && typeof window.WBAccountActions.run === 'function') {
-        window.WBAccountActions.run(action, uid, b);
-      }
+      const item = drawerItems(openDrawerUid).find(x => x.action === action);
+      if (item && typeof item.onPick === 'function') { item.onPick(b); return; }
+      if (window.WBAccountActions && typeof window.WBAccountActions.run === 'function') window.WBAccountActions.run(action, openDrawerUid, b);
     });
     setTimeout(() => veil.querySelector('[data-close]')?.focus(), 0);
   }
@@ -145,6 +210,15 @@ import { icon } from './components/icons.js';
   function initAccountDrawer() {
     const body = $('accBody');
     if (!body) return;
+    window.addEventListener('wb:overview', ev => {
+      if (!openDrawerUid) return;
+      const veil = $('accountDrawerVeil');
+      if (!veil) return;
+      const d = (ev && ev.detail) || window.WBOverview || {};
+      const s = (d.accounts || []).find(x => String(x.uid) === String(openDrawerUid));
+      if (!s) { closeDrawer(); return; }
+      renderDrawer(veil, s);
+    });
     body.addEventListener('click', ev => {
       const detail = ev.target.closest('[data-a="detail"]');
       if (detail) {
