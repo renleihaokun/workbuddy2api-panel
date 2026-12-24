@@ -82,6 +82,7 @@ body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
 .cfg-toc-link { justify-content: flex-start; width: 100%; min-height: 32px; padding: 0 8px; border: 0; border-left: 2px solid transparent; border-radius: 0; background: transparent; color: var(--ink-3); font-size: 12px; text-align: left; }
 .cfg-toc-link:hover { background: var(--paper-2); color: var(--ink); }
 .cfg-toc-link.on { border-left-color: var(--accent); background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+.lb .tag { margin-left: 6px; vertical-align: middle; }
 #view-config .cfg-tools { position: sticky; top: 132px; }
 #cfgForm .box[id^="cfg-sec-"] { scroll-margin-top: 132px; }
 @media (min-width: 1281px) {

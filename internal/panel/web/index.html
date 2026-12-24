@@ -885,9 +885,8 @@
           <header><h3>服务</h3><span class="grow"></span><span class="note" id="cfgPath"></span></header>
           <div class="pad">
             <div class="grid2">
-              <label class="fld"><span class="lb">监听地址</span>
+              <label class="fld"><span class="lb">监听地址 <span class="tag warn sm">需重启</span></span>
                 <input name="listen" placeholder=":7863" autocomplete="off" spellcheck="false">
-                <span class="hint">改动需重启进程</span></label>
               <div class="fld"><span class="lb">网关 API 密钥</span>
                 <div class="inline"><button type="button" class="xs" data-goto="keys">前往「API 密钥」管理多密钥 →</button></div>
                 <span class="hint">API 密钥已拆分为多把独立密钥管理（仅用于 <code>/v1</code> 与 <code>/status</code>），与此处配置保存互不干扰</span></div>
@@ -976,7 +975,7 @@
                 <input name="keepalive_renew_before" placeholder="168h" autocomplete="off" spellcheck="false">
                 <span class="hint">默认 168h（7 天）；0 = 每次都刷</span></label>
             </div>
-            <div class="hint">排程只精确到小时，而网关出口只有一个 IP——不抖动时全部账号会在同一整点做完全相同的动作（签到 / 上报 / 保活 / 夜猫子），上游不需要任何指纹就能把它们归到一起。开启后每个账号按 uid 稳定散列到该小时内的不同分钟（跨重启不漂、按自然日轮换）。<br>只影响<b>定时排程</b>：面板上手动点「立即签到 / 上报 / 保活」仍会立刻对全部账号执行。改动即时生效。</div>
+            <div class="hint">排程只精确到小时，而网关出口只有一个 IP——不抖动时全部账号会在同一整点做完全相同的动作（签到 / 上报 / 保活 / 夜猫子），上游不需要任何指纹就能把它们归到一起。开启后每个账号按 uid 稳定散列到该小时内的不同分钟（跨重启不漂、按自然日轮换）。<br>只影响<b>定时排程</b>：面板上手动点「立即签到 / 上报 / 保活」仍会立刻对全部账号执行。<span class="tag ok sm">即时生效</span>。</div>
           </div>
         </div>
 
@@ -1003,7 +1002,7 @@
               <label class="fld"><span class="lb">国际版账号顺序（UID）</span>
                 <input name="international_account_order" placeholder="uid1, uid2, uid3" autocomplete="off" spellcheck="false"></label>
             </div>
-            <div class="hint">按地区独立热生效；未列出的账号按 UID 排序追加。指针按地区和模型分别保存。会话粘性、模型成本分层优先；有序策略等待冷却恢复，不提前试探。临时重试或在途占满不推进顺序耗尽的主账号。闲置与快过期积分权重仅用于加权随机。</div>
+            <div class="hint">按地区独立 <span class="tag ok sm">即时生效</span>；未列出的账号按 UID 排序追加。指针按地区和模型分别保存。会话粘性、模型成本分层优先；有序策略等待冷却恢复，不提前试探。临时重试或在途占满不推进顺序耗尽的主账号。闲置与快过期积分权重仅用于加权随机。</div>
             <div class="grid3">
               <label class="fld"><span class="lb">单账号最大在途</span>
                 <input name="max_in_flight" type="number" min="0" placeholder="3">
@@ -1058,9 +1057,8 @@
               <label class="fld"><span class="lb">快过期路由窗口</span>
                 <input name="expiring_soon" placeholder="168h" autocomplete="off" spellcheck="false">
                 <span class="hint">窗口内有快过期批次的账号选号权重 ×3（不排序、与金额无关）；0 关闭</span></label>
-              <label class="fld"><span class="lb">会话粘性 TTL</span>
+              <label class="fld"><span class="lb">会话粘性 TTL <span class="tag warn sm">需重启</span></span>
                 <input name="ttl" placeholder="30m" autocomplete="off" spellcheck="false">
-                <span class="hint">改动需重启进程</span></label>
               <label class="fld"><span class="lb">批量掉号闸门阈值</span>
                 <input name="batch_dead_threshold" type="number" min="0" placeholder="3">
                 <span class="hint">窗口内判死 N 个号暂停定时任务，0 关闭</span></label>
@@ -1082,48 +1080,43 @@
           <header><h3>上游与高级</h3></header>
           <div class="pad">
             <div class="grid3">
-              <label class="fld"><span class="lb">短请求超时</span>
+              <label class="fld"><span class="lb">短请求超时 <span class="tag warn sm">需重启</span></span>
                 <input name="timeout_seconds" type="number" min="1" placeholder="120">
-                <span class="hint">需重启</span></label>
-              <label class="fld"><span class="lb">聊天首字节超时</span>
+              <label class="fld"><span class="lb">聊天首字节超时 <span class="tag warn sm">需重启</span></span>
                 <input name="header_timeout_seconds" type="number" min="1" placeholder="120">
-                <span class="hint">需重启</span></label>
-              <label class="fld"><span class="lb">流空闲超时</span>
+              <label class="fld"><span class="lb">流空闲超时 <span class="tag warn sm">需重启</span></span>
                 <input name="idle_timeout_seconds" type="number" min="1" placeholder="300">
-                <span class="hint">需重启</span></label>
             </div>
             <div class="hr"></div>
             <div class="grid2">
-              <label class="fld"><span class="lb">出站 User-Agent</span>
+              <label class="fld"><span class="lb">出站 User-Agent <span class="tag ok sm">即时生效</span></span>
                 <input name="user_agent" placeholder="留空 = 按 realm 自动（CN WorkBuddy/5.11.3…，global workbuddy-ai/5.11.7…）" autocomplete="off" spellcheck="false">
-                <span class="hint">完全覆盖三族 UA；留空则 chat/RPC/billing 各自按真机形态。改动即时生效</span></label>
-              <label class="fld"><span class="lb">出站身份模式</span>
+                <span class="hint">完全覆盖三族 UA；留空则 chat/RPC/billing 各自按真机形态。</span></label>
+              <label class="fld"><span class="lb">出站身份模式 <span class="tag ok sm">即时生效</span></span>
                 <select name="identity_mode">
                   <option value="">capture — 对齐真机（默认）</option>
                   <option value="legacy">legacy — 还原改造前形态（回退用）</option>
                 </select>
-                <span class="hint">capture 删掉自造的设备头、UA 分三族、补真机头族；legacy 逐字节回到旧行为。改动即时生效</span></label>
+                <span class="hint">capture 删掉自造的设备头、UA 分三族、补真机头族；legacy 逐字节回到旧行为。</span></label>
             </div>
             <div class="grid2">
-              <label class="fld"><span class="lb">客户端版本段</span>
+              <label class="fld"><span class="lb">客户端版本段 <span class="tag ok sm">即时生效</span></span>
                 <input name="client_version" placeholder="留空 = CN 5.11.3 / global 5.11.7" autocomplete="off" spellcheck="false">
-                <span class="hint">同时决定 UA 的品牌段、X-IDE-Version 与登录端版本。改动即时生效</span></label>
-              <label class="fld"><span class="lb">内置 CLI 版本段</span>
+                <span class="hint">同时决定 UA 的品牌段、X-IDE-Version 与登录端版本。</span></label>
+              <label class="fld"><span class="lb">内置 CLI 版本段 <span class="tag ok sm">即时生效</span></span>
                 <input name="cli_version" placeholder="留空 = CN 2.176.0 / global 2.176.0" autocomplete="off" spellcheck="false">
-                <span class="hint">UA 的 CLI/&lt;ver&gt; 段；跟随官方分发包内置版本，与登录端同步。改动即时生效</span></label>
+                <span class="hint">UA 的 CLI/&lt;ver&gt; 段；跟随官方分发包内置版本，与登录端同步。</span></label>
             </div>
             <div class="hr"></div>
             <div class="grid2">
-              <label class="fld"><span class="lb">系统提示词模式</span>
+              <label class="fld"><span class="lb">系统提示词模式 <span class="tag warn sm">需重启</span></span>
                 <select name="prompt_mode">
                   <option value="custom">custom — 网关自有提示词（避免指纹误报）</option>
                   <option value="append">append — 客户端 system 后插网关提示词（并用）</option>
                   <option value="passthrough">passthrough — 透传客户端原始 system</option>
                 </select>
-                <span class="hint">需重启</span></label>
-              <label class="fld"><span class="lb">提示词文件路径</span>
+              <label class="fld"><span class="lb">提示词文件路径 <span class="tag warn sm">需重启</span></span>
                 <input name="prompt_file" placeholder="留空 = 内置默认提示词" autocomplete="off" spellcheck="false">
-                <span class="hint">需重启</span></label>
             </div>
             <div class="hr"></div>
             <label class="switch"><span class="lb">出站请求指纹脱敏</span>
@@ -1142,12 +1135,12 @@
           <header><h3>模型 ID 与客户端兼容</h3></header>
           <div class="pad">
             <div class="grid2">
-              <label class="fld"><span class="lb">模型 ID 分隔符</span>
+              <label class="fld"><span class="lb">模型 ID 分隔符 <span class="tag ok sm">即时生效</span></span>
                 <select name="id_style">
                   <option value="colon">冒号：cn:glm-5.2（默认，现有客户端）</option>
                   <option value="slash">斜杠：cn/glm-5.2（Cherry Studio 等按 / 认命名空间）</option>
                 </select>
-                <span class="hint">只影响 /v1/models 与面板显示的 ID；请求两种写法都接受、裸名等价 cn。热生效</span></label>
+                <span class="hint">只影响 /v1/models 与面板显示的 ID；请求两种写法都接受、裸名等价 cn。</span></label>
             </div>
             <label class="switch"><span class="lb">模型名带域前缀（CN · / Global ·）</span>
               <input type="checkbox" name="realm_name_prefix"></label>
@@ -1158,10 +1151,10 @@
         <div class="box" id="cfg-sec-log">
           <header><h3>日志</h3></header>
           <div class="pad">
-            <label class="switch"><span class="lb">记录调用来源（客户端 IP / User-Agent）</span>
+            <label class="switch"><span class="lb">记录调用来源（客户端 IP / User-Agent） <span class="tag ok sm">即时生效</span></span>
               <input type="checkbox" name="request_client_info"></label>
             <div class="hint">开启后，「运行日志」页的请求记录会显示每次调用来自哪个 IP、用什么客户端；
-              关闭则归档与面板都不再出现来源信息。改动即时生效，无需重启。</div>
+              关闭则归档与面板都不再出现来源信息。无需重启。</div>
             <div class="hint mt-2">归档开关、保留天数与容量上限（<code>logging.request_archive_*</code>）需手工编辑配置文件。</div>
           </div>
         </div>
