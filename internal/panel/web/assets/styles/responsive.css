@@ -104,7 +104,7 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
   .topbar .meta { display: none; }
   .topbar #btnRefresh { display: none; }
   .workspace-content { padding: 16px 10px 32px; }
-  .subnav { min-height: 44px; }
+  .subnav { top: 58px; min-height: 44px; }
   .subnav-link { min-height: 44px; }
   .ledger-intro { display: block; margin-bottom: 18px; padding-bottom: 14px; }
   .ledger-intro h1 { font-size: 23px; }
