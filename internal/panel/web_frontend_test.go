@@ -316,9 +316,9 @@ func TestWebV7RealmColorsAndAccountLayout(t *testing.T) {
 	tokens := read("styles/tokens.css")
 	for _, want := range []string{
 		"--realm-cn: #4d6873;",
-		"--realm-global: #8f3e20;",
+		"--realm-global: #6a5a8c;",
 		"--realm-cn: #9dbac4;",
-		"--realm-global: #e6a27b;",
+		"--realm-global: #b6a6d6;",
 	} {
 		if !strings.Contains(tokens, want) {
 			t.Errorf("tokens.css missing realm token %q", want)
