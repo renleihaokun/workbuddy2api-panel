@@ -31,6 +31,7 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
   .workspace-link { width: 44px; min-height: 44px; padding: 0; gap: 0; justify-content: center; }
   .workspace-link .ws-ico { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; }
   .workspace-link .ws-ico svg { width: 18px; height: 18px; }
+  .workspace-link .ws-badge { position: absolute; top: 4px; right: 2px; min-width: 16px; height: 16px; margin: 0; padding: 0 4px; font-size: 10px; }
   .sig { width: 100%; }
   .nav-status { display: flex; align-items: center; justify-content: center; width: 44px; min-height: 44px; padding: 0; }
   .nav-status .row { justify-content: center; min-height: 44px; }

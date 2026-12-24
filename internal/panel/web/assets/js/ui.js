@@ -248,12 +248,38 @@ import { icon } from './components/icons.js';
     });
   }
 
+  function initNavBadge() {
+    const link = document.querySelector('.workspace-link[data-workspace="accounts"]');
+    if (!link) return;
+    const update = d => {
+      const n = (Number(d && d.needs_relogin) || 0) + (Number(d && d.disabled) || 0);
+      let badge = link.querySelector('.ws-badge');
+      if (n > 0) {
+        if (!badge) {
+          badge = document.createElement('span');
+          badge.className = 'ws-badge';
+          link.appendChild(badge);
+        }
+        badge.textContent = String(n);
+        link.setAttribute('aria-label', '账号，' + n + ' 项需要处理');
+        link.title = '账号，' + n + ' 项需要处理';
+      } else {
+        if (badge) badge.remove();
+        link.removeAttribute('aria-label');
+        link.title = '账号';
+      }
+    };
+    window.addEventListener('wb:overview', ev => update(ev.detail || {}));
+    if (window.WBOverview) update(window.WBOverview);
+  }
+
   function init() {
     initNav();
     initAccountDrawer();
     initMobileLabels();
     initHeaderHints();
     initWorkspaceIcons();
+    initNavBadge();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
   else init();
