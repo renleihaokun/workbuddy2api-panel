@@ -10,6 +10,7 @@ const REPO_ROOT = path.resolve(HERE, '..', '..');
 const WEB_ROOT = path.join(REPO_ROOT, 'internal', 'panel', 'web');
 const ASSET_ROOT = path.join(WEB_ROOT, 'assets');
 const INDEX_FILE = path.join(WEB_ROOT, 'index.html');
+const CHECK_FILE = path.join(HERE, 'check.js');
 const FIXTURE_ROOT = path.join(HERE, 'fixtures');
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT || 7999);
@@ -80,7 +81,18 @@ function serveIndex(res) {
     send(res, 500, 'preview: cannot read index.html\n');
     return;
   }
+  const tag = '<script src="/__preview/check.js"></script>';
+  html = html.includes('</body>') ? html.replace('</body>', tag + '\n</body>') : html + tag;
   send(res, 200, html, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+}
+
+function serveCheck(res) {
+  try {
+    const js = fs.readFileSync(CHECK_FILE);
+    send(res, 200, js, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
+  } catch {
+    send(res, 404, 'preview: check.js not found\n');
+  }
 }
 
 function serveAsset(res, relRaw) {
@@ -163,6 +175,10 @@ const server = http.createServer((req, res) => {
       return;
     }
     serveIndex(res);
+    return;
+  }
+  if (req.method === 'GET' && pathname === '/__preview/check.js') {
+    serveCheck(res);
     return;
   }
   if (req.method === 'GET' && pathname.startsWith('/panel/assets/')) {
