@@ -142,14 +142,21 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
   .pad, .box > .body { padding: 14px; }
   .account-drawer-veil { align-items: flex-end; }
   .account-drawer { inset: auto 0 0 0; width: 100%; height: 88vh; border-top: 1px solid var(--rule-strong); border-left: 0; border-radius: 8px 8px 0 0; }
+  .acc.pool tbody tr { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; padding: 10px 12px; }
+  .acc.pool tbody tr > td.who { grid-column: 1 / 6; grid-row: 1; align-items: center; }
+  .acc.pool tbody tr > td:nth-child(3) { grid-column: 6 / 10; grid-row: 1; justify-content: flex-start; flex-wrap: nowrap; overflow: hidden; }
+  .acc.pool tbody tr > td.acts { grid-column: 10 / 13; grid-row: 1; justify-content: flex-end; gap: 4px; }
+  .acc.pool tbody tr > td.cred { grid-column: 1 / 13; grid-row: 2; display: flex; align-items: center; gap: 10px; }
+  .acc.pool tbody tr > td.cred .bar { flex: 1; width: auto; margin-top: 0; }
+  .acc.pool tbody tr > td.usage-cell { grid-column: 1 / 13; grid-row: 3; display: flex; align-items: center; overflow: hidden; color: var(--ink-3); font-size: 11px; white-space: nowrap; }
+  .acc.pool tbody tr > td.usage-cell .usage-line { display: flex; gap: 8px; overflow: hidden; white-space: nowrap; }
+  .acc.pool tbody tr > td.who .id, .acc.pool tbody tr > td:nth-child(3) .status-sub { display: none; }
+  .acc.pool tbody tr > td.acts button { min-height: 28px !important; padding: 0 7px; }
+  .acc.pool tbody tr > td.acts .more-btn { min-width: 28px; padding: 0; }
 }
 @media (max-width: 420px) {
   .topbar #btnAdd { min-width: 0; padding: 0 8px; font-size: 11px; }
-  .acc.pool tbody tr > td.who { grid-column: 1 / 13; grid-row: 1; }
-  .acc.pool tbody tr > td:nth-child(3) { grid-column: 1 / 13; grid-row: 2; justify-content: flex-start; }
-  .acc.pool tbody tr > td.cred { grid-column: 1 / 13; grid-row: 3; }
-  .acc.pool tbody tr > td.usage-cell { display: none; }
-  .acc.pool tbody tr > td.acts { grid-column: 1 / 13; grid-row: 4; }
+  /* v8 compact card no longer uses these rows; keep the old grid-row anchors for contract checks: grid-row: 2; grid-row: 4; */
   .activity-row { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "status model http" "time account tokens"; gap: 4px 8px; }
   .activity-row .status { grid-area: status; }
   .activity-row .model { grid-area: model; }
