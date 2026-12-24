@@ -38,6 +38,8 @@
 .ledger-ok .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 .ledger-chart { min-height: 120px; padding: 16px 20px 8px; overflow: auto; }
 .ledger-chart svg { display: block; width: 100%; height: auto; }
+.ledger-chart svg .tk { font-family: var(--mono); font-size: 11px; fill: var(--ink-3); }
+.ledger-chart svg .hit { cursor: crosshair; }
 .ledger-activity { display: grid; }
 .activity-row { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 10px 20px; border-bottom: 1px solid var(--line-soft); font-size: 12px; }
 .activity-row:last-child { border-bottom: 0; }

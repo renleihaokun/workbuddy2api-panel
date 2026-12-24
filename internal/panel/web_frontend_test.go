@@ -251,7 +251,7 @@ func TestNewPanelJSSyntax(t *testing.T) {
 		"app.js", "routes.js", "overview.js", "ui.js", "controls.js", "theme-init.js",
 		"core/dom.js", "core/format.js", "core/router.js", "core/api.js", "components/toast.js",
 		"components/shell.js", "components/state.js", "components/icons.js", "pages/overview.js", "pages/accounts.js",
-		"pages/observability.js", "pages/system.js", "charts/trend.js",
+		"pages/observability.js", "pages/system.js", "charts/trend.js", "charts/axis.js",
 	}
 	for _, name := range files {
 		path := filepath.Join("web", "assets", "js", name)
