@@ -13,6 +13,13 @@
 #view-accounts .stats .k { color: var(--ink-2); font-family: var(--sans); font-size: 12px; letter-spacing: 0; text-transform: none; }
 #view-accounts .stats .v { font-size: 28px; }
 #view-accounts .stats .s { font-size: 12px; }
+body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
+.acct-bar.acct-fbar { gap: 8px; padding: 10px 18px; }
+.acct-bar.acct-fbar #accQ { flex: 1 1 180px; min-width: 140px; max-width: 260px; }
+.acct-bar.acct-fbar > select { min-width: 112px; max-width: 150px; }
+.acct-bar .acct-actions { flex-wrap: nowrap; }
+.acct-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--rule); background: var(--paper-2); }
+.acct-footer select { min-width: 118px; }
 .metric { min-width: 0; padding: 15px 16px; border-right: 1px solid var(--rule); }
 .metric:last-child { border-right: 0; }
 .metric-label { color: var(--ink-3); font-size: 9px; letter-spacing: .08em; text-transform: uppercase; }

@@ -184,24 +184,12 @@
         </header>
         <!-- 账号池工具栏：先分域筛选，再放全池动作。按钮从 header 移到这里，
              1024 下 header 不再被 7 个按钮挤成两行；域筛选只影响账号列表，不影响顶部 KPI。 -->
-        <div class="acct-bar">
+        <div class="acct-bar acct-fbar" id="accFilterBar">
           <span class="vtabs" id="accRealmTabs" role="group" aria-label="按域查看账号">
             <button type="button" data-realm="" class="on" aria-pressed="true" aria-controls="accBody" title="CN / Global 双栏同时显示">全部<span class="cnt" id="accCntAll"></span></button>
             <button type="button" data-realm="cn" aria-pressed="false" aria-controls="accBody" title="只看国内版账号；签到 / 旅行 / 补偿仅 CN 适用">CN<span class="cnt" id="accCntCn"></span></button>
             <button type="button" data-realm="global" aria-pressed="false" aria-controls="accBody" title="只看国际版账号；国际版无 CN 签到 / 旅行 / 补偿">Global<span class="cnt" id="accCntGl"></span></button>
           </span>
-          <div class="acct-actions">
-            <button class="xs" id="btnRemarks" title="编辑本机账号备注（只存 localStorage，不写回服务器）">备注</button>
-            <button class="xs" id="btnAccBatch" aria-haspopup="menu" aria-expanded="false" title="打开批量账号操作">批量操作</button>
-            <button class="xs batch-secondary" id="btnCompCheck" title="串行检查全池 CN 个人号是否有待领官方补偿（国际版 / 企业版无补偿体系）">检查补偿</button>
-            <button class="xs batch-secondary" id="btnNickSync" title="串行同步账号昵称（CN + Global，跳过 24h 内已同步过的账号）">同步昵称</button>
-            <button class="xs batch-secondary" id="btnCheckinAll" title="CN 账号签到；国际版无签到体系，自动跳过（串行防探测）">全部签到</button>
-            <button class="xs batch-secondary" id="btnTravelAll" title="CN 账号猫猫旅行巡检；国际版自动跳过（串行防探测）">旅行巡检</button>
-            <button class="xs batch-secondary" id="btnActivityAll" title="CN 与 Global 账号都会上报（串行防探测）">活跃上报</button>
-            <button class="xs batch-secondary" id="btnKeepaliveAll" title="全池 token 保活，含国际版（仅刷临期，串行）">全部保活</button>
-          </div>
-        </div>
-        <div class="fbar acct-fbar" id="accFilterBar">
           <input id="accQ" type="search" placeholder="搜索昵称 / 备注 / UID / 原因" aria-label="搜索账号">
           <select id="accStatus" aria-label="按状态筛选">
             <option value="">全部状态</option>
@@ -222,22 +210,33 @@
             <option value="usage_desc">窗口用量 高→低</option>
             <option value="success_desc">最近成功 新→旧</option>
           </select>
-          <select id="accPageSize" aria-label="每栏显示条数">
-            <option value="25">每栏 25 条</option>
-            <option value="50" selected>每栏 50 条</option>
-            <option value="100">每栏 100 条</option>
-            <option value="0">显示全部</option>
-          </select>
-          <span class="fbar-end">
-            <button type="button" class="xs ghost" id="accReset">重置</button>
-            <button type="button" class="xs" id="btnAccDense" aria-pressed="false" title="切换紧凑行高以同屏查看更多账号">紧凑</button>
-            <button type="button" class="xs" id="btnAccPause" aria-pressed="false" title="暂停/恢复 5 秒自动刷新，操作大批账号时防跳动">自动刷新：开</button>
-          </span>
+          <button type="button" class="xs ghost" id="accReset">重置</button>
+          <div class="acct-actions">
+            <button class="xs" id="btnAccDense" aria-pressed="false" title="切换紧凑行高以同屏查看更多账号">紧凑</button>
+            <button class="xs" id="btnAccPause" aria-pressed="false" title="暂停/恢复 5 秒自动刷新，操作大批账号时防跳动">自动刷新：开</button>
+            <button class="xs" id="btnAccBatch" aria-haspopup="menu" aria-expanded="false" title="打开批量账号操作">批量操作▾</button>
+            <button class="xs" id="btnRemarks" title="编辑本机账号备注（只存 localStorage，不写回服务器）">备注</button>
+            <button class="xs batch-secondary" id="btnCompCheck" title="串行检查全池 CN 个人号是否有待领官方补偿（国际版 / 企业版无补偿体系）">检查补偿</button>
+            <button class="xs batch-secondary" id="btnNickSync" title="串行同步账号昵称（CN + Global，跳过 24h 内已同步过的账号）">同步昵称</button>
+            <button class="xs batch-secondary" id="btnCheckinAll" title="CN 账号签到；国际版无签到体系，自动跳过（串行防探测）">全部签到</button>
+            <button class="xs batch-secondary" id="btnTravelAll" title="CN 账号猫猫旅行巡检；国际版自动跳过（串行防探测）">旅行巡检</button>
+            <button class="xs batch-secondary" id="btnActivityAll" title="CN 与 Global 账号都会上报（串行防探测）">活跃上报</button>
+            <button class="xs batch-secondary" id="btnKeepaliveAll" title="全池 token 保活，含国际版（仅刷临期，串行）">全部保活</button>
+          </div>
         </div>
         <!-- 账号池：CN / Global 各一栏，各自独立滚动。每栏 5 个数据列，
              「成功/失败、最近成功」收进账号副行，「在途」收进状态格，操作列只留
              一个主操作 + ⋯ 菜单，保证 1440 宽下两栏都不横向滚动。 -->
         <div id="accBody" class="acct-split" role="region" aria-label="账号池"></div>
+        <div class="acct-footer">
+          <span class="note">每栏显示</span>
+          <select id="accPageSize" aria-label="每栏显示条数">
+            <option value="25">25 条</option>
+            <option value="50" selected>50 条</option>
+            <option value="100">100 条</option>
+            <option value="0">显示全部</option>
+          </select>
+        </div>
       </div>
 
       <div class="box">
