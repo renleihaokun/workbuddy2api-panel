@@ -1594,7 +1594,7 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
     '<td class="mark" aria-hidden="true"><i></i></td>' +
     // 名字单独包一层 .nm-text：省略号只作用于名字，realm 徽标固定不收缩——
     // 否则长邮箱名会把徽标一起裁掉（2026-11-06 面板截图反馈）。
-    '<td class="who"><div class="nm"><span class="nm-text" title="' + esc(s.nickname || '') + '">' + remarkName(uid, esc(dispName)) + '</span>' + realmTag(acctRealm(s)) + (s.enterprise ? '<span class="realm-tag realm-enterprise">企业版</span>' : '') + '</div><div class="id" title="' + esc(subTitle) + '">' + esc(subLine) + '</div></td>' +
+    '<td class="who"><div class="nm"><button type="button" class="nm-text link-btn" data-a="detail" data-u="' + esc(uid) + '" title="' + esc(s.nickname || '') + '">' + remarkName(uid, esc(dispName)) + '</button>' + realmTag(acctRealm(s)) + (s.enterprise ? '<span class="realm-tag realm-enterprise">企业版</span>' : '') + '</div><div class="id" title="' + esc(subTitle) + '">' + esc(subLine) + '</div></td>' +
     '<td class="status-cell" title="' + esc(statusTitle) + '">' + tag + secondaryTag +
       '<div class="status-sub">' + esc(subText) + '</div></td>' +
     '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
@@ -1963,6 +1963,7 @@ $('accBody').addEventListener('click', async ev => {
   const b = ev.target.closest('button[data-a]');
   if (!b) return;
   const u = b.dataset.u, a = b.dataset.a;
+  if (a === 'detail') return;
   if (a === 'add') { openAdd(b.dataset.realm || ''); return; }
   if (a === 'relogin') { openRelogin(u); return; }
   if (a === 'more') { openAccountMenu(b, u); return; }

@@ -77,6 +77,7 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
   .acct-pane .tbl-wrap.acct-tall { max-height: none; overflow: visible; }
   .acc.pool thead { display: none; }
   .acc.pool tbody tr { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 7px 8px; padding: 13px 14px; border-bottom: 1px solid var(--rule); }
+  .acc.pool tbody tr::after { display: none; }
   .acc.pool tbody tr:hover { background: transparent; }
   .acc.pool tbody tr > td { display: flex; align-items: center; gap: 6px; padding: 0; border: 0; min-width: 0; }
   .acc.pool tbody tr > td.mark { display: none; }

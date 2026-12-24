@@ -146,6 +146,13 @@ import { icon } from './components/icons.js';
     const body = $('accBody');
     if (!body) return;
     body.addEventListener('click', ev => {
+      const detail = ev.target.closest('[data-a="detail"]');
+      if (detail) {
+        const tr = detail.closest('tr[data-uid]');
+        const uid = detail.dataset.u || (tr && tr.dataset.uid) || '';
+        if (uid) openDrawer(uid);
+        return;
+      }
       if (ev.target.closest('button,a,input,select,textarea')) return;
       const tr = ev.target.closest('tr[data-uid]');
       if (tr) openDrawer(tr.dataset.uid);
