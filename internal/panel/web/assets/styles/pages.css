@@ -20,6 +20,7 @@ body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
 .acct-bar .acct-actions { flex-wrap: nowrap; }
 .acct-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--rule); background: var(--paper-2); }
 .acct-footer select { min-width: 118px; }
+.auto-note { white-space: nowrap; }
 .metric { min-width: 0; padding: 15px 16px; border-right: 1px solid var(--rule); }
 .metric:last-child { border-right: 0; }
 .metric-label { color: var(--ink-3); font-size: 9px; letter-spacing: .08em; text-transform: uppercase; }

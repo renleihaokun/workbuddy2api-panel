@@ -55,7 +55,7 @@ let reloginUID = null;
 let refTimer = null;
 let authed = false, lastRefreshAt = 0, overviewLoadedAt = 0;
 let overviewInFlight = false, logsInFlight = false, queueInFlight = false, channelInFlight = false;
-let reqFetchSeq = 0, logFetchSeq = 0, creditFetchSeq = 0;
+let reqFetchSeq = 0, logFetchSeq = 0, creditFetchSeq = 0, reqUpdatedAt = 0, logUpdatedAt = 0;
 let acctMenuCloseHooked = false;
 /* 视图级筛选状态（模块级声明放在文件顶部，避免顶层 go() 早于声明执行时踩 TDZ）。 */
 let mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'usage' };
@@ -991,7 +991,7 @@ function syncAcctViewControls() {
   if ($('btnAccPause')) {
     $('btnAccPause').classList.toggle('on', !!acctAutoPaused);
     $('btnAccPause').setAttribute('aria-pressed', acctAutoPaused ? 'true' : 'false');
-    $('btnAccPause').textContent = acctAutoPaused ? '自动刷新：停' : '自动刷新：开';
+    $('btnAccPause').textContent = acctAutoPaused ? '‖ 已暂停' : '● 实时';
   }
 }
 function resetAcctViewFilters() {
@@ -1076,6 +1076,7 @@ function resetAcctViewFilters() {
     $('btnAccPause').addEventListener('click', () => {
       acctAutoPaused = !acctAutoPaused;
       syncAcctViewControls();
+      syncAutoUpdatedNotes();
       if (!acctAutoPaused && typeof loadOverview === 'function') loadOverview(true);
     });
   }
@@ -1742,6 +1743,7 @@ async function loadOverview(opts) {
     overviewData = d;
     if (typeof window !== 'undefined') window.WBOverview = d;
     overviewLoadedAt = Date.now();
+    syncAutoUpdatedNotes();
     if (typeof window !== 'undefined' && window.dispatchEvent) {
       window.dispatchEvent(new CustomEvent('wb:overview', { detail: d }));
     }
@@ -3790,14 +3792,28 @@ function syncLogPauseButtons() {
   if ($('btnReqPause')) {
     $('btnReqPause').classList.toggle('on', reqAutoPaused);
     $('btnReqPause').setAttribute('aria-pressed', reqAutoPaused ? 'true' : 'false');
-    $('btnReqPause').textContent = reqAutoPaused ? '自动刷新：停' : '自动刷新：开';
+    $('btnReqPause').textContent = reqAutoPaused ? '‖ 已暂停' : '● 实时';
   }
   if ($('btnLogPause')) {
     $('btnLogPause').classList.toggle('on', logAutoPaused);
     $('btnLogPause').setAttribute('aria-pressed', logAutoPaused ? 'true' : 'false');
-    $('btnLogPause').textContent = logAutoPaused ? '自动刷新：停' : '自动刷新：开';
+    $('btnLogPause').textContent = logAutoPaused ? '‖ 已暂停' : '● 实时';
   }
 }
+function autoUpdatedText(ts) {
+  if (!ts) return '—';
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  return sec < 60 ? sec + ' 秒前更新' : Math.floor(sec / 60) + ' 分钟前更新';
+}
+function syncAutoUpdatedNotes() {
+  if ($('accUpdated')) $('accUpdated').textContent = autoUpdatedText(overviewLoadedAt);
+  if ($('reqUpdated')) $('reqUpdated').textContent = autoUpdatedText(reqUpdatedAt);
+  if ($('logUpdated')) $('logUpdated').textContent = autoUpdatedText(logUpdatedAt);
+}
+setInterval(() => { if (!document.hidden) syncAutoUpdatedNotes(); }, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncAutoUpdatedNotes(); });
+syncAutoUpdatedNotes();
+
 if ($('btnReqPause')) $('btnReqPause').onclick = () => {
   reqAutoPaused = !reqAutoPaused;
   syncLogPauseButtons();
@@ -3844,6 +3860,7 @@ async function loadServiceLogs(opts) {
   if (lvl) q.set('level', lvl);
   const d = await api('logs' + (q.toString() ? '?' + q.toString() : ''));
   if (seq !== logFetchSeq) return;
+  logUpdatedAt = Date.now();
   const entries = d.entries || [];
   box.innerHTML = entries.length
     ? entries.map(e => {
@@ -3911,6 +3928,7 @@ async function loadReqLogs(opts) {
     warmReqKeys(),
   ]);
   if (seq !== reqFetchSeq) return;
+  reqUpdatedAt = Date.now();
   const archiveOn = !!(metrics && metrics.archive && metrics.archive.enabled);
   reqArchiveOn = archiveOn;
   if (archiveOn) {

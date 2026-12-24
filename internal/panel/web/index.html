@@ -213,7 +213,8 @@
           <button type="button" class="xs ghost" id="accReset">重置</button>
           <div class="acct-actions">
             <button class="xs" id="btnAccDense" aria-pressed="false" title="切换紧凑行高以同屏查看更多账号">紧凑</button>
-            <button class="xs" id="btnAccPause" aria-pressed="false" title="暂停/恢复 5 秒自动刷新，操作大批账号时防跳动">自动刷新：开</button>
+            <button class="xs" id="btnAccPause" aria-pressed="false" title="暂停/恢复 5 秒自动刷新，操作大批账号时防跳动">● 实时</button>
+            <span class="note auto-note" id="accUpdated">—</span>
             <button class="xs" id="btnAccBatch" aria-haspopup="menu" aria-expanded="false" title="打开批量账号操作">批量操作▾</button>
             <button class="xs" id="btnRemarks" title="编辑本机账号备注（只存 localStorage，不写回服务器）">备注</button>
             <button class="xs batch-secondary" id="btnCompCheck" title="串行检查全池 CN 个人号是否有待领官方补偿（国际版 / 企业版无补偿体系）">检查补偿</button>
@@ -724,7 +725,8 @@
         <header>
           <h3>请求记录 <span class="hint" title="回环反代时来源 IP 取 X-Real-IP / X-Forwarded-For 首段；非回环直连回落 TCP 对端。该 IP 只进本地日志，不会传给上游。点击任意行可展开完整取证详情。">来源 IP / User-Agent · 点击行看详情</span></h3>
           <span class="grow"></span>
-          <button type="button" class="xs" id="btnReqPause" aria-pressed="false" title="暂停/恢复 5 秒自动刷新（翻页、展开详情或选中文本时自动暂停）">自动刷新：开</button>
+          <button type="button" class="xs" id="btnReqPause" aria-pressed="false" title="暂停/恢复 5 秒自动刷新（翻页、展开详情或选中文本时自动暂停）">● 实时</button>
+          <span class="note auto-note" id="reqUpdated">—</span>
         </header>
         <div class="box-sub"><span id="reqSummary">—</span><span id="reqNote">—</span></div>
         <div class="fbar" id="reqFilter">
@@ -778,7 +780,8 @@
             <button class="xs chip" data-ch="sys" aria-pressed="false">系统</button>
           </span>
           <span class="note" id="logNote">每频道最近 500 行</span>
-          <button class="xs" id="btnLogPause" aria-pressed="false">自动刷新：开</button>
+          <button class="xs" id="btnLogPause" aria-pressed="false">● 实时</button>
+          <span class="note auto-note" id="logUpdated">—</span>
           <button class="xs" id="btnLogPin">自动滚动：开</button>
         </header>
         <div class="fbar" id="logFilterBar">
