@@ -233,12 +233,6 @@ html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *
   color: var(--ink-3); font-size: var(--fs-kicker); font-family: var(--mono);
 }
 .nav ul { list-style: none; padding: 10px 10px 12px; flex: 1; }
-/* 导航分组标签：把 7 个视图切成「观测 / 运行 / 系统」三段，扫读更快 */
-.nav-sec {
-  padding: 16px 10px 6px; font-size: var(--fs-kicker); font-weight: 600;
-  letter-spacing: .1em; color: var(--ink-3); list-style: none;
-  user-select: none; animation: none;
-}
 .nav ul > li:first-child.nav-sec { padding-top: 2px; }
 .nav ul li { animation: navIn 240ms var(--ease) both; }
 @keyframes navIn { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
@@ -1563,7 +1557,6 @@ body[data-view="config"] #toasts { bottom: 84px; }
   .mdv-detail { min-width: 0; }
   .mdv-back { display: none; margin-bottom: 10px; }
   .mdv-empty { padding: 26px var(--pad-x); color: var(--ink-3); text-align: center; }
-  .mdv-moved { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: -6px 0 14px; }
 
   /* 详情：模型概览 */
   .mdv-model-hd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1946,7 +1939,6 @@ body[data-view="config"] #toasts { bottom: 84px; }
 .txt-bad { color: var(--bad); }
 .fw-600 { font-weight: 600; }
 .nowrap { white-space: nowrap; }
-.sep-dim { color: var(--ink-3); }
 .help { cursor: help; }
 .price-was { color: var(--ink-3); font-size: var(--fs-label); }
 .sub-note { display: block; margin-top: 3px; font-size: var(--fs-label); color: var(--ink-3); }
@@ -1959,8 +1951,6 @@ body[data-view="config"] #toasts { bottom: 84px; }
 .cache-hi { color: var(--ok); }
 .cache-mid { color: var(--warn); }
 .cache-lo { color: var(--bad); }
-/* 模型表第二行：展示名 + 能力标签同排，把原来的三行标题区压成两行 */
-.model-sub { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
 .model-sub .id { margin-top: 0; min-width: 0; }
 /* 到期提醒色点 */
 .exp-dot.ok { background: var(--ok); }
