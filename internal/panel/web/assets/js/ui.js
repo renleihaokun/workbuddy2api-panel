@@ -36,9 +36,9 @@ import { ago, fmtCompact } from './core/format.js';
     const buckets = Array.isArray(s.credits_expiry_buckets) ? s.credits_expiry_buckets : [];
     const costs = Array.isArray(s.model_costs) ? s.model_costs : [];
     const actions = [];
-    if (s.needs_relogin || s.refresh_token_dead) actions.push(['relogin', '重新登录', 'primary']);
-    if (s.disabled) actions.push(['revive', '解冻', 'primary']);
-    else if (s.paused) actions.push(['resume', '恢复选号', 'primary']);
+    if (s.needs_relogin || s.refresh_token_dead) actions.push(['relogin', '重新登录', 'soft']);
+    if (s.disabled) actions.push(['revive', '解冻', 'soft']);
+    else if (s.paused) actions.push(['resume', '恢复选号', 'soft']);
     else {
       if (s.realm !== 'global' && !s.enterprise) actions.push(['checkin', s.checkin_done ? '已签到' : '签到', '']);
       actions.push(['balance', s.enterprise ? '刷新额度' : '刷新余额', '']);

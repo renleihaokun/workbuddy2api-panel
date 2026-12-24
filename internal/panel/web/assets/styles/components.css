@@ -104,6 +104,9 @@ button:not(.action-link):not(.tab):not(.subnav-link):not(.workspace-link):not(.h
 button:not(.action-link):not(.tab):not(.subnav-link):not(.workspace-link):not(.heat-cell):hover { color: var(--ink); border-color: var(--rule-strong); background: var(--paper-2); }
 button.primary { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 button.primary:hover { color: var(--accent-ink); background: var(--accent-strong); border-color: var(--accent-strong); }
+button.soft, button.soft:not(.action-link):not(.tab):not(.subnav-link):not(.workspace-link):not(.heat-cell) { color: var(--accent-strong); background: var(--accent-soft); border-color: var(--accent); }
+button.soft:hover, button.soft:not(.action-link):not(.tab):not(.subnav-link):not(.workspace-link):not(.heat-cell):hover { color: var(--accent-strong); background: color-mix(in srgb, var(--accent-soft) 76%, var(--accent) 24%); border-color: var(--accent-strong); }
+button.soft[disabled] { opacity: .65; cursor: not-allowed; }
 button.ghost { background: transparent; }
 button.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, var(--rule)); }
 button.xs { min-height: 28px; padding: 0 8px; font-size: 11px; }

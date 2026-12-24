@@ -1581,17 +1581,17 @@ function acctRowHtml(s, nameCounts, now, maxCred) {
 function acctPrimaryAction(s, now) {
   if (!s) return null;
   if (s.needs_relogin || s.refresh_token_dead) {
-    return { a: 'relogin', label: '重登', cls: 'primary',
+    return { a: 'relogin', label: '重登', cls: 'soft',
       title: '重新扫码登录该账号：凭证就地更新，保留 device_token' };
   }
   if (s.disabled) {
-    return { a: 'revive', label: '解冻', cls: 'primary', title: '解冻，恢复参与选号' };
+    return { a: 'revive', label: '解冻', cls: 'soft', title: '解冻，恢复参与选号' };
   }
   if (s.paused) {
-    return { a: 'resume', label: '恢复', cls: 'primary', title: '恢复选号' };
+    return { a: 'resume', label: '恢复', cls: 'soft', title: '恢复选号' };
   }
   if (acctCoolInfo(s, now).sec > 0) {
-    return { a: 'revive', label: '解冻', cls: 'primary', title: '解冻，恢复参与选号' };
+    return { a: 'revive', label: '解冻', cls: 'soft', title: '解冻，恢复参与选号' };
   }
   if (!s.enterprise && acctRealm(s) === 'cn') {
     return { a: 'checkin', label: s.checkin_done ? '已签' : '签到', cls: 'ghost',
