@@ -97,6 +97,17 @@
     };
   }
 
+  function collectMissingTogglePressed() {
+    const out = [];
+    const selector = '.vtabs button, .seg button, .tabs button, .chip, button[aria-pressed]';
+    for (const btn of document.querySelectorAll(selector)) {
+      if (!isVisible(btn) || btn.hasAttribute('aria-pressed')) continue;
+      out.push(selectorFor(btn));
+      if (out.length >= 10) break;
+    }
+    return out;
+  }
+
   function collectUnlabeledButtons() {
     const out = [];
     for (const btn of document.querySelectorAll('button')) {
@@ -114,8 +125,9 @@
   function runChecks() {
     const overflow = collectOverflow();
     const unlabeledButtons = collectUnlabeledButtons();
+    const missingTogglePressed = collectMissingTogglePressed();
     const report = {
-      ok: !overflow.overflow && overflow.offenders.length === 0 && unlabeledButtons.length === 0 && errors.length === 0,
+      ok: !overflow.overflow && overflow.offenders.length === 0 && unlabeledButtons.length === 0 && missingTogglePressed.length === 0 && errors.length === 0,
       url: location.href,
       viewport: { width: window.innerWidth, height: window.innerHeight },
       theme: document.documentElement.getAttribute('data-theme') || 'auto',
@@ -123,6 +135,7 @@
       scrollWidth: overflow.scrollWidth,
       offenders: overflow.offenders,
       unlabeledButtons,
+      missingTogglePressed,
       errors: errors.slice(0, 10),
     };
     let pre = document.getElementById('__preview_report');

@@ -26,7 +26,7 @@
 :root:not([data-theme]),
 [data-theme="light"] {
   color-scheme: light;
-  --canvas: #f3eee5;
+  --canvas: #f7f2ea;
   --paper: #fbf8f2;
   --paper-2: #f6f0e6;
   --paper-3: #eee6d9;
@@ -41,7 +41,7 @@
   --accent-ring: rgba(180, 81, 43, .24);
   --ok: #376b4b;
   --ok-soft: rgba(55, 107, 75, .10);
-  --warn: #9b651d;
+  --warn: #98611b;
   --warn-soft: rgba(155, 101, 29, .10);
   --bad: #a53b33;
   --bad-soft: rgba(165, 59, 51, .09);

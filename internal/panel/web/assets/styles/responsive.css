@@ -52,6 +52,8 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
 @media (max-width: 1000px) {
   .topbar .icon, .topbar button, .mobile-workspace-picker select { min-width: 44px; min-height: 44px; }
   .nav-auth-actions button { min-height: 44px; }
+  .vtabs button, .seg button, .tabs button, .log-tabs button, .cfg-toc-link, .mdv-item { min-height: 44px; }
+  .drawer-close { min-width: 44px; min-height: 44px; }
   .fbar button, .acct-actions button, .row-actions button, .account-drawer .drawer-actions button { min-height: 44px; }
   body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
   body.batch-menu-ready .acct-actions #btnAccBatch { display: inline-flex; }

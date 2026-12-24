@@ -229,6 +229,7 @@ function failureLine(result) {
   if (r.overflow) bits.push('横向溢出 scrollWidth=' + r.scrollWidth);
   if (r.offenders && r.offenders.length) bits.push('越界元素 ' + r.offenders.map(x => x.selector).join(', '));
   if (r.unlabeledButtons && r.unlabeledButtons.length) bits.push('无标签按钮 ' + r.unlabeledButtons.join(', '));
+  if (r.missingTogglePressed && r.missingTogglePressed.length) bits.push('缺少 aria-pressed ' + r.missingTogglePressed.join(', '));
   if (r.errors && r.errors.length) bits.push('错误 ' + r.errors.map(e => e.message).join(' | '));
   return bits.join('；') || '未知失败';
 }

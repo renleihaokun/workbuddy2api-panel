@@ -5004,7 +5004,7 @@ function openRelogin(uid) {
   startAddLogin();
 }
 function switchAddTab(tab) {
-  document.querySelectorAll('#addTabs .tab').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  document.querySelectorAll('#addTabs .tab').forEach(b => { const on = b.dataset.tab === tab; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
   $('addTabLogin').hidden = tab !== 'login';
   $('addTabImport').hidden = tab !== 'import';
 }
@@ -6522,7 +6522,7 @@ function usDimHead(dim) {
 function usTabsHtml(dims, active, counts) {
   return dims.map(([k, label]) => {
     const n = counts ? counts[k] : null;
-    return '<button data-dim="' + k + '"' + (k === active ? ' class="on"' : '') + '>' +
+    return '<button data-dim="' + k + '"' + (k === active ? ' class="on"' : '') + ' aria-pressed="' + (k === active ? 'true' : 'false') + '">' +
       esc(label) + (n == null ? '' : '<span class="cnt">' + n + '</span>') + '</button>';
   }).join('');
 }
@@ -9276,7 +9276,7 @@ function renderChannelUpstreams(d) {
   // 用户没点过 tab 时按数据自动选：有不一致先看「请求 → 实际」。
   const tab = (chUpTab === 'dist' || chUpTab === 'diff') ? chUpTab : (mismatch > 0 ? 'diff' : 'dist');
   const tabs = $('dgUpTabs');
-  if (tabs) tabs.querySelectorAll('button[data-uptab]').forEach(b => b.classList.toggle('on', b.dataset.uptab === tab));
+  if (tabs) tabs.querySelectorAll('button[data-uptab]').forEach(b => { const on = b.dataset.uptab === tab; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
   const cnt = $('dgUpDiffCnt');
   if (cnt) cnt.textContent = mismatch > 0 ? fmtTok(mismatch) : '';
 
@@ -9381,9 +9381,9 @@ function renderChannelHealth(d) {
 /* chSyncSeg 同步分段控件的选中态。 */
 function chSyncSeg() {
   const m = $('dgMeasure');
-  if (m) m.querySelectorAll('button[data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === chMeasure));
+  if (m) m.querySelectorAll('button[data-m]').forEach(b => { const on = b.dataset.m === chMeasure; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
   const mode = $('dgMode');
-  if (mode) mode.querySelectorAll('button[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === chMode));
+  if (mode) mode.querySelectorAll('button[data-mode]').forEach(b => { const on = b.dataset.mode === chMode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
 }
 
 /* chStartAuto 启动自动刷新（隐藏标签页/非本视图时跳过）。 */
