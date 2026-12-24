@@ -38,11 +38,18 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
   .nav-status .row:not(:first-child), .nav-status #navState { display: none; }
   .nav-status .pulse { width: 9px; height: 9px; }
 }
+@media (min-width: 1281px) {
+  .acct-bar.acct-fbar { flex-wrap: nowrap; }
+  .acct-bar.acct-fbar #accQ { flex: 1 1 140px; max-width: 220px; }
+  .acct-bar.acct-fbar > select { flex: 0 1 120px; min-width: 0; max-width: 120px; }
+  .acct-bar.acct-fbar .acct-actions { flex: 0 0 auto; margin-left: 0; }
+}
 @media (max-width: 1280px) {
   #usStats, #usCreditStats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #usSearchStats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #view-accounts .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   #view-accounts .stats .stat { border-right: 1px solid var(--rule); border-top: 1px solid var(--rule); }
+  #view-accounts .stats .stat:nth-child(6) { grid-column: span 2; }
   #view-accounts .stats .stat:nth-child(-n+4) { border-top: 0; }
   #view-accounts .stats .stat:nth-child(4n), #view-accounts .stats .stat:last-child { border-right: 0; }
 }
@@ -130,6 +137,8 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
   #view-accounts .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #usStats, #usSearchStats, #usCreditStats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #view-accounts .stats .stat { border-right: 0; border-top: 1px solid var(--rule); }
+  #view-accounts .stats .stat:nth-child(6) { grid-column: auto; }
+  #view-accounts .stats .stat:last-child { grid-column: 1 / -1; }
   #view-accounts .stats .stat:nth-child(-n+2) { border-top: 0; }
   #view-accounts .stats .stat:nth-child(odd) { border-right: 1px solid var(--rule); }
   .stat:nth-child(n), .kpis > *:nth-child(n) { border-right: 0; border-top: 1px solid var(--rule); }
@@ -182,6 +191,7 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
 /* Mobile top-level workspace switch: native control, no custom sheet. */
 .mobile-workspace-picker { display: none; }
 #btnAccBatch { display: none; }
+body.batch-menu-ready .acct-actions #btnAccBatch { display: inline-flex; }
 @media (max-width: 700px) {
   .mobile-workspace-picker { display: inline-flex; align-items: center; margin-left: auto; }
   .mobile-workspace-picker select {
@@ -190,5 +200,10 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnRefr
     font-family: var(--mono); font-size: 11px;
   }
   .topbar-inner > .grow { min-width: 0; }
+}
+@media (max-width: 360px) {
+  .topbar-inner { gap: 4px; padding-right: 8px; padding-left: 8px; }
+  .mobile-workspace-picker select { width: 70px; padding-right: 20px; padding-left: 7px; }
+  .topbar #btnAdd { padding: 0 6px; }
 }
 }
