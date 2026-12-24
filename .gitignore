@@ -15,6 +15,8 @@ data/
 
 # Config with secrets (use config.example.json)
 config.json
+# 预览夹具是合成数据，不含秘密，必须随仓库提交
+!/scripts/panel-preview/fixtures/config.json
 
 # 本地敏感值检查配置（含真实地址/路径，勿提交）
 scripts/check-docs.local.json

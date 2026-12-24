@@ -1,0 +1,110 @@
+{
+  "config": {
+    "listen": "127.0.0.1:7999",
+    "panel": {
+      "package_detail_limit": 12
+    },
+    "pool": {
+      "strategy": {
+        "domestic": "weighted_random",
+        "international": "weighted_random"
+      },
+      "account_order": {
+        "domestic": [],
+        "international": []
+      },
+      "max_in_flight": 8,
+      "max_in_flight_global": 4,
+      "batch_concurrency": 2,
+      "batch_delay_min_ms": 300,
+      "batch_delay_max_ms": 900,
+      "breaker_threshold": 3,
+      "degrade_threshold": 3,
+      "degrade_cooldown": "10m",
+      "degrade_cooldown_max": "2h",
+      "cost_explore_interval": "30m",
+      "credit_floor": 100,
+      "prefer_expiring": true,
+      "expiring_soon": "7d",
+      "cross_domain_fallback": true,
+      "cross_domain_model_fallback": true,
+      "batch_dead_threshold": 3,
+      "batch_dead_window": "10m",
+      "breaker_cooldown": "2m",
+      "breaker_cooldown_max": "15m",
+      "idle_weight_per_hour": 0.2,
+      "idle_weight_max": 2
+    },
+    "cooldown": {
+      "soft_rate": "30s",
+      "soft_rate_max": "5m"
+    },
+    "session_sticky": {
+      "enabled": true,
+      "ttl": "30m"
+    },
+    "upstream": {
+      "timeout_seconds": 120,
+      "header_timeout_seconds": 30,
+      "idle_timeout_seconds": 60,
+      "user_agent": "WorkBuddyPreview/1.0",
+      "client_version": "preview",
+      "cli_version": "preview",
+      "identity_mode": "default",
+      "legacy_catalog_probe": false
+    },
+    "schedule": {
+      "checkin_hours": [
+        9,
+        21
+      ],
+      "checkin_enabled": true,
+      "growth_hours": [
+        10
+      ],
+      "growth_enabled": true,
+      "travel_hours": [
+        12
+      ],
+      "travel_enabled": true,
+      "activity_hours": [
+        18
+      ],
+      "activity_enabled": true,
+      "keepalive_hours": [
+        22
+      ],
+      "keepalive_enabled": true,
+      "keepalive_renew_before": "6h",
+      "balance_refresh_enabled": true,
+      "balance_refresh_minutes": 60,
+      "task_sweep_enabled": true,
+      "task_sweep_minutes": 180,
+      "quiet_hours": "",
+      "include_disabled_in_tasks": false,
+      "jitter_minutes": 5
+    },
+    "prompt": {
+      "mode": "append",
+      "file": ""
+    },
+    "features": {
+      "sanitize_blacklist_fingerprints": true,
+      "system_as_user_fallback": true
+    },
+    "logging": {
+      "request_client_info": true
+    },
+    "models": {
+      "id_style": "realm_colon",
+      "realm_name_prefix": true
+    }
+  },
+  "path": "preview://config.json",
+  "restart_required": [
+    "listen",
+    "pool.strategy",
+    "pool.max_in_flight",
+    "upstream.timeout_seconds"
+  ]
+}
