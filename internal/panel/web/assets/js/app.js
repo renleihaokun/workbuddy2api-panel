@@ -745,7 +745,11 @@ function applyWorkspace(ws) {
   document.body.dataset.workspace = ws;
   const picker = $('mobileWorkspace');
   if (picker) picker.value = ws;
-  if ($('wsEyebrow')) $('wsEyebrow').textContent = workspaceEyebrow(ws);
+  if ($('wsEyebrow')) {
+    const eyebrow = workspaceEyebrow(ws);
+    $('wsEyebrow').textContent = eyebrow;
+    $('wsEyebrow').hidden = !eyebrow;
+  }
   renderSubnav(ws);
 }
 function loadCurrentSubview() {

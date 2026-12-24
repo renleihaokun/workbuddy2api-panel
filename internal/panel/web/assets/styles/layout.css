@@ -54,7 +54,7 @@
 }
 .topbar-inner { display: flex; align-items: center; gap: 16px; width: 100%; max-width: 1600px; height: 64px; margin: 0 auto; padding: 0 32px; }
 .page-context { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
-.page-context .eyebrow { color: var(--accent-strong); white-space: nowrap; }
+.page-context .eyebrow { color: var(--ink-3); font-family: var(--sans); font-size: 13px; font-weight: 400; letter-spacing: 0; text-transform: none; white-space: nowrap; }
 .eyebrow { color: var(--accent-strong); font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; }
 .topbar h2 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.02em; }
 .topbar .meta { padding: 3px 7px; border: 1px solid var(--rule); border-radius: 2px; color: var(--ink-3); font-size: 10px; }

@@ -12,5 +12,7 @@ export function workspaceNumber(workspace) {
 }
 
 export function workspaceEyebrow(workspace) {
-  return 'WORKSPACE ' + workspaceNumber(workspace) + ' / ' + (ENGLISH[workspace] || String(workspace).toUpperCase());
+  if (workspace === 'overview') return '';
+  const meta = workspaceMeta(workspace);
+  return meta.title + ' /';
 }
