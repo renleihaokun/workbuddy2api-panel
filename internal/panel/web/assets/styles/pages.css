@@ -87,6 +87,12 @@ body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
 .uschart-hd { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--rule); }
 .uschart-body { min-height: 220px; padding: 12px 14px; overflow: auto; }
 .uschart-body svg { display: block; width: 100%; height: auto; }
+.uschart-body svg text, .ledger-chart svg text { font: 11px var(--mono); fill: var(--ink-3); }
+.uschart-body svg .gl, .ledger-chart svg .gl, .uschart-body svg .grid, .ledger-chart svg .grid { stroke: var(--rule); }
+.uschart-body svg .ax, .ledger-chart svg .ax { stroke: var(--rule-strong); }
+.uschart-body svg .avg, .ledger-chart svg .avg { stroke: var(--ink-3); }
+.uschart-body svg [data-tip], .ledger-chart svg [data-tip] { cursor: crosshair; }
+.chart-tip, .tooltip { padding: 6px 8px; border: 1px solid var(--rule); border-radius: var(--r-sm); background: var(--paper); color: var(--ink-2); box-shadow: var(--sh-3); font: 11px/1.4 var(--mono); }
 .sav-body { display: grid; grid-template-columns: 220px minmax(0, 1fr); }
 .sav-hero { padding: 20px; border-right: 1px solid var(--rule); background: var(--paper-2); }
 .sav-num { color: var(--accent-strong); font-family: var(--mono); font-size: 30px; }
