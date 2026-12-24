@@ -886,7 +886,7 @@
           <div class="pad">
             <div class="grid2">
               <label class="fld"><span class="lb">监听地址 <span class="tag warn sm">需重启</span></span>
-                <input name="listen" placeholder=":7863" autocomplete="off" spellcheck="false">
+                <input name="listen" placeholder=":7863" autocomplete="off" spellcheck="false"></label>
               <div class="fld"><span class="lb">网关 API 密钥</span>
                 <div class="inline"><button type="button" class="xs" data-goto="keys">前往「API 密钥」管理多密钥 →</button></div>
                 <span class="hint">API 密钥已拆分为多把独立密钥管理（仅用于 <code>/v1</code> 与 <code>/status</code>），与此处配置保存互不干扰</span></div>
@@ -1058,7 +1058,7 @@
                 <input name="expiring_soon" placeholder="168h" autocomplete="off" spellcheck="false">
                 <span class="hint">窗口内有快过期批次的账号选号权重 ×3（不排序、与金额无关）；0 关闭</span></label>
               <label class="fld"><span class="lb">会话粘性 TTL <span class="tag warn sm">需重启</span></span>
-                <input name="ttl" placeholder="30m" autocomplete="off" spellcheck="false">
+                <input name="ttl" placeholder="30m" autocomplete="off" spellcheck="false"></label>
               <label class="fld"><span class="lb">批量掉号闸门阈值</span>
                 <input name="batch_dead_threshold" type="number" min="0" placeholder="3">
                 <span class="hint">窗口内判死 N 个号暂停定时任务，0 关闭</span></label>
@@ -1081,11 +1081,11 @@
           <div class="pad">
             <div class="grid3">
               <label class="fld"><span class="lb">短请求超时 <span class="tag warn sm">需重启</span></span>
-                <input name="timeout_seconds" type="number" min="1" placeholder="120">
+                <input name="timeout_seconds" type="number" min="1" placeholder="120"></label>
               <label class="fld"><span class="lb">聊天首字节超时 <span class="tag warn sm">需重启</span></span>
-                <input name="header_timeout_seconds" type="number" min="1" placeholder="120">
+                <input name="header_timeout_seconds" type="number" min="1" placeholder="120"></label>
               <label class="fld"><span class="lb">流空闲超时 <span class="tag warn sm">需重启</span></span>
-                <input name="idle_timeout_seconds" type="number" min="1" placeholder="300">
+                <input name="idle_timeout_seconds" type="number" min="1" placeholder="300"></label>
             </div>
             <div class="hr"></div>
             <div class="grid2">
@@ -1114,9 +1114,9 @@
                   <option value="custom">custom — 网关自有提示词（避免指纹误报）</option>
                   <option value="append">append — 客户端 system 后插网关提示词（并用）</option>
                   <option value="passthrough">passthrough — 透传客户端原始 system</option>
-                </select>
+                </select></label>
               <label class="fld"><span class="lb">提示词文件路径 <span class="tag warn sm">需重启</span></span>
-                <input name="prompt_file" placeholder="留空 = 内置默认提示词" autocomplete="off" spellcheck="false">
+                <input name="prompt_file" placeholder="留空 = 内置默认提示词" autocomplete="off" spellcheck="false"></label>
             </div>
             <div class="hr"></div>
             <label class="switch"><span class="lb">出站请求指纹脱敏</span>
