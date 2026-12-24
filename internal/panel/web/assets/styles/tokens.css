@@ -1,3 +1,4 @@
+/* v8 断点：xs <= 420px；sm <= 700px；md <= 1000px；lg <= 1280px。CSS 变量不能用于 @media，因此在这里固化。 */
 @layer tokens {
 @font-face {
   font-family: "IBM Plex Sans";
@@ -97,21 +98,24 @@
   --sans: "IBM Plex Sans", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
   --mono: "IBM Plex Mono", "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
   --font-num: var(--mono);
-  --fs-kicker: 10px;
-  --fs-label: 11px;
+  --fs-kicker: 11px;
+  --fs-label: 12px;
   --fs-meta: 12px;
   --fs-ctl: 13px;
   --fs-table: 13px;
   --fs-emph: 14px;
   --fs-body: 14px;
   --fs-title: 16px;
+  --fs-box: 15px;
   --fs-dialog: 17px;
   --fs-page: 28px;
   --fs-num: 28px;
-  --fs-hero: 38px;
+  --fs-hero: 26px;
   --h-xs: 30px;
   --h-ctl: 36px;
   --h-btn: 38px;
+  --row-h: 44px;
+  --row-h-dense: 34px;
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
@@ -129,6 +133,8 @@
   --r-xl: 10px;
   --r-inner: 3px;
   --r-pill: 999px;
+  --r-box: 6px;
+  --focus-ring: 0 0 0 3px var(--accent-ring);
   --dur-1: 120ms;
   --dur-2: 180ms;
   --dur-3: 240ms;
@@ -138,6 +144,14 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
     color-scheme: dark;
+    --fs-kicker: 11px;
+    --fs-label: 12px;
+    --fs-box: 15px;
+    --fs-hero: 26px;
+    --row-h: 44px;
+    --row-h-dense: 34px;
+    --r-box: 6px;
+    --focus-ring: 0 0 0 3px var(--accent-ring);
     --canvas: #12110f;
     --paper: #1c1915;
     --paper-2: #24211b;
@@ -209,6 +223,14 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
+  --fs-kicker: 11px;
+  --fs-label: 12px;
+  --fs-box: 15px;
+  --fs-hero: 26px;
+  --row-h: 44px;
+  --row-h-dense: 34px;
+  --r-box: 6px;
+  --focus-ring: 0 0 0 3px var(--accent-ring);
   --canvas: #12110f;
   --paper: #1c1915;
   --paper-2: #24211b;
