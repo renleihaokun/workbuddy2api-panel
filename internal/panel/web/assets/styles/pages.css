@@ -76,6 +76,25 @@ body.batch-menu-ready .acct-actions .batch-secondary { display: none; }
 .mdv-body, .mdv-layout, .mdv { min-width: 0; }
 .mdv-head > header { flex-wrap: wrap; padding-top: 10px; padding-bottom: 10px; }
 .mdv-realms { border-bottom: 0; }
+.cfg-tools { min-width: 0; padding: 12px; border: 1px solid var(--rule); border-radius: var(--r-box); background: var(--paper); }
+.cfg-tools input[type="search"] { width: 100%; margin-bottom: 10px; }
+.cfg-toc { display: grid; gap: 2px; }
+.cfg-toc-link { justify-content: flex-start; width: 100%; min-height: 32px; padding: 0 8px; border: 0; border-left: 2px solid transparent; border-radius: 0; background: transparent; color: var(--ink-3); font-size: 12px; text-align: left; }
+.cfg-toc-link:hover { background: var(--paper-2); color: var(--ink); }
+.cfg-toc-link.on { border-left-color: var(--accent); background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+#view-config .cfg-tools { position: sticky; top: 132px; }
+#cfgForm .box[id^="cfg-sec-"] { scroll-margin-top: 132px; }
+@media (min-width: 1281px) {
+  #view-config { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 18px; align-items: start; }
+  #view-config .cfg-tools { grid-column: 1; }
+  #view-config #cfgForm { grid-column: 2; min-width: 0; }
+}
+@media (max-width: 1280px) {
+  #view-config .cfg-tools { position: static; margin-bottom: 16px; }
+  .cfg-toc { display: flex; gap: 4px; overflow-x: auto; }
+  .cfg-toc-link { width: auto; flex: none; border-left: 0; border-bottom: 2px solid transparent; white-space: nowrap; }
+  .cfg-toc-link.on { border-left-color: transparent; border-bottom-color: var(--accent); }
+}
 .mdv-list-title, .mdv-kv .k, .mdv-price-hd .lb { color: var(--ink-2); font-family: var(--sans); }
 .mdv-item-id, .mdv-model-id, .mdv-kv .v.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .mdv-item-top .tag { font-size: 12px; }
