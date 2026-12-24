@@ -41,8 +41,9 @@ body[data-view]:not([data-view="accounts"]):not([data-view="overview"]) #btnAdd 
   .workspace-content { padding: 20px 16px 40px; }
   .topbar-inner { padding: 0 16px; }
   .subnav { padding: 0 16px; }
-  .box > header { flex-wrap: wrap; gap: 8px; padding-top: 8px; padding-bottom: 8px; }
-  .box > header .grow { display: none; }
+  .box > header { flex-wrap: wrap; gap: 8px 12px; padding-top: 8px; padding-bottom: 8px; }
+  .box > header .grow { flex-basis: 100%; height: 0; margin: 0; }
+  .box > header .grow ~ * { margin-left: 0; }
   .box > header > .note, .box > header > .trange { margin-left: auto; }
   .acct-split { gap: 14px; padding: 0 0 8px; }
   .acct-pane { border: 1px solid var(--rule); background: var(--paper); }

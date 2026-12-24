@@ -232,10 +232,17 @@ import { ago, fmtCompact } from './core/format.js';
     new MutationObserver(collectTables).observe(document.body, { childList: true, subtree: true });
   }
 
+  function initHeaderHints() {
+    document.querySelectorAll('.box > header h3 .hint').forEach(el => {
+      if (!el.title) el.title = String(el.textContent || '').trim();
+    });
+  }
+
   function init() {
     initNav();
     initAccountDrawer();
     initMobileLabels();
+    initHeaderHints();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
   else init();

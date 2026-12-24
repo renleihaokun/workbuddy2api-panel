@@ -4,10 +4,11 @@
 }
 .box:hover { transform: none; border-color: var(--rule); box-shadow: none; }
 .box > header, .box > .box-head {
-  display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 20px; border-bottom: 1px solid var(--rule); background: var(--paper);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 52px; padding: 8px 20px; border-bottom: 1px solid var(--rule); background: var(--paper);
 }
-.box > header h3, .box h3 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.box > header h3, .box h3 { margin: 0; font-size: var(--fs-box); font-weight: 600; letter-spacing: -.01em; }
 .box > header .hint, .box-sub, .hint { color: var(--ink-3); font-size: 12px; }
+.box > header h3 .hint { max-width: 48ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .box-sub { padding: 10px 20px; border-bottom: 1px solid var(--rule); background: var(--paper-2); }
 .pad, .box > .body { padding: 20px; }
 .grow { flex: 1; }
