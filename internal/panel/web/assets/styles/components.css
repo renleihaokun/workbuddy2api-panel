@@ -113,16 +113,33 @@ button.xs { min-height: 28px; padding: 0 8px; font-size: 11px; }
 button.icon { width: 34px; min-width: 34px; padding: 0; }
 button[disabled] { opacity: .65; cursor: not-allowed; }
 button[aria-busy="true"] { cursor: progress; }
-.tag, .realm-tag, .gstat, .grp-badge, .grp-count, .ch-badge {
-  display: inline-flex; align-items: center; gap: 5px; min-height: 20px; padding: 1px 6px;
-  border: 1px solid var(--rule); border-radius: 2px; color: var(--ink-2); background: transparent;
-  font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: .01em; white-space: nowrap;
+.tag, .ch-badge {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; min-height: 20px; padding: 0 6px;
+  border: 0; border-radius: 2px; color: var(--ink-2); background: var(--paper-3);
+  font-family: var(--sans); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap;
 }
-.tag.ok, .gstat.ok, .ch-badge.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 38%, var(--rule)); background: var(--ok-soft); }
-.tag.warn, .gstat.warn, .ch-badge.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 38%, var(--rule)); background: var(--warn-soft); }
-.tag.bad, .gstat.bad, .ch-badge.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 38%, var(--rule)); background: var(--bad-soft); }
-.tag.mute { color: var(--ink-3); }
-.realm-tag { color: var(--ink-2); border-color: var(--rule); background: transparent; }
+.tag.sm { height: 18px; min-height: 18px; padding: 0 5px; font-size: 11px; }
+.tag.ok, .ch-badge.ok { color: var(--ok); background: var(--ok-soft); }
+.tag.warn, .ch-badge.warn { color: var(--warn); background: var(--warn-soft); }
+.tag.bad, .ch-badge.bad { color: var(--bad); background: var(--bad-soft); }
+.tag.info, .ch-badge.info { color: var(--info); background: var(--info-soft); }
+.tag.mute, .ch-badge.mute { color: var(--ink-3); background: var(--paper-3); }
+.realm-tag, .grp-badge {
+  display: inline-flex; align-items: center; gap: 6px; height: 20px; min-height: 20px; padding: 0 7px 0 8px;
+  border: 1px solid var(--rule); border-radius: 2px; color: var(--ink-2); background: transparent;
+  font-family: var(--sans); font-size: 11px; font-weight: 500; line-height: 1; white-space: nowrap;
+}
+.realm-tag::before, .grp-badge::before { content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
+.gstat {
+  display: inline-flex; align-items: center; gap: 5px; height: 20px; min-height: 20px; padding: 0;
+  border: 0; border-radius: 0; color: var(--ink-2); background: transparent;
+  font-family: var(--sans); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap;
+}
+.gstat i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
+.gstat.ok { color: var(--ok); }
+.gstat.warn { color: var(--warn); }
+.gstat.bad { color: var(--bad); }
+.gstat.mute { color: var(--ink-3); }
 .vtabs, .tabs, .ch-tabs, .log-tabs { display: flex; align-items: center; gap: 18px; border-bottom: 1px solid var(--rule); }
 .vtabs button, .tabs button, .ch-tabs button, .log-tabs button { position: relative; min-height: 40px; padding: 0 1px; border: 0; border-radius: 0; background: transparent; color: var(--ink-3); font-size: 13px; }
 .vtabs button:hover, .tabs button:hover, .ch-tabs button:hover, .log-tabs button:hover { background: transparent; color: var(--ink); }
@@ -168,9 +185,8 @@ table.acc, table { width: 100%; border-collapse: collapse; border-spacing: 0; }
 .acct-pane-hd::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--rule); }
 .acct-pane.grp-cn .acct-pane-hd::before { background: var(--realm-cn); }
 .acct-pane.grp-global .acct-pane-hd::before { background: var(--realm-global); }
-.grp-badge { color: var(--ink-2); border-color: var(--rule); background: transparent; }
-.grp-badge.realm-cn, .realm-tag.realm-cn { color: var(--realm-cn); border-color: color-mix(in srgb, var(--realm-cn) 38%, var(--rule)); background: var(--realm-cn-soft); }
-.grp-badge.realm-global, .realm-tag.realm-global { color: var(--realm-global); border-color: color-mix(in srgb, var(--realm-global) 38%, var(--rule)); background: var(--realm-global-soft); }
+.grp-badge.realm-cn, .realm-tag.realm-cn { color: var(--realm-cn); border-color: color-mix(in srgb, var(--realm-cn) 46%, var(--rule)); background: transparent; }
+.grp-badge.realm-global, .realm-tag.realm-global { color: var(--realm-global); border-color: color-mix(in srgb, var(--realm-global) 46%, var(--rule)); background: transparent; }
 .grp-name { color: var(--ink); font-weight: 600; font-size: 13px; }
 .grp-count, .grp-match { color: var(--ink-3); font-size: 10px; }
 .grp-stats { display: flex; gap: 5px; flex-wrap: wrap; }
