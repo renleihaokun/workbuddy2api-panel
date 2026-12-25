@@ -110,7 +110,7 @@ for (const rel of [
 ]) check(exists(rel), `文档 / 脚本入口存在：${rel}`);
 
 // 运行时目录/文件含真实凭证或临时状态：不读、不扫（既防误报也避免把 token 读进内存）。
-const SKIP_DIRS = new Set(['.git', 'node_modules', '.tmp', '.go-path', '.go-cache', 'data', 'auths', 'backups']);
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.tmp', '.release', '.go-path', '.go-cache', 'data', 'auths', 'backups']);
 const SKIP_FILES = new Set(['config.json', 'deploy-last-status']);
 
 const textFiles = [];

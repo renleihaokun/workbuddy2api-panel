@@ -203,24 +203,24 @@ sudo systemctl restart workbuddy-panel
 
 ```bash
 # 源站（应看到 X25519MLKEM768）
-./wb2api -tls-probe "$ORIGIN_HOST:31443"
+./wb2api -tls-probe "$ORIGIN_HOST:$ORIGIN_PORT"
 
 # 腾讯上游 / 公网 EdgeOne（当前预期 group=X25519，属厂商限制）
 ./wb2api -tls-probe copilot.tencent.com:443
 ./wb2api -tls-probe "$EDGE_HOST:443"
 
 # 自签源站可加 -tls-probe-insecure（只影响本次诊断）
-./wb2api -tls-probe 127.0.0.1:31443 -tls-probe-insecure
+./wb2api -tls-probe 127.0.0.1:$ORIGIN_PORT -tls-probe-insecure
 ```
 
-2026-12-07 实测：源站 nginx（OpenSSL 3.5.5）默认协商 `X25519MLKEM768`；腾讯上游和 EdgeOne 公网入口只支持 classical，指定 `X25519MLKEM768` 会握手失败。发布新版本后重跑这三条，结果写进变更记录。
+实测：源站 nginx 默认协商 `X25519MLKEM768`；腾讯上游和 EdgeOne 公网入口只支持 classical，指定 `X25519MLKEM768` 会握手失败。发布新版本后重跑这三条，结果写进变更记录；具体主机名、端口、实测日期与证书到期日随部署环境而定。
 
 ### 证书续期检查
 
-源站证书 2027-02-27 到期。续期时优先 ECDSA P-384 叶子，退路 RSA 3072；续期后检查链中**没有 ECDSA P-256 的 CA key**（Chrome 2027-03-15 起不再信任这类 CA）：
+续期时优先 ECDSA P-384 叶子，退路 RSA 3072；续期后检查链中**没有 ECDSA P-256 的 CA key**（Chrome 2027-03-15 起不再信任这类 CA）：
 
 ```bash
-sudo openssl crl2pkcs7 -nocrl -certfile /etc/ssl/oci/fullchain.pem \
+sudo openssl crl2pkcs7 -nocrl -certfile /path/to/fullchain.pem \
   | openssl pkcs7 -print_certs -text -noout \
   | grep -E 'Subject:|Public Key Algorithm|Public-Key'
 ```

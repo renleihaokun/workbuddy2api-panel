@@ -3,7 +3,7 @@
 - **日期**：2026-12-07
 - **性质**：事件快照 + 当时的决策记录。不是长期规范；现行行为以代码、`README.md`、`docs/configuration.md` 为准。
 - **重要迁移版本**：`1.38.0-panel`（控制台凭据与网关 `api_key` 解耦）。升级/回滚步骤见 [releases.md](releases.md#重要迁移版本1380-panel控制台凭据解耦)。
-- **复查**：2027-02（证书续期 / Chrome P-256 CA 截止前）、2027-H1（上游与 EdgeOne 的 PQC 支持）。
+- **复查**：证书续期前 / Chrome P-256 CA 截止前、2027-H1（上游与 EdgeOne 的 PQC 支持）。
 
 ## 1. 发生了什么
 
@@ -28,8 +28,8 @@
 | `go.mod` | `go 1.22.5` | 只换编译器不够：`go` 指令决定 `tlsmlkem` 等默认值 |
 | 上游 TLS | 腾讯系上游均 TLS 1.3，但只开 `X25519MLKEM768` 时握手失败 | 上游不支持 hybrid，短期改不了 |
 | 公网入口 | EdgeOne 443：TLS 1.3 + X25519；指定 hybrid 失败 | 公网入口 classical；腾讯路线图把 EdgeOne/CLB PQC 排在 2027 |
-| 源站 | nginx 1.28.3 / OpenSSL 3.5.5，默认协商 `X25519MLKEM768` | 源站已具备 hybrid 能力，但公网流量先到 EdgeOne |
-| 源站证书 | 叶子 ECDSA P-256，CA 链 P-384，2027-02-27 到期 | 链中无 P-256 CA key，不触发 Chrome 3 月规则；叶子仍建议换 P-384/RSA 3072 |
+| 源站 | nginx（OpenSSL）默认协商 `X25519MLKEM768` | 源站已具备 hybrid 能力，但公网流量先到 EdgeOne |
+| 源站证书 | 叶子 ECDSA P-256，CA 链 P-384 | 链中无 P-256 CA key，不触发 Chrome 3 月规则；叶子仍建议换 P-384/RSA 3072 |
 | 公网证书 | RSA 2048 叶子 / RSA 4096 中间 | 不受 P-256 CA 规则影响 |
 | 面板鉴权（改造前） | `api_key` 同时用于网关和面板；浏览器存 `localStorage`；配置接口回显 `api_key` | 持有 API key 即可改配置/删账号；轮换 key 会踢掉控制台 |
 
@@ -37,7 +37,7 @@
 
 1. **Go 1.27.4 + `go` 指令 1.27.4**：默认客户端可协商 `X25519MLKEM768`；用 `internal/upstream/tls_pqc_test.go` 钉住，防止 `go` 指令被改回 1.22 或 `GODEBUG=tlsmlkem=0`。
 2. **不强制 PQ-only**：上游和 EdgeOne 不支持，强制会断链；`-tls-probe` 持续验证，等厂商升级。
-3. **证书**：当前链无 P-256 CA；叶子在 2027-02-27 前换 P-384（退路 RSA 3072）。
+3. **证书**：当前链无 P-256 CA；叶子在到期续期时换 P-384（退路 RSA 3072）。
 4. **控制台与 api_key 解耦**：独立控制台密码 + PBKDF2 + HttpOnly 会话 + CSRF + 登录限流；`password` 模式下 `api_key` 不能进控制台；配置接口不再回显 key。
 5. **迁移**：`legacy_api_key` 只作迁移/逃生；生产发布当天用原 `api_key` 登录一次，在「控制台安全」设置独立密码，之后 `api_key` 只用于网关。
 

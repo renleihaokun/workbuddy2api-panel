@@ -367,7 +367,7 @@ flowchart LR
 | 2026-12 密码学事件 / 控制台安全 | [安全快照与决策](docs/security-2026-12-crypto.md) |
 | 版本号 / tag / Release / GHCR | [发布与版本](docs/releases.md) |
 
-生产机连接信息与仓库级开发规范见 [`AGENTS.md`](AGENTS.md)；后者不含服务器地址或本机路径。
+仓库级开发与发布规范见 [`AGENTS.md`](AGENTS.md)；服务器地址、连接信息与本机路径等环境相关值不进仓库。
 
 ## 快速开始
 
@@ -1642,7 +1642,7 @@ WB2A_AUDIT_URL=http://127.0.0.1:7863 WB2A_AUDIT_KEY=sk-xxx \
 - 默认监听 `:7863`，compose 暴露 `0.0.0.0:7863`，**无内置 TLS**；公网部署必须设置 `api_key`，建议前置反代 / 内网
 - 请求日志字段：序号 / 模型 / 模式 / 状态码 / **账号标签（昵称 + uid8）** / TTFB / token 数——**不含** `accessToken` / `refreshToken` / `api_key` 明文（不读取 `Authorization` 头）
 - 日志写 **stdout / stderr**（容器内进入 `docker logs`），无落盘文本日志；请求元数据另按 `logging.request_archive_*` 归档 JSONL（不含提示词、响应正文、凭证）
-- **密码学现状（2026-12）**：发布二进制已升级到 Go 1.27.4，默认 TLS 客户端在支持的对端可协商 `X25519MLKEM768`；但实测腾讯上游与 EdgeOne 公网入口仍只支持 classical，源站 nginx 已支持 hybrid。源站证书链无 P-256 CA key（CA 为 P-384），叶子 P-256 在 2027-02-27 到期前换 P-384/RSA 3072。完整时间线、实测命令和残余风险见 [docs/security-2026-12-crypto.md](docs/security-2026-12-crypto.md)。
+- **密码学现状（2026-12）**：发布二进制已升级到 Go 1.27.4，默认 TLS 客户端在支持的对端可协商 `X25519MLKEM768`；但实测腾讯上游与 EdgeOne 公网入口仍只支持 classical，源站 nginx 已支持 hybrid。源站证书链无 P-256 CA key（CA 为 P-384）；叶子 P-256 建议在到期续期时换 P-384/RSA 3072。完整时间线、实测命令和残余风险见 [docs/security-2026-12-crypto.md](docs/security-2026-12-crypto.md)。
 - **1.38.0-panel 是重要迁移版本**：控制台从共用 `api_key` 切到独立密码；升级后先用原 `api_key` 登录一次，在「控制台安全」设置密码，再验证 `api_key` 不能再进控制台。步骤与回滚见 [docs/releases.md](docs/releases.md#重要迁移版本1380-panel控制台凭据解耦)。
 
 ### 3. 发布来源与合规边界

@@ -6,7 +6,7 @@
 #       HEALTH_URL=http://127.0.0.1:7863/healthz  HEALTH_TIMEOUT=160  DRY_RUN=1
 # 正式部署必填：VERIFY_KEY=<有效网关密钥>（/status 鉴权烟测；未设置则失败并回滚）
 #
-# 权限：生产机为「ubuntu 用户 + 免密 sudo」时可直接执行（脚本自动给 install / mv /
+# 权限：生产机为「普通用户 + 免密 sudo」时可直接执行（脚本自动给 install / mv /
 #       systemctl 加 sudo 前缀）；root 执行则不加。不再要求必须 root 登录。
 #
 # DRY_RUN=1 仍执行配置/环境代理安全门禁与 sha256 / 版本校验，不动文件、不重启服务。
@@ -103,10 +103,10 @@ require_cmd curl
 require_cmd install
 require_cmd tar
 
-# 生产机是「ubuntu 用户 + 免密 sudo」（见仓库根 AGENTS.md），而 systemctl restart
-# 需要 root：直接调用会被 polkit 拒（"Access denied ... requires interactive
-# authentication"），脚本会在替换二进制后走到 rollback。所以非 root 时给
-# install / mv / systemctl 统一加 sudo 前缀；root 执行时保持原样（不依赖 sudo 存在）。
+# 生产机常用「普通用户 + 免密 sudo」，而 systemctl restart 需要 root：直接调用
+# 会被 polkit 拒（"Access denied ... requires interactive authentication"），
+# 脚本会在替换二进制后走到 rollback。所以非 root 时给 install / mv / systemctl
+# 统一加 sudo 前缀；root 执行时保持原样（不依赖 sudo 存在）。
 SUDO=""
 if [[ "$(id -u)" != "0" ]]; then
   require_cmd sudo

@@ -31,7 +31,7 @@
 - **总览与账号池**：总览快捷动作并入 hero 右侧、补「运行状态」卡，告警支持直达已筛选账号池（`wb:acct-filter`），趋势图补双 Y 轴刻度、可读时间标签与全桶悬停提示，最近活动结构化为 6 列网格；账号池顶部压成单行 7 列 ledger strip、到期提醒与官方补偿默认折叠并记忆选择、工具栏收敛为单行 +「批量操作」菜单、行内状态列瘦身、账号名支持键盘打开详情抽屉；重做抽屉（sticky 顶底、限流/凭证/保号心跳分节、原地响应刷新），并修复抽屉内触发弹窗/确认框时的 `z-index` 层级、`inert`/`lock` 解锁与 `Esc` 冒泡问题。
 - **观测、系统与基建**：用量页指标区对齐 ledger strip，请求表加展开指示，配置页新增左侧目录、实时搜索、`需重启` / `即时生效` 标签（补齐抖动窗口与账号顺序字段标签位置）、修改高亮与长说明折叠；新增 `scripts/panel-preview/` 合成数据预览夹具、84 视口截图自检和对比度脚本，详见 [docs/ui-v8/README.md](ui-v8/README.md)。
 - **验证**：`gofmt`、`go test ./...`、`go vet ./...`、全量前端 JS `node --check`、`node --test internal/panel/web_tests/`、`contrast.mjs`、`shoot.mjs`（84/84 通过）、`node scripts/check-docs.js` 与抽屉确认框 CDP 层级验证；非作者独立复核。
-- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag `v1.50.0` / Release，并按单文件流程部署 `oci`。部署前备份 `auths/`、`data/`、`config.json`；若需回退，换回上一版 `1.49.0-panel` 二进制并重启（或临时访问 `/panel/classic/`），不需要回滚数据文件。
+- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag `v1.50.0` / Release，并按单文件流程部署生产机。部署前备份 `auths/`、`data/`、`config.json`；若需回退，换回上一版 `1.49.0-panel` 二进制并重启（或临时访问 `/panel/classic/`），不需要回滚数据文件。
 
 ## 1.49.0-panel（DeepSeek Fetch 兼容抓取端点）
 
@@ -42,7 +42,7 @@
 - **错误语义**：`title` 缺失补空串；上游 `content` 缺失、非字符串、为空或响应超限时返回 `502 upstream_error`，不罚号、不轮转。上游业务码 `15021/15022` 映射 `502 upstream_error` 并保留原文，不罚号、不继续轮转同域账号；未显式选域时尝试另一域。超时立即止损返回 `504 upstream_timeout`，不罚号、不跨域轮转。
 - **请求记录**：抓取请求进入请求记录与请求指标，模型列标为 `WorkBuddy抓取工具`；不进入 `usage.search`，不新增用量面板抓取卡片。`/v1/tools/search` 的 `need_content=true` 保持 `400 unsupported_parameter`。
 - **验证**：`gofmt`、`go test ./...`、`go vet ./...`、前端语法与路由测试、`node scripts/check-docs.js`；多位非作者独立复核（含反代信息零出站专项）；linux-amd64 构建物版本串与 checksum。
-- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag / Release，并按单文件流程部署 oci。部署前备份 `auths/`、`data/`、`config.json`；若需回退，替换上一版 `1.48.0-panel` 二进制并重启，不需要回滚数据文件。
+- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag / Release，并按单文件流程部署生产机。部署前备份 `auths/`、`data/`、`config.json`；若需回退，替换上一版 `1.48.0-panel` 二进制并重启，不需要回滚数据文件。
 
 ## 1.48.0-panel（v7 默认入口切换）
 
@@ -51,7 +51,7 @@
 - **默认入口**：`/panel/` 输出 v7；`/panel/preview` 与 `/panel/preview/` 以 308 重定向到 `/panel/`；`/panel/classic/` 保留一个发布周期，供同二进制回退。
 - **交互收口**：登录完成后按当前 hash 重新加载深链页面；`theme-init.js` 在 CSS 前恢复手动锁定主题；320–420px 的 KPI 保持两列，无数据图表缩短空白，账号池把次要批量动作收进「批量操作」菜单。
 - **可访问性**：危险确认框默认聚焦「取消」，补充确认描述关联、菜单状态和移动端 44px 触控目标。
-- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag/Release，并按单文件流程部署 oci。部署前备份 `auths/`、`data/`、`config.json`；若需回退，替换上一版二进制，或临时访问 `/panel/classic/`。
+- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag/Release，并按单文件流程部署生产机。部署前备份 `auths/`、`data/`、`config.json`；若需回退，替换上一版二进制，或临时访问 `/panel/classic/`。
 - **验证**：路由契约、深链登录恢复、主题首屏、320/390/768/1024/1180/1440 视口、浅/深色、键盘焦点、`node --check`、`node --test internal/panel/web_tests/*.test.mjs`、`go test ./...`、`go vet ./...`、`node scripts/check-docs.js`，以及 linux-amd64 构建物版本串与 checksum。
 
 ## 1.47.2-panel（账号池内部滚动表头修复）
