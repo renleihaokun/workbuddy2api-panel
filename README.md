@@ -367,7 +367,7 @@ flowchart LR
 | 2026-12 密码学事件 / 控制台安全 | [安全快照与决策](docs/security-2026-12-crypto.md) |
 | 版本号 / tag / Release / GHCR | [发布与版本](docs/releases.md) |
 
-仓库级开发与发布规范见 [`AGENTS.md`](AGENTS.md)；服务器地址、连接信息与本机路径等环境相关值不进仓库。
+仓库级开发与发布规范见 [`AGENTS.md`](AGENTS.md)；服务器地址、连接信息与本机路径等环境相关值不进仓库，统一放本机运维知识库。
 
 ## 快速开始
 

@@ -120,6 +120,7 @@ function walk(relDir, filter) {
     if (/^deploy-.*\.log$/.test(ent.name) || /\.tmp-/.test(ent.name)) continue;
     const rel = path.posix.join(relDir, ent.name);
     if (rel === 'scripts/check-docs.local.json') continue; // 本地敏感值配置，本身就是字面量集合
+    if (rel === 'AGENTS.local.md') continue; // 本机专用入口（根目录，已 gitignore），按设计含本机绝对路径
     if (ent.isDirectory()) walk(rel, filter);
     else if (!filter || filter(rel)) textFiles.push(rel);
   }
