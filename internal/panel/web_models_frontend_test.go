@@ -128,13 +128,15 @@ const catalog = {
     'global:auto-chat': { state: 'missing', source: 'ledger', reason: '11102 service info not found', missing_count: 1 },
   },
   models: [
-    { id: 'cn/deepseek-v4.1-flash', realm: 'cn', model: 'deepseek-v4.1-flash', vendor: 'DeepSeek', credits: '0.11', context_length: 1000000, max_output_tokens: 128000 },
-    { id: 'global/deepseek-v4.1-flash', realm: 'global', model: 'deepseek-v4.1-flash', vendor: 'DeepSeek', credits: '0', promo_factor: 0, promo_credits: '0', promo_label: '限时免费' },
-    { id: 'global/kimi-k3', realm: 'global', model: 'kimi-k3', vendor: 'Moonshot', credits: '0.10', context_length: 1000000, max_output_tokens: 128000 },
-    { id: 'global/gpt-6.1-terra', realm: 'global', model: 'gpt-6.1-terra', vendor: 'OpenAI', credits: '0.54' },
-    { id: 'global/auto-chat', realm: 'global', model: 'auto-chat', vendor: 'Preview' },
-    { id: 'global/gemini-3.8-flash', realm: 'global', model: 'gemini-3.8-flash', vendor: 'Google', credits: '0.95' },
-    { id: 'cn/minimax-m4', realm: 'cn', model: 'minimax-m4', vendor: 'MiniMax', credits: '0.35' },
+    { id: 'cn/deepseek-v4.1-flash', realm: 'cn', model: 'deepseek-v4.1-flash', vendor: 'f', credits: '0.11', context_length: 1000000, max_output_tokens: 128000 },
+    { id: 'global/deepseek-v4.1-flash', realm: 'global', model: 'deepseek-v4.1-flash', vendor: 'f', credits: '0', promo_factor: 0, promo_credits: '0', promo_label: '限时免费' },
+    { id: 'global/kimi-k3', realm: 'global', model: 'kimi-k3', vendor: 'f', context_length: 1000000, max_output_tokens: 128000 },
+    { id: 'global/gpt-6.1-terra', realm: 'global', model: 'gpt-6.1-terra', vendor: 'f', credits: '0.54' },
+    { id: 'global/auto-chat', realm: 'global', model: 'auto-chat', vendor: 'f' },
+    { id: 'global/gemini-3.8-flash', realm: 'global', model: 'gemini-3.8-flash', vendor: 'f', credits: '0.95' },
+    { id: 'cn/minimax-m4', realm: 'cn', model: 'minimax-m4', vendor: 'f', credits: '0.35' },
+    { id: 'cn/hy4flash-free', realm: 'cn', model: 'hy4flash-free', vendor: 'f' },
+    { id: 'cn/mystery-box', realm: 'cn', model: 'mystery-box', vendor: 'f' },
     { id: 'cn/<img src=x>', realm: 'cn', model: '<img src=x>', vendor: '<b>xss</b>' },
   ],
 };
@@ -242,7 +244,13 @@ setImmediate(() => {
   out.overviewLocksLeft = vm.runInContext('(overviewData.model_locks || []).length', sandbox);
   out.overviewLoadedAt = vm.runInContext('overviewLoadedAt', sandbox);
   out.toastCls = toastCalls.map(t => t.cls);
-  // 关键断言 8：热力图转义 tier 类名
+  // 关键断言 8：热力图转义 tier 类名 + 屏蔽上游短代号 vendor="f" 并自动识别厂商/中文搜索
+  out.vendorKimi = vm.runInContext('mdVendorLabel(mdAll.find(m => m.realm === "global" && m.model === "kimi-k3"))', sandbox);
+  out.vendorHy = vm.runInContext('mdVendorLabel(mdAll.find(m => m.realm === "cn" && m.model === "hy4flash-free"))', sandbox);
+  out.vendorAuto = vm.runInContext('mdVendorLabel(mdAll.find(m => m.realm === "global" && m.model === "auto-chat"))', sandbox);
+  out.vendorMystery = vm.runInContext('mdVendorLabel(mdAll.find(m => m.realm === "cn" && m.model === "mystery-box"))', sandbox);
+  out.searchZhKimi = vm.runInContext('mdMatch(mdAll.find(m => m.realm === "global" && m.model === "kimi-k3"), { q: "月之暗面" })', sandbox);
+  out.searchRawF = vm.runInContext('mdMatch(mdAll.find(m => m.realm === "global" && m.model === "kimi-k3"), { q: "f" })', sandbox);
   vm.runInContext('mdSeries = { key: "cn" + String.fromCharCode(0) + "deepseek-v4.1-flash", state: "ready", loading: false, profile: [{ dow: 0, hour: 0, n: 10, tier: "peak\\"><svg>" }] };', sandbox);
   out.heatHtml = vm.runInContext('mdHeatHtml(mdAll.find(m => m.realm === "cn" && m.model === "deepseek-v4.1-flash"), mdPxOf(mdAll.find(m => m.realm === "cn" && m.model === "deepseek-v4.1-flash")))', sandbox);
   vm.runInContext('mdCloseDetail(false)', sandbox);
@@ -361,5 +369,15 @@ func TestWebModelsV8RedesignNode(t *testing.T) {
 	}
 	if strings.Contains(str("heatHtml"), "<svg>") {
 		t.Fatalf("mdHeatHtml must escape tier class attribute: %s", str("heatHtml"))
+	}
+	if strings.Contains(listHtml, "<span>f</span>") || strings.Contains(body, ">f<") {
+		t.Fatal("opaque single-char vendor 'f' must not render in list or drawer")
+	}
+	if got["vendorKimi"] != "Moonshot" || got["vendorHy"] != "Tencent" || got["vendorAuto"] != "WorkBuddy" || got["vendorMystery"] != "" {
+		t.Fatalf("vendor inference=(%v,%v,%v,%v) want (Moonshot,Tencent,WorkBuddy,'')",
+			got["vendorKimi"], got["vendorHy"], got["vendorAuto"], got["vendorMystery"])
+	}
+	if got["searchZhKimi"] != true || got["searchRawF"] != false {
+		t.Fatalf("vendor search=(zh:%v, f:%v) want (true,false)", got["searchZhKimi"], got["searchRawF"])
 	}
 }

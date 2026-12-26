@@ -22,6 +22,14 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.52.1-panel（修复模型页上游短代号厂商显示）
+
+- **版本**：`appVersion = "1.52.1-panel"`，目标 tag `v1.52.1`。
+- **性质**：前端展示补丁版本，**不是**重要迁移版本；不改 `/panel/api/*`、`config.json`、`auths/`、`data/` 或磁盘格式。
+- **修复**：WorkBuddy 上游 `/v3/config` 返回的 `vendor` 为内部单字母代号（如 `"f"`），此前在模型列表副标题与详情抽屉直接原样渲染为 `f` 并污染搜索框。现新增 `mdVendorInfo()` / `mdVendorLabel()`：识别已知规范厂商名，过滤 ≤2 字符内部短代号并按模型 ID 前缀准确映射为可读厂商（`DeepSeek`、`Moonshot`、`Zhipu`、`MiniMax`、`Qwen`、`Tencent`、`OpenAI`、`Google`、`Anthropic`、`StepFun`、`Xiaomi`、`WorkBuddy` 等；未知模型留空不显示乱码），同时支持中英文厂商关键词检索。
+- **验证**：`gofmt`、`go vet ./...`、`go test ./internal/panel ./cmd/server`、`node --check`、`node scripts/check-docs.js`、独立非作者只读复核与实机发布验收。
+- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag `v1.52.1` / Release，并按单文件流程部署生产机；回退直接换回 `1.52.0-panel` 二进制并重启，无需回滚数据文件。
+
 ## 1.52.0-panel（模型与价格页重构、缓存优先比价与持久化可用性账本）
 
 - **版本**：`appVersion = "1.52.0-panel"`，目标 tag `v1.52.0`。

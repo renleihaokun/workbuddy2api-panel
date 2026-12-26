@@ -2328,8 +2328,74 @@ function mdRateValue(m) {
   return Number.isFinite(n) ? n : Infinity;
 }
 function mdPxOf(m) { return m && m.px ? m.px : null; }
+const MD_VENDOR_CANON = {
+  deepseek: { name: 'DeepSeek', alias: '深度求索' },
+  moonshot: { name: 'Moonshot', alias: '月之暗面 kimi' },
+  kimi: { name: 'Moonshot', alias: '月之暗面 kimi' },
+  zhipu: { name: 'Zhipu', alias: '智谱 glm' },
+  zhipuai: { name: 'Zhipu', alias: '智谱 glm' },
+  zai: { name: 'Zhipu', alias: '智谱 glm' },
+  'z.ai': { name: 'Zhipu', alias: '智谱 glm' },
+  glm: { name: 'Zhipu', alias: '智谱 glm' },
+  minimax: { name: 'MiniMax', alias: '稀宇' },
+  qwen: { name: 'Qwen', alias: '阿里 通义千问' },
+  alibaba: { name: 'Qwen', alias: '阿里 通义千问' },
+  aliyun: { name: 'Qwen', alias: '阿里 通义千问' },
+  dashscope: { name: 'Qwen', alias: '阿里 通义千问' },
+  openai: { name: 'OpenAI', alias: 'gpt' },
+  google: { name: 'Google', alias: '谷歌 gemini' },
+  gemini: { name: 'Google', alias: '谷歌 gemini' },
+  anthropic: { name: 'Anthropic', alias: 'claude' },
+  claude: { name: 'Anthropic', alias: 'claude' },
+  tencent: { name: 'Tencent', alias: '腾讯 混元' },
+  hunyuan: { name: 'Tencent', alias: '腾讯 混元' },
+  stepfun: { name: 'StepFun', alias: '阶跃星辰' },
+  xiaomi: { name: 'Xiaomi', alias: '小米 mimo' },
+  mimo: { name: 'Xiaomi', alias: '小米 mimo' },
+  bytedance: { name: 'ByteDance', alias: '字节 豆包' },
+  doubao: { name: 'ByteDance', alias: '字节 豆包' },
+  volcengine: { name: 'ByteDance', alias: '字节 豆包' },
+  xai: { name: 'xAI', alias: 'grok' },
+  grok: { name: 'xAI', alias: 'grok' },
+  meta: { name: 'Meta', alias: 'llama' },
+  llama: { name: 'Meta', alias: 'llama' },
+  mistral: { name: 'Mistral', alias: '' },
+  workbuddy: { name: 'WorkBuddy', alias: '内置路由' },
+};
+const MD_VENDOR_PREFIXES = [
+  [/^deepseek(\b|-)/i, MD_VENDOR_CANON.deepseek],
+  [/^(kimi|moonshot)(\b|-)/i, MD_VENDOR_CANON.moonshot],
+  [/^glm(-|\d)/i, MD_VENDOR_CANON.zhipu],
+  [/^(minimax(\b|-)|space-bunny$)/i, MD_VENDOR_CANON.minimax],
+  [/^qwen/i, MD_VENDOR_CANON.qwen],
+  [/^(gpt-|chatgpt-|o[134](-|$))/i, MD_VENDOR_CANON.openai],
+  [/^gemini(\b|-)/i, MD_VENDOR_CANON.google],
+  [/^claude(\b|-)/i, MD_VENDOR_CANON.anthropic],
+  [/^(hy[34]|hunyuan|wb-)/i, MD_VENDOR_CANON.tencent],
+  [/^step(-|\d)/i, MD_VENDOR_CANON.stepfun],
+  [/^mimo(\b|-)/i, MD_VENDOR_CANON.xiaomi],
+  [/^(doubao|seed-)/i, MD_VENDOR_CANON.bytedance],
+  [/^grok(\b|-)/i, MD_VENDOR_CANON.xai],
+  [/^(llama|meta-)/i, MD_VENDOR_CANON.meta],
+  [/^(mistral|codestral|pixtral)/i, MD_VENDOR_CANON.mistral],
+  [/^(auto(-|$)|fast-model$|balanced-model$|deep-model$|primary-model$|default-)/i, MD_VENDOR_CANON.workbuddy],
+];
+function mdVendorInfo(m) {
+  const raw = String((m && m.vendor) || '').trim();
+  const key = raw.toLowerCase();
+  if (raw && MD_VENDOR_CANON[key]) return MD_VENDOR_CANON[key];
+  const bare = mdModelBare(m);
+  const opaque = !raw || raw.length <= 2 || /^[0-9_-]+$/.test(raw);
+  if (!opaque) return { name: raw, alias: '' };
+  for (const [re, info] of MD_VENDOR_PREFIXES) {
+    if (re.test(bare)) return info;
+  }
+  return { name: '', alias: '' };
+}
+function mdVendorLabel(m) { return mdVendorInfo(m).name; }
 function mdSearchText(m) {
-  return [m.id, m.model, m.name, m.vendor, m.description, (m.tags || []).join(' ')]
+  const v = mdVendorInfo(m);
+  return [m.id, m.model, m.name, v.name, v.alias, m.description, (m.tags || []).join(' ')]
     .filter(Boolean).join(' ').toLowerCase();
 }
 function mdSplitId(id) {
@@ -3072,7 +3138,8 @@ function mdItemHtml(m) {
   const rowCls = 'mdv-row' + (on ? ' on' : '') + (av && av.unavailable ? ' is-unavailable' : '');
 
   const subBits = [];
-  if (m.vendor) subBits.push('<span>' + esc(m.vendor) + '</span>');
+  const vendor = mdVendorLabel(m);
+  if (vendor) subBits.push('<span>' + esc(vendor) + '</span>');
   if (m.promo_label) {
     const promoCls = m.promo_factor === 0 ? 'ok' : 'warn';
     subBits.push('<span class="tag ' + promoCls + ' sm"' + (m.promo_note ? ' title="' + esc(m.promo_note) + '"' : '') + '>' + esc(m.promo_label) + '</span>');
@@ -3503,7 +3570,7 @@ function mdSpecSection(m) {
     ['默认思考档', m.default_effort ? '<span class="tag ok sm">' + esc(m.default_effort) + '</span>' : '<span class="muted">—</span>'],
     ['区间调用 / 扣费', esc(usageText)],
     ['上游标签（参考）', rateCell(m)],
-    ['厂商', m.vendor ? esc(m.vendor) : '<span class="muted">—</span>'],
+    ['厂商', mdVendorLabel(m) ? esc(mdVendorLabel(m)) : '<span class="muted">—</span>'],
     ['调用 ID', '<span class="mono">' + esc(fullId) + '</span>', true],
     ['支持档位', mdEffortChips(m), true],
     ['能力', caps.length ? caps.join(' ') : '<span class="muted">目录未标注</span>', true],
