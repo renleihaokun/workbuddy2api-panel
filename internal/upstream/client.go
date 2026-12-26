@@ -23,6 +23,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/batch"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/jsonraw"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/outbound"
@@ -1189,13 +1190,48 @@ func (c *Client) chatBase(a *auth.Auth) string {
 // prepareBody 组装出站请求体（脱敏开关由 Client.SanitizeFingerprints 控制）。
 // realm 为账号 Realm()（cn/global），供 efforts 缓存分桶（跨域 effort 集合不互相污染）。
 func (c *Client) prepareBody(body []byte, realm, uid, conversationID string) ([]byte, error) {
+	return c.prepareBodyBytes(body, realm, uid, conversationID, false)
+}
+
+// prepareBodyBytes 单 pass 完成 PrepareBody + 身份字段清洗 + prompt_cache_key 注入 +
+// 可选 ensureConsoleSystem，避免多轮整包反序列化/重序列化放大。
+func (c *Client) prepareBodyBytes(body []byte, realm, uid, conversationID string, ensureConsole bool) ([]byte, error) {
+	if len(body) == 0 {
+		return body, nil
+	}
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
+		return nil, err
+	}
+	return c.prepareBodyObject(obj, nil, false, realm, uid, conversationID, ensureConsole)
+}
+
+// prepareBodyObject 在已切分的顶层对象（及可选的 messages 切片）上执行单 pass 出站组装。
+func (c *Client) prepareBodyObject(
+	rawObj map[string]json.RawMessage,
+	rawMsgs []json.RawMessage,
+	hasRawMsgs bool,
+	realm, uid, conversationID string,
+	ensureConsole bool,
+) ([]byte, error) {
 	efforts, defs := c.effortsSnapshot(realm), c.defaultEffortsSnapshot(realm)
 	if realmKey(realm) == "global" {
 		// global 域降级源 = 远端探测桶（权威）∪ 产品静态兜底表（如 deepseek-v4.1-flash
 		// 的 low/high/max，2026-10 实测）。当前探测桶为空时也按静态表降级，不全程透传。
 		efforts, defs = globalEffortMap(efforts, defs)
 	}
-	body, stats := PrepareBodyOptStats(body, c.SanitizeFingerprints.Load(), efforts, defs)
+	out, stats, err := prepareBodyFromObject(rawObj, rawMsgs, hasRawMsgs, prepareBodyRawOpts{
+		sanitize:       c.SanitizeFingerprints.Load(),
+		efforts:        efforts,
+		defaultEfforts: defs,
+		injectCacheKey: true,
+		uid:            uid,
+		conversationID: conversationID,
+		ensureConsole:  ensureConsole,
+	})
+	if err != nil {
+		return nil, err
+	}
 	// 改写统计上报（反代通道看板）：这两个数字是「为了让请求过通道，我们改了多少
 	// 东西」的直接度量——与请求最终成败无关，所以在 prepareBody 这一层记最准。
 	if stats.RoleNormalized > 0 {
@@ -1204,9 +1240,7 @@ func (c *Client) prepareBody(body []byte, realm, uid, conversationID string) ([]
 	if stats.Sanitized > 0 {
 		c.noteChannelEvent(channelstat.KindSanitize, stats.Sanitized)
 	}
-	// prompt_cache_key 注入（P0 费用优化，费用降 ~17×）：按账号隔离的稳定缓存键，
-	// 让同一客户端对同一账号的连续请求命中上游前缀缓存。
-	return InjectPromptCacheKey(body, uid, conversationID)
+	return out, nil
 }
 
 // SetChannelEvents 注入通道事件回调（main 装配期接线到 internal/channelstat）。
@@ -1698,30 +1732,100 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	prepared, err := c.prepareBody(body, a.Realm(), a.UID, meta.ConversationID)
+	if err := ctx.Err(); err != nil {
+		return nil, 0, nil, err
+	}
+	prepared, err := c.prepareBodyBytes(body, a.Realm(), a.UID, meta.ConversationID, c.globalOn(a))
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("invalid chat body: %w", err)
 	}
-	if c.globalOn(a) {
-		prepared = ensureConsoleSystem(prepared)
+	return c.doChatStream(ctx, a, prepared, meta)
+}
+
+// ChatStreamContextObject 与 ChatStreamContext 语义完全等价，直接接收已按 jsonraw
+// 切分的顶层对象与 messages 切片，免去 handler 与 upstream 之间的整包二次序列化。
+func (c *Client) ChatStreamContextObject(
+	ctx context.Context,
+	a *auth.Auth,
+	rawObj map[string]json.RawMessage,
+	rawMsgs []json.RawMessage,
+	hasRawMsgs bool,
+	meta ChatMeta,
+) (rc io.ReadCloser, status int, respBody []byte, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, nil, err
+	}
+	prepared, err := c.prepareBodyObject(rawObj, rawMsgs, hasRawMsgs, a.Realm(), a.UID, meta.ConversationID, c.globalOn(a))
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("invalid chat body: %w", err)
+	}
+	return c.doChatStream(ctx, a, prepared, meta)
+}
+
+// releasableBytesBody 封装单次 POST 出站请求体：写入完毕后 http.Transport 调用 Close()
+// 立即释放底层 []byte 引用，避免 20–64 MiB 出站多模态请求体在长达数分钟的 SSE 响应期间
+// 被 persistConn.readLoop / HTTP/2 clientStream 经 req.Body 或 req.GetBody 钉死在堆上。
+type releasableBytesBody struct {
+	mu  sync.Mutex
+	buf []byte
+	off int
+}
+
+func newReleasableBytesBody(b []byte) *releasableBytesBody {
+	return &releasableBytesBody{buf: b}
+}
+
+func (b *releasableBytesBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.buf == nil || b.off >= len(b.buf) {
+		return 0, io.EOF
+	}
+	n := copy(p, b.buf[b.off:])
+	b.off += n
+	return n, nil
+}
+
+func (b *releasableBytesBody) Close() error {
+	b.mu.Lock()
+	b.buf = nil
+	b.off = 0
+	b.mu.Unlock()
+	return nil
+}
+
+func (c *Client) doChatStream(ctx context.Context, a *auth.Auth, prepared []byte, meta ChatMeta) (rc io.ReadCloser, status int, respBody []byte, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, nil, err
 	}
 	// reqCtx 的 cancel 在每个出口显式调用（Do 失败 / ≥400 / 成功分支移交 monitorBody），
 	// 循环本身各分支必 return——无循环尾兜底代码（此前外层 var cancel 从未赋值 +
 	// 尾部不可达 cancel() 是潜伏 nil-panic，已删；chatPaths 恒非空由构造保证）。
 	for _, path := range c.chatPaths(a) {
 		endpoint := c.chatBase(a) + path
-		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(prepared))
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		c.ChatHeaders(req, a, meta)
 		// 从调用方 ctx 派生：保留取消传播（父 ctx 取消 → 本 ctx 取消），
 		// 同时 monitorBody.Close 仍能独立 cancel 本分支（空闲掐流）。
 		reqCtx, cancel := context.WithCancel(ctx)
-		req = req.WithContext(reqCtx)
+		bodyReader := newReleasableBytesBody(prepared)
+		bodyLen := int64(len(prepared))
+		// 所有权移交 bodyReader 后解除栈帧引用；不经 bytes.NewReader 构造，避免
+		// http.NewRequest 挂上捕获整块 prepared 的 req.GetBody 闭包。
+		prepared = nil
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bodyReader)
+		if err != nil {
+			cancel()
+			_ = bodyReader.Close()
+			return nil, 0, nil, err
+		}
+		req.ContentLength = bodyLen
+		c.ChatHeaders(req, a, meta)
 		resp, err := c.chatHTTP().Do(req)
 		if err != nil {
 			cancel()
+			_ = bodyReader.Close()
 			log.Printf("ERR: [upstream] chat_stream acct=%s: transport error: %v", logfmt.Label(a.UID, a.Nickname), err)
 			// 传输层失败 → 清空共享连接池的空闲连接（连接层加固）：失败连接可能仍
 			// 留在空闲池里，下一个请求会继续捡到它——仅靠 IdleConnTimeout 等过期

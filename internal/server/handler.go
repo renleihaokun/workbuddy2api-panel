@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/creditprice"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/httpauth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/jsonraw"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/modelavail"
@@ -239,10 +241,108 @@ func (h *Handler) verifyOn401() bool {
 // var 而非 const：测试注入小上限用（与 wafIPWindow 同风格），生产恒 64 MiB。
 var maxChatBodyBytes int64 = 64 << 20
 
+// maxPreallocBodyBytes 已知 Content-Length 时的直接预分配上限（1 MiB）。
+// 超过该阈值的大包或 chunked 包一律走定长分块读取（readLimitedSlabs），按实际收到的
+// 字节增量分配，防止客户端伪造 `Content-Length: 64MiB` 却发送 0 字节触发盲目预分配 OOM。
+const maxPreallocBodyBytes int64 = 1 << 20
+
 // readBodyLimited 读请求体并施加 maxChatBodyBytes 上限。
 // 超限返回 *http.MaxBytesError（调用方据此回 413 而不是 400）。
+//
+// 内存优化：
+//   - Content-Length 已知且越限时设 Connection: close 并直接 413，不分配任何缓冲、不读体；
+//   - Content-Length 已知且 ≤1 MiB 时一次性预分配 ContentLength+MinRead，消除 io.ReadAll 扩容；
+//   - Content-Length >1 MiB 或 chunked（<0）走分块读取（首块 64 KiB，后续 512 KiB 定长块），
+//     既严格按实收字节分配（免疫伪造 Content-Length 放大），又避免 io.ReadAll 32M→64M 翻倍过冲。
 func readBodyLimited(w http.ResponseWriter, r *http.Request) ([]byte, error) {
-	return io.ReadAll(http.MaxBytesReader(w, r.Body, maxChatBodyBytes))
+	if r.ContentLength > maxChatBodyBytes {
+		if w != nil {
+			w.Header().Set("Connection", "close")
+		}
+		return nil, &http.MaxBytesError{Limit: maxChatBodyBytes}
+	}
+	mr := http.MaxBytesReader(w, r.Body, maxChatBodyBytes)
+	if r.ContentLength == 0 {
+		return io.ReadAll(mr)
+	}
+	if r.ContentLength > 0 && r.ContentLength <= maxPreallocBodyBytes {
+		var buf bytes.Buffer
+		buf.Grow(int(r.ContentLength) + bytes.MinRead)
+		if _, err := buf.ReadFrom(mr); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	}
+	return readLimitedSlabs(mr, r.ContentLength)
+}
+
+// readLimitedSlabs 按有界定长块（首块 8 KiB/64 KiB，后续 512 KiB）读取大包或未知长度请求体，
+// 读完后一次性精确拼接。已知 declaredLen > 0 时将每块封顶到剩余字节并仅用 1 字节栈缓冲探测 EOF，
+// 避免在块边界多分配一整块 512 KiB 空 slab。
+func readLimitedSlabs(r io.Reader, declaredLen int64) ([]byte, error) {
+	const (
+		smallFirstSize = 8 * 1024
+		largeFirstSize = 64 * 1024
+		slabSize       = 512 * 1024
+	)
+	firstSize := smallFirstSize
+	if declaredLen > maxPreallocBodyBytes {
+		firstSize = largeFirstSize
+	}
+	first := make([]byte, firstSize)
+	n, err := io.ReadFull(r, first)
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return first[:n], nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	chunks := [][]byte{first[:n]}
+	total := n
+	for {
+		if declaredLen > 0 && int64(total) >= declaredLen {
+			// 已读满声明长度：用 1 字节栈数组探测是否确已 EOF（并触发 MaxBytesReader 越限检查）。
+			var probe [1]byte
+			m, perr := r.Read(probe[:])
+			if m > 0 {
+				b := make([]byte, m)
+				copy(b, probe[:m])
+				chunks = append(chunks, b)
+				total += m
+			}
+			if perr == io.EOF {
+				break
+			}
+			if perr != nil {
+				return nil, perr
+			}
+			// 实际字节超出 declaredLen（容错）：继续按正常 slab 读至 EOF 或越限。
+		}
+		nextSize := slabSize
+		if declaredLen > 0 {
+			if rem := declaredLen - int64(total); rem > 0 && rem < int64(nextSize) {
+				nextSize = int(rem)
+			}
+		}
+		slab := make([]byte, nextSize)
+		m, rerr := io.ReadFull(r, slab)
+		if m > 0 {
+			chunks = append(chunks, slab[:m])
+			total += m
+		}
+		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+			break
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+	}
+	out := make([]byte, total)
+	off := 0
+	for _, c := range chunks {
+		off += copy(out[off:], c)
+	}
+	return out, nil
 }
 
 // bodyTooLargeMsg 超限时的统一文案。
@@ -871,7 +971,23 @@ func cachedModelsSnapshot() []upstream.ModelInfo {
 	return dynamicModelsCache.ids
 }
 
+func recordInterruptedEarly(r *http.Request) {
+	st := newChatStatWithModel(time.Now(), "-", false)
+	st.status = http.StatusOK
+	st.outcome = reqlog.OutcomeInterrupted
+	if tr := requestTraceFrom(r); tr != nil {
+		tr.stat = st
+		st.clientIP, st.userAgent = tr.clientIP, tr.userAgent
+	}
+	st.done()
+}
+
 func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
+	// 客户端在读体前已断连：直接短路，不分配读缓冲、不排空连接、不切分 JSON。
+	if r.Context().Err() != nil {
+		recordInterruptedEarly(r)
+		return
+	}
 	// 请求体走 maxChatBodyBytes 安全网（64 MiB）：不再无限读内存，但也不做
 	// 精细的「按内容判定超限」——那部分语义仍交上游（其错误分类更准）。#41 的
 	// 截断防御语义保留在读错误路径：读 body 出错就地 400/413，不把半截 JSON
@@ -883,20 +999,54 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			writeOpenAIError(w, r, http.StatusRequestEntityTooLarge, "request_too_large", bodyTooLargeMsg())
 			return
 		}
+		if r.Context().Err() != nil {
+			recordInterruptedEarly(r)
+			return
+		}
 		writeOpenAIError(w, r, http.StatusBadRequest, "invalid_request", "read body: "+err.Error())
 		return
 	}
-	var peek struct {
-		Stream bool   `json:"stream"`
-		Model  string `json:"model"`
+	// 客户端在读体过程中断连：不再花 CPU/内存切分 20–64 MiB JSON 或改写请求体。
+	if r.Context().Err() != nil {
+		recordInterruptedEarly(r)
+		return
 	}
-	if err := json.Unmarshal(body, &peek); err != nil {
+	rawObj, err := jsonraw.SplitObject(body)
+	if err != nil {
 		writeOpenAIError(w, r, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
 		return
+	}
+	var peek struct {
+		Stream bool
+		Model  string
+	}
+	if rawStream, ok := rawObj["stream"]; ok && !jsonraw.IsNull(rawStream) {
+		v, good := jsonraw.UnmarshalBool(rawStream)
+		if !good {
+			writeOpenAIError(w, r, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
+			return
+		}
+		peek.Stream = v
+	}
+	if rawModel, ok := rawObj["model"]; ok && !jsonraw.IsNull(rawModel) {
+		v, good := jsonraw.UnmarshalString(rawModel)
+		if !good {
+			writeOpenAIError(w, r, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
+			return
+		}
+		peek.Model = v
 	}
 	if len(peek.Model) > maxModelFieldBytes {
 		writeOpenAIError(w, r, http.StatusBadRequest, "invalid_request", "model field is too long")
 		return
+	}
+	var rawMsgs []json.RawMessage
+	hasRawMsgs := false
+	if mr, ok := rawObj["messages"]; ok && jsonraw.FirstByte(mr) == '[' {
+		if parsed, err := jsonraw.SplitArrayTrusted(mr); err == nil {
+			rawMsgs = parsed
+			hasRawMsgs = true
+		}
 	}
 
 	// 工具名名单：上游在没有 tools 的请求里会把工具调用吐成原生标记文本
@@ -904,7 +1054,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 与「会话历史里出现过的工具名」两个来源——实测 tools 声明会在中转环节丢失，
 	// 只认前者会让修复层在最需要它的场景下失效。
 	// 在提示词/模型名改写之前取（那些改写不动 tools / messages[].tool_calls 子树）。
-	declaredTools := upstream.ToolNameAllowlist(body)
+	declaredTools := upstream.ToolNameAllowlistObject(rawObj, rawMsgs)
 
 	// realm 前缀解析（D6）：model 名可能带 "[realm:]" 前缀。剥出 realm + bareModel，
 	// bareModel 用于选号/粘性/出站 body 重写（前缀是网关侧路由协议，上游只认裸名）。
@@ -955,7 +1105,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 请求级统计：出口即打一行表格日志（任何路径都会走到）。
-	st := newChatStat(time.Now(), body, peek.Stream)
+	st := newChatStatWithModel(time.Now(), peek.Model, peek.Stream)
 	// 请求声明的域先落统计（选中账号后覆盖为实际服务域）：面板「反代劣化」看板
 	// 按域切分时，连「一个号都没选到」的失败也有归属，不会掉进未知桶。
 	st.realm = realm
@@ -988,7 +1138,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
 	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
 	// 会话级（RequestIDForKey(sessKey)），不悄悄退化成轮级——提取本身与粘性无关。
-	sessKey := session.ExtractKey(body)
+	sessKey := session.ExtractKeyObject(rawObj, rawMsgs)
 	stickyUID := ""
 	if h.cfg.Session != nil && sessKey != "" {
 		// 按模型解析：绑定号在**当前模型**被 6004 限额时视为不可用 → 重新分配，
@@ -1008,11 +1158,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 清空重生成），故不再限 sessKey=="" 才计算；sessKey 由下方派生处以复合键方式
 	// 入键（防不同会话同轮文本互撞）。
 	// 必须在下方 prompt.Rewrite 之前取——改写会动 messages 内容，之后取会让键漂移。
-	turnKey := session.TurnKey(body)
+	turnKey := session.TurnKeyMessages(rawMsgs)
 
 	// gateway_hint 判定所需的请求形态（image_url part）：在改写前取（与 turnKey
 	// 同理）。11133「模型不支持图片」指向的前提。
-	reqHasImage := hasImagePart(body)
+	reqHasImage := hasImagePartMessages(rawMsgs)
 
 	// 在途租约：成功选中即占名额；函数出口（含成功 return 与 panic）统一释放。
 	var heldUID string
@@ -1146,12 +1296,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 指纹原文重试是确定性再撞墙，replace 是一次性最小抢救（issue #129 设计 §4）。
 	// 改写/搬移/降级的状态机集中在 channelAdapt（channel.go），这里只留调用点。
 	adapt := newChannelAdapt(h, st)
-	body = adapt.RewritePrompt(body)
+	rawMsgs, hasRawMsgs = adapt.RewritePromptMessages(rawMsgs, hasRawMsgs)
 
 	// outbound model 名重写为 bareModel（D6）：realm 前缀是网关侧路由协议，
-	// 上游不认前缀（global 账号也请求裸模型名）。裸名时 bareModel==peek.Model 恒等。
-	if bareModel != peek.Model {
-		body = rewriteModel(body, bareModel)
+	// 上游不认前缀（global 账号也请求裸模型名）。裸名或仅前缀空裸名时不改写。
+	if bareModel != "" && bareModel != peek.Model {
+		if encodedModel, err := jsonraw.MarshalString(bareModel); err == nil {
+			rawObj["model"] = encodedModel
+		}
 	}
 
 	// 会话头族（issue #35）：后台按 X-Conversation-Request-ID（对话轮级）聚合请求，
@@ -1169,7 +1321,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// session key, otherwise the upstream prompt_cache_key degrades into one
 	// constant per account and every client on that account ends up sharing a
 	// single, constantly evicted prefix-cache slot.
-	convID := session.ResolveConversationID(body)
+	convID := session.ResolveConversationIDObject(rawObj)
 	if convID == "" {
 		convID = sessKey
 	}
@@ -1201,9 +1353,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	//   层 2：撞 11-128 → 同账号、同请求内伪装重发一次（见下）；
 	//   层 3：成功后记住该段 system，后续请求直接走伪装；
 	//   层 4：伪装后仍被拒 → 立即 400 + hint 终止，只试一次不循环。
-	body = adapt.ApplyLearned(body)
+	rawMsgs, hasRawMsgs = adapt.ApplyLearnedMessages(rawMsgs, hasRawMsgs)
 
 	for i := 0; i < h.cfg.MaxRotate; i++ {
+		if r.Context().Err() != nil {
+			clientGone = true
+			st.outcome = reqlog.OutcomeInterrupted
+			st.status = http.StatusOK
+			break
+		}
 		// 选号：粘性号优先（PickByUIDForModel 已校验该模型可用性 + 在途未满），否则普通轮换。
 		var acct *auth.Auth
 		if stickyUID != "" {
@@ -1328,7 +1486,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 客户端 IP 只进本地日志，绝不传给上游；上游请求头由 outbound.GuardTransport
 		// 再剥一次反代头，形成双保险。
 		attemptStarted := time.Now()
-		rc, status, respBody, terr := h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, chatMeta)
+		rc, status, respBody, terr := h.cfg.Upstream.ChatStreamContextObject(r.Context(), acct, rawObj, rawMsgs, hasRawMsgs, chatMeta)
 		// 分类信封一次成型：upstream 已在错误路径返回 *upstream.Error（Kind +
 		// Retry-After 头解析）。传输层错误（非 *Error）走抖动换号分支；防御分支
 		// （terr 为 nil 但 status>=400，如 ErrNone 兜底）回落本地 Classify，双保险。
@@ -1340,16 +1498,19 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 拒绝（首条不是 system、缺会话 id）搬了也没用，直接跳过。同账号、同请求内
 		// 重发一次；不罚号、不退避、不占换号名额（inline 重发，MaxRotate=1 也能重试）。
 		// 只做一次：adapt.sysConverted 置位后，再撞 11-128 走下方终止分支（层 4）。
-		if moved, ok := adapt.TrySystemAsUser(body, status, respBody, uerr); ok {
-			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
-			body = moved
-			log.Printf("INFO: [server] channel refused acct=%s model=%s -> systemAsUser retry (sys=%s)",
-				logfmt.Label(acct.UID, acct.Nickname), bareModel, systemModeKeyShort(adapt.sysKey))
-			attemptStarted = time.Now()
-			rc, status, respBody, terr = h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, chatMeta)
-			uerr = nil
-			if errors.As(terr, &uerr) {
-				status = uerr.Status
+		if r.Context().Err() == nil && hasRawMsgs {
+			if moved, ok := adapt.TrySystemAsUserMessages(rawMsgs, status, respBody, uerr); ok {
+				recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+				rawMsgs = moved
+				hasRawMsgs = true
+				log.Printf("INFO: [server] channel refused acct=%s model=%s -> systemAsUser retry (sys=%s)",
+					logfmt.Label(acct.UID, acct.Nickname), bareModel, systemModeKeyShort(adapt.sysKey))
+				attemptStarted = time.Now()
+				rc, status, respBody, terr = h.cfg.Upstream.ChatStreamContextObject(r.Context(), acct, rawObj, rawMsgs, hasRawMsgs, chatMeta)
+				uerr = nil
+				if errors.As(terr, &uerr) {
+					status = uerr.Status
+				}
 			}
 		}
 		if uerr == nil && terr != nil {
@@ -1421,8 +1582,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 降级重试同样退化为 replace——原文在场只会确定性再撞 400）。
 			// 第二次仍被拦（用户内容本身触发审核）→ 回内容防火墙错误（见下分支）。
 			// 内容问题非账号问题：applyErrorPolicy 不罚账号（见 ErrContentBlocked 分支）。
-			if out, ok := adapt.TryDegraded(body, kind); ok {
-				body = out
+			if outMsgs, ok := adapt.TryDegradedMessages(rawMsgs, hasRawMsgs, kind); ok {
+				rawMsgs = outMsgs
+				hasRawMsgs = true
 				// 记下本次内容拦截：若循环耗尽（MaxRotate=1 或抢不到号），末端要回
 				// 400 content_blocked，而不是把确定的内容拦截报成 503 无号可用。
 				lastErr = &upstream.Error{Kind: kind, Status: status, Msg: string(respBody), RetryAfter: uerr.RetryAfter}
@@ -1575,6 +1737,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 此前在读第一帧之前就 NoteSuccess + 清 11102 负缓存 + 绑粘性 → 被限流的号
 		// 记成健康、粘性把会话钉死在它身上，后续每一轮都打同一个限流号。
 		if peek.Stream {
+			// 流式透传不会再重试或读取原始请求体：立刻解除对 20–64 MiB 入站缓冲的引用，
+			// 让 GC 在长流输出期间及时回收，避免并发长流把大量旧请求体钉死在堆上。
+			body = nil
+			rawObj = nil
+			rawMsgs = nil
 			// 流式：透传结束后立即关闭上游 body，避免 defer 在轮转场景下堆积 fd。
 			st.status = http.StatusOK
 			stats := newChatStatsReaderSince(rc, st.start)
@@ -2466,19 +2633,54 @@ const wafCooldownBase = 60 * time.Second
 // messages[].content[] {type:"image_url"}）。畸形/其他形态一律 false（hint 侧
 // 宁缺勿滥：判不出带图就不给「模型不支持图片」指向）。
 func hasImagePart(body []byte) bool {
-	var peek struct {
-		Messages []struct {
-			Content []struct {
-				Type string `json:"type"`
-			} `json:"content"`
-		} `json:"messages"`
-	}
-	if json.Unmarshal(body, &peek) != nil {
+	if !bytes.Contains(body, []byte("image_url")) && !bytes.Contains(body, []byte(`\u`)) {
 		return false
 	}
-	for _, m := range peek.Messages {
-		for _, p := range m.Content {
-			if p.Type == "image_url" {
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
+		return false
+	}
+	mr, ok := obj["messages"]
+	if !ok || jsonraw.FirstByte(mr) != '[' {
+		return false
+	}
+	msgs, err := jsonraw.SplitArrayTrusted(mr)
+	if err != nil {
+		return false
+	}
+	return hasImagePartMessages(msgs)
+}
+
+// hasImagePartMessages 从已切分的 messages 切片零拷贝检测是否存在 image_url part。
+func hasImagePartMessages(msgs []json.RawMessage) bool {
+	for _, rawMsg := range msgs {
+		if !bytes.Contains(rawMsg, []byte("image_url")) && !bytes.Contains(rawMsg, []byte(`\u`)) {
+			continue
+		}
+		if jsonraw.FirstByte(rawMsg) != '{' {
+			continue
+		}
+		m, err := jsonraw.SplitObjectTrusted(rawMsg)
+		if err != nil {
+			continue
+		}
+		cRaw, ok := m["content"]
+		if !ok || jsonraw.FirstByte(cRaw) != '[' {
+			continue
+		}
+		parts, err := jsonraw.SplitArrayTrusted(cRaw)
+		if err != nil {
+			continue
+		}
+		for _, p := range parts {
+			if jsonraw.FirstByte(p) != '{' {
+				continue
+			}
+			pf, err := jsonraw.SplitObjectTrusted(p)
+			if err != nil {
+				continue
+			}
+			if t, ok := jsonraw.UnmarshalString(pf["type"]); ok && t == "image_url" {
 				return true
 			}
 		}

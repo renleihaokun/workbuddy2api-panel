@@ -11,9 +11,10 @@
 package prompt
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/jsonraw"
 )
 
 // SystemText 返回 messages 里所有 system/developer 消息的文本（按出现顺序用
@@ -25,29 +26,77 @@ func SystemText(body []byte) string {
 	if len(body) == 0 {
 		return ""
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(body, &obj); err != nil {
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
 		return ""
 	}
-	msgs, ok := obj["messages"].([]any)
-	if !ok {
+	msgsRaw, ok := obj["messages"]
+	if !ok || jsonraw.FirstByte(msgsRaw) != '[' {
 		return ""
 	}
+	msgs, err := jsonraw.SplitArrayTrusted(msgsRaw)
+	if err != nil {
+		return ""
+	}
+	return SystemTextMessages(msgs)
+}
+
+// SystemTextMessages 从已切分的 messages 切片提取所有 system/developer 消息文本（零拷贝跳过其余角色）。
+func SystemTextMessages(msgs []json.RawMessage) string {
 	parts := make([]string, 0, 2)
 	for _, raw := range msgs {
-		m, ok := raw.(map[string]any)
-		if !ok {
+		if jsonraw.FirstByte(raw) != '{' {
 			continue
 		}
-		role, _ := m["role"].(string)
+		m, err := jsonraw.SplitObjectTrusted(raw)
+		if err != nil {
+			continue
+		}
+		role, _ := jsonraw.UnmarshalString(m["role"])
 		if role != "system" && role != "developer" {
 			continue
 		}
-		if t := contentTextOf(m["content"]); t != "" {
+		if t := rawContentTextOf(m["content"]); t != "" {
 			parts = append(parts, t)
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// rawContentTextOf 从 json.RawMessage 提取单条消息 content 的文本（保留原始大小写与空白）。
+func rawContentTextOf(raw json.RawMessage) string {
+	fb := jsonraw.FirstByte(raw)
+	switch fb {
+	case '"':
+		s, ok := jsonraw.UnmarshalString(raw)
+		if !ok {
+			return ""
+		}
+		return s
+	case '[':
+		parts, err := jsonraw.SplitArrayTrusted(raw)
+		if err != nil {
+			return ""
+		}
+		var b strings.Builder
+		for _, pr := range parts {
+			if jsonraw.FirstByte(pr) != '{' {
+				continue
+			}
+			part, err := jsonraw.SplitObjectTrusted(pr)
+			if err != nil {
+				continue
+			}
+			if t, _ := jsonraw.UnmarshalString(part["type"]); t != "" && t != "text" {
+				continue
+			}
+			if s, ok := jsonraw.UnmarshalString(part["text"]); ok {
+				b.WriteString(s)
+			}
+		}
+		return b.String()
+	}
+	return ""
 }
 
 // contentTextOf 取单条消息 content 的文本：字符串原样返回；数组拼接 text part；
@@ -93,6 +142,106 @@ func wrapInstructions(system string) string {
 	return InstructionsOpen + system + InstructionsClose
 }
 
+// SystemAsUserMessages 在已切分的 messages 切片上执行 system→user 搬移（零拷贝保留
+// 未修改消息，仅重写首条 user 与后续 system 消息）。无可搬内容返回 (nil, false)。
+func SystemAsUserMessages(msgs []json.RawMessage, neutral string) ([]json.RawMessage, bool) {
+	if len(msgs) == 0 {
+		return nil, false
+	}
+	if strings.TrimSpace(neutral) == "" {
+		neutral = Degraded
+	}
+	firstText := ""
+	seenFirst := false
+	hasUser := false
+	kept := make([]json.RawMessage, 0, len(msgs)+1)
+	keptIsUser := make([]bool, 0, len(msgs)+1)
+	for _, raw := range msgs {
+		if jsonraw.FirstByte(raw) != '{' {
+			kept = append(kept, raw)
+			keptIsUser = append(keptIsUser, false)
+			continue
+		}
+		m, err := jsonraw.SplitObjectTrusted(raw)
+		if err != nil {
+			kept = append(kept, raw)
+			keptIsUser = append(keptIsUser, false)
+			continue
+		}
+		role, _ := jsonraw.UnmarshalString(m["role"])
+		if role != "system" && role != "developer" {
+			isUser := role == "user"
+			if isUser {
+				hasUser = true
+			}
+			kept = append(kept, raw)
+			keptIsUser = append(keptIsUser, isUser)
+			continue
+		}
+		if !seenFirst {
+			// 首条 system：正文搬去 user，消息本身丢弃（中性 system 后面补在头部）。
+			seenFirst = true
+			firstText = rawContentTextOf(m["content"])
+			continue
+		}
+		// 后续 system：就地降级为 user，内容逐字保留（magpie 同口径）。
+		m["role"] = json.RawMessage(`"user"`)
+		rewritten, err := jsonraw.MarshalObject(m)
+		if err != nil {
+			return nil, false
+		}
+		hasUser = true
+		kept = append(kept, rewritten)
+		keptIsUser = append(keptIsUser, true)
+	}
+	if !seenFirst {
+		return nil, false
+	}
+	if strings.TrimSpace(firstText) == "" || strings.TrimSpace(firstText) == strings.TrimSpace(neutral) {
+		return nil, false // 没有可搬的正文，或已经是搬过的形态（幂等）。
+	}
+
+	neutralMsg, err := marshalRoleMessage("system", neutral)
+	if err != nil {
+		return nil, false
+	}
+	out := make([]json.RawMessage, 0, len(kept)+2)
+	out = append(out, neutralMsg)
+	moved := false
+	if !hasUser {
+		// 没有 user 消息（纯 assistant/tool 历史）：指令块紧随 system 插入——
+		// 「用户说的第一件事」就该是这段系统指令。
+		userMsg, err := marshalRoleMessage("user", wrapInstructions(firstText))
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, userMsg)
+		moved = true
+	}
+	for i, raw := range kept {
+		if keptIsUser[i] && !moved {
+			m, err := jsonraw.SplitObjectTrusted(raw)
+			if err != nil {
+				return nil, false
+			}
+			mergedContent, err := mergeInstructionsRaw(m["content"], firstText)
+			if err != nil {
+				return nil, false
+			}
+			m["content"] = mergedContent
+			rewritten, err := jsonraw.MarshalObject(m)
+			if err != nil {
+				return nil, false
+			}
+			out = append(out, rewritten)
+			moved = true
+			continue
+		}
+		out = append(out, raw)
+	}
+	return out, true
+}
+
 // SystemAsUser 把首条 system 的指令搬进 user 角色，system 只留中性提示词。
 //
 // 语义（对齐 magpie workbuddy 插件的 systemAsUser）：
@@ -112,116 +261,63 @@ func SystemAsUser(body []byte, neutral string) []byte {
 	if len(body) == 0 {
 		return nil
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(body, &obj); err != nil {
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
 		return nil
 	}
-	msgs, ok := obj["messages"].([]any)
-	if !ok || len(msgs) == 0 {
+	msgsRaw, ok := obj["messages"]
+	if !ok || jsonraw.FirstByte(msgsRaw) != '[' {
 		return nil
 	}
-	if strings.TrimSpace(neutral) == "" {
-		neutral = Degraded
-	}
-	firstText := ""
-	seenFirst := false
-	kept := make([]any, 0, len(msgs)+1)
-	for _, raw := range msgs {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			kept = append(kept, raw)
-			continue
-		}
-		role, _ := m["role"].(string)
-		if role != "system" && role != "developer" {
-			kept = append(kept, raw)
-			continue
-		}
-		if !seenFirst {
-			// 首条 system：正文搬去 user，消息本身丢弃（中性 system 后面补在头部）。
-			seenFirst = true
-			firstText = contentTextOf(m["content"])
-			continue
-		}
-		// 后续 system：就地降级为 user，内容逐字保留（magpie 同口径）。
-		m["role"] = "user"
-		kept = append(kept, m)
-	}
-	if !seenFirst {
+	msgs, err := jsonraw.SplitArrayTrusted(msgsRaw)
+	if err != nil || len(msgs) == 0 {
 		return nil
 	}
-	if strings.TrimSpace(firstText) == "" || strings.TrimSpace(firstText) == strings.TrimSpace(neutral) {
-		return nil // 没有可搬的正文，或已经是搬过的形态（幂等）。
+	out, ok := SystemAsUserMessages(msgs, neutral)
+	if !ok {
+		return nil
 	}
-	moved := false
-	hasUser := false
-	for _, raw := range kept {
-		if m, ok := raw.(map[string]any); ok {
-			if role, _ := m["role"].(string); role == "user" {
-				hasUser = true
-				break
-			}
-		}
-	}
-	out := make([]any, 0, len(kept)+2)
-	out = append(out, map[string]any{"role": "system", "content": neutral})
-	if !hasUser {
-		// 没有 user 消息（纯 assistant/tool 历史）：指令块紧随 system 插入——
-		// 「用户说的第一件事」就该是这段系统指令。
-		out = append(out, map[string]any{"role": "user", "content": wrapInstructions(firstText)})
-		moved = true
-	}
-	for _, raw := range kept {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			out = append(out, raw)
-			continue
-		}
-		if role, _ := m["role"].(string); role == "user" && !moved {
-			m["content"] = mergeInstructions(m["content"], firstText)
-			moved = true
-		}
-		out = append(out, m)
-	}
-	obj["messages"] = out
-	rewritten, err := marshalNoHTMLEscape(obj)
+	rewritten, err := jsonraw.MarshalObjectWithArray(obj, "messages", out)
 	if err != nil {
 		return nil
 	}
 	return rewritten
 }
 
-// marshalNoHTMLEscape 序列化时不把 < > & 转成 \u003c 等：搬移后的
-// <instructions> 标签要原样出现在出站 body 里（模型与排障日志都读它），
-// 转义只影响可读性、不影响语义，但没必要让每次请求都带一串 \u003c。
-func marshalNoHTMLEscape(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimRight(buf.Bytes(), "\n"), nil
-}
-
-// mergeInstructions 把包好的 system 原文并入一条 user 消息的 content：
+// mergeInstructionsRaw 把包好的 system 原文并入单条 user 消息的原始 content 片段：
 //   - 字符串：<instructions>…</instructions> + "\n\n" + 原内容（原内容为空则只留指令块）；
-//   - 数组：头部插一个 text part，其余 part（含图片）原样保留；
-//   - 其他（nil/未知）：直接用指令块替换。
-func mergeInstructions(content any, system string) any {
+//   - 数组：头部插一个 text part，其余 part（含 base64 图片）原样零解码保留；
+//   - 其他（null/缺失/未知）：直接用指令块替换。
+func mergeInstructionsRaw(content json.RawMessage, system string) (json.RawMessage, error) {
 	block := wrapInstructions(system)
-	switch c := content.(type) {
-	case string:
-		if strings.TrimSpace(c) == "" {
-			return block
+	switch jsonraw.FirstByte(content) {
+	case '"':
+		c, ok := jsonraw.UnmarshalString(content)
+		if !ok || strings.TrimSpace(c) == "" {
+			return jsonraw.MarshalString(block)
 		}
-		return block + "\n\n" + c
-	case []any:
-		merged := make([]any, 0, len(c)+1)
-		merged = append(merged, map[string]any{"type": "text", "text": block})
-		merged = append(merged, c...)
-		return merged
+		return jsonraw.MarshalString(block + "\n\n" + c)
+	case '[':
+		parts, err := jsonraw.SplitArrayTrusted(content)
+		if err != nil {
+			return jsonraw.MarshalString(block)
+		}
+		rawText, err := jsonraw.MarshalString(block)
+		if err != nil {
+			return nil, err
+		}
+		head, err := jsonraw.MarshalObject(map[string]json.RawMessage{
+			"text": rawText,
+			"type": json.RawMessage(`"text"`),
+		})
+		if err != nil {
+			return nil, err
+		}
+		merged := make([]json.RawMessage, 0, len(parts)+1)
+		merged = append(merged, head)
+		merged = append(merged, parts...)
+		return jsonraw.MarshalArray(merged), nil
 	default:
-		return block
+		return jsonraw.MarshalString(block)
 	}
 }

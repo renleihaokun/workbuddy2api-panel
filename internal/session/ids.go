@@ -16,6 +16,8 @@ import (
 	"math/rand/v2"
 	"strings"
 	"time"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/jsonraw"
 )
 
 // ResolveConversationID 从请求体提取会话头族的 conversationId（snake/camel 双形态，
@@ -27,22 +29,35 @@ func ResolveConversationID(body []byte) string {
 	if len(body) == 0 {
 		return ""
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(body, &obj); err != nil {
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
 		return ""
 	}
-	if meta, ok := obj["metadata"].(map[string]any); ok {
-		if v := strOrEmpty(meta["conversation_id"]); v != "" {
-			return v
-		}
-		if v := strOrEmpty(meta["conversationId"]); v != "" {
-			return v
+	return ResolveConversationIDObject(obj)
+}
+
+// ResolveConversationIDObject 从已按 jsonraw 切分的顶层对象提取 conversationId（零拷贝）。
+func ResolveConversationIDObject(obj map[string]json.RawMessage) string {
+	if len(obj) == 0 {
+		return ""
+	}
+	if metaRaw, ok := obj["metadata"]; ok && jsonraw.FirstByte(metaRaw) == '{' {
+		if meta, err := jsonraw.SplitObjectTrusted(metaRaw); err == nil {
+			if v, ok := jsonraw.UnmarshalString(meta["conversation_id"]); ok && v != "" {
+				return v
+			}
+			if v, ok := jsonraw.UnmarshalString(meta["conversationId"]); ok && v != "" {
+				return v
+			}
 		}
 	}
-	if v := strOrEmpty(obj["conversation_id"]); v != "" {
+	if v, ok := jsonraw.UnmarshalString(obj["conversation_id"]); ok && v != "" {
 		return v
 	}
-	return strOrEmpty(obj["conversationId"])
+	if v, ok := jsonraw.UnmarshalString(obj["conversationId"]); ok && v != "" {
+		return v
+	}
+	return ""
 }
 
 // NewMessageID 生成消息级 ID：32 位 hex（UUID v4 去横线的长度形态），对齐官方
@@ -172,20 +187,36 @@ func TurnKey(body []byte) string {
 	if len(body) == 0 {
 		return ""
 	}
-	var obj struct {
-		Messages []struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(body, &obj); err != nil {
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
 		return ""
 	}
-	for i := len(obj.Messages) - 1; i >= 0; i-- {
-		if obj.Messages[i].Role != "user" {
+	msgsRaw, ok := obj["messages"]
+	if !ok || jsonraw.FirstByte(msgsRaw) != '[' {
+		return ""
+	}
+	msgs, err := jsonraw.SplitArrayTrusted(msgsRaw)
+	if err != nil {
+		return ""
+	}
+	return TurnKeyMessages(msgs)
+}
+
+// TurnKeyMessages 从已按 jsonraw 切分的 messages 切片派生轮级聚合键（倒序仅检最后一条 user）。
+func TurnKeyMessages(msgs []json.RawMessage) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if jsonraw.FirstByte(msgs[i]) != '{' {
 			continue
 		}
-		sig := contentSignature(obj.Messages[i].Content)
+		msg, err := jsonraw.SplitObjectTrusted(msgs[i])
+		if err != nil {
+			continue
+		}
+		role, ok := jsonraw.UnmarshalString(msg["role"])
+		if !ok || role != "user" {
+			continue
+		}
+		sig := contentSignature(msg["content"])
 		if sig == "" {
 			// 最后一条 user 消息没有可签名内容（空/null/空 parts）→ 本轮不建立聚合键。
 			// 不继续往前找：整轮内该消息位置恒定，往前找反而会让键随 step 漂移。
@@ -199,27 +230,34 @@ func TurnKey(body []byte) string {
 // contentText 取消息 content 的文本：字符串形态直接返回；数组形态（多模态 parts）
 // 拼接各 part 的 text 字段。无文本（纯图片 / null / 未知形态）返回 ""。
 func contentText(raw json.RawMessage) string {
-	s := strings.TrimSpace(string(raw))
-	if s == "" || s == "null" {
+	fb := jsonraw.FirstByte(raw)
+	if fb == 0 || jsonraw.IsNull(raw) {
 		return ""
 	}
-	switch s[0] {
+	switch fb {
 	case '"':
-		var str string
-		if err := json.Unmarshal(raw, &str); err != nil {
+		str, ok := jsonraw.UnmarshalString(raw)
+		if !ok {
 			return ""
 		}
 		return str
 	case '[':
-		var parts []struct {
-			Text string `json:"text"`
-		}
-		if err := json.Unmarshal(raw, &parts); err != nil {
+		parts, err := jsonraw.SplitArrayTrusted(raw)
+		if err != nil {
 			return ""
 		}
 		var b strings.Builder
-		for _, p := range parts {
-			b.WriteString(p.Text)
+		for _, pr := range parts {
+			if jsonraw.FirstByte(pr) != '{' {
+				continue
+			}
+			pf, err := jsonraw.SplitObjectTrusted(pr)
+			if err != nil {
+				continue
+			}
+			if t, ok := jsonraw.UnmarshalString(pf["text"]); ok {
+				b.WriteString(t)
+			}
 		}
 		return b.String()
 	}
@@ -239,51 +277,79 @@ func contentText(raw json.RawMessage) string {
 // 调用方回落原有的空键语义）。TurnKey 与 firstUserText（粘性兜底）共用本函数，
 // 两条链路的图片盲区一并修复。
 func contentSignature(raw json.RawMessage) string {
-	s := strings.TrimSpace(string(raw))
-	if s == "" || s == "null" {
+	fb := jsonraw.FirstByte(raw)
+	if fb == 0 || jsonraw.IsNull(raw) {
 		return ""
 	}
 	// 字符串形态：纯文本路径签名 == contentText 结果（键值零漂移）。
-	if s[0] == '"' {
-		var str string
-		if err := json.Unmarshal(raw, &str); err != nil {
+	if fb == '"' {
+		str, ok := jsonraw.UnmarshalString(raw)
+		if !ok {
 			return ""
 		}
 		return str
 	}
-	if s[0] != '[' {
+	if fb != '[' {
 		return ""
 	}
-	var parts []json.RawMessage
-	if err := json.Unmarshal(raw, &parts); err != nil {
+	parts, err := jsonraw.SplitArrayTrusted(raw)
+	if err != nil {
 		return ""
 	}
 	var b strings.Builder
 	hasNonText := false
 	for _, pr := range parts {
-		var p struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if err := json.Unmarshal(pr, &p); err != nil {
+		pType, pText, ok := parsePartTypeText(pr)
+		if !ok {
 			return ""
 		}
-		if p.Type == "" || p.Type == "text" {
+		if pType == "" || pType == "text" {
 			// 文本 part：无缝拼接（与 contentText 完全同口径——全文本 part 的数组
 			// 签名 == contentText 结果，存量键零漂移）。
-			b.WriteString(p.Text)
+			b.WriteString(pText)
 			continue
 		}
 		// 非文本 part：type + 原文 sha256 前 8 hex（超长 data: URL 只入短摘要）。
 		hasNonText = true
 		sum := sha256.Sum256(pr)
-		fmt.Fprintf(&b, "\n[%s:%s]\n", p.Type, hex.EncodeToString(sum[:4]))
+		fmt.Fprintf(&b, "\n[%s:%s]\n", pType, hex.EncodeToString(sum[:4]))
 	}
 	out := b.String()
 	if !hasNonText {
 		return out
 	}
 	return strings.TrimSpace(out)
+}
+
+// parsePartTypeText 从单个 content part 零拷贝提取 type 与 text 字符串字段。
+// 与 encoding/json 解码 struct{Type, Text string} 同语义：null 视为空对象，非对象或
+// 非字符串 type/text 返回 ok=false，但不拷贝 image_url 等其余巨型字段。
+func parsePartTypeText(pr json.RawMessage) (pType, pText string, ok bool) {
+	if jsonraw.IsNull(pr) {
+		return "", "", true
+	}
+	if jsonraw.FirstByte(pr) != '{' {
+		return "", "", false
+	}
+	pf, err := jsonraw.SplitObjectTrusted(pr)
+	if err != nil {
+		return "", "", false
+	}
+	if rawT, exists := pf["type"]; exists && !jsonraw.IsNull(rawT) {
+		s, good := jsonraw.UnmarshalString(rawT)
+		if !good {
+			return "", "", false
+		}
+		pType = s
+	}
+	if rawX, exists := pf["text"]; exists && !jsonraw.IsNull(rawX) {
+		s, good := jsonraw.UnmarshalString(rawX)
+		if !good {
+			return "", "", false
+		}
+		pText = s
+	}
+	return pType, pText, true
 }
 
 // TurnRequestID 返回轮级键对应的聚合 ID：sha256(盐|键) 前 16 字节的 hex（32 位，

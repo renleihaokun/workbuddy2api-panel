@@ -22,6 +22,15 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.52.2-panel（聊天热路径零拷贝重构，根治多模态大请求内存放大）
+
+- **版本**：`appVersion = "1.52.2-panel"`，目标 tag `v1.52.2`。
+- **性质**：性能与稳定性补丁版本，**不是**重要迁移版本；不改 `maxChatBodyBytes`（保持 64 MiB）、API 契约、`config.json`、`auths/`、`data/` 或磁盘格式。
+- **零拷贝热路径重构**：新增纯标准库 `internal/jsonraw` 零拷贝顶层 JSON 切分与单次精确预分配重装工具，改造 `internal/server`（`chatCompletions` / `channelAdapt`）、`internal/session`（`ExtractKey` / `ResolveConversationID` / `TurnKey`）、`internal/prompt`（`Rewrite` / `Append` / `SystemText` / `SystemAsUser`）与 `internal/upstream`（`PrepareBodyOptStats` / `InjectPromptCacheKey` / `SanitizeOutboundIdentityBody` / `ToolNameAllowlist` / `ensureConsoleSystem` / `ChatStreamContextObject`）。聊天转发全程只做一次顶层切分并在出站单次组装，未改动的多模态 `user`/`tool` 消息与工具定义保持零拷贝直通，不重复解码内联 base64 图片；15.26 MiB（26 图 + 40 工具）压测单请求分配由 352–460 MiB（23×–30×）降至 ~46.8 MiB（~3.1×），单请求耗时由 1.71–2.23 s 降至 114–124 ms。
+- **读体防放大、断连短路与长流零钉死**：`readBodyLimited` 对已知超限 `Content-Length` 设 `Connection: close` 并零读入直返 413，对 `>1 MiB` 与 chunked 请求体改用定长分块读取（免疫伪造 `Content-Length` 预分配放大）；在读体前后、轮转循环与上游准备前补充 `ctx.Err()` 短路；进入 SSE 透传前释放入站请求体引用，出站改用 `releasableBytesBody`（不挂 `req.GetBody` 闭包，传输完成 `Close()` 即释放底层缓冲），长流期不再将 20–64 MiB 请求体钉死在堆上。
+- **验证**：`gofmt`、`go vet ./...`、全相关 Go 包单测（含与旧 `map[string]any` 管线的等价断言、身份字段零泄露与防伪造回归）、`node --check`、`node scripts/check-docs.js`、独立非作者两轮只读复核 `PASS`（0 P0/0 P1/0 P2），以及 GitHub Actions `go test -race ./...` 与实机发布验收。
+- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag `v1.52.2` / Release，并按单文件流程部署生产机；回退直接换回 `1.52.1-panel` 二进制并重启，无需回滚数据文件。
+
 ## 1.52.1-panel（修复模型页上游短代号厂商显示）
 
 - **版本**：`appVersion = "1.52.1-panel"`，目标 tag `v1.52.1`。

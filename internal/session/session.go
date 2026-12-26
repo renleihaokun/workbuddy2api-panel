@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/jsonraw"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/redisstore"
 )
 
@@ -352,82 +353,102 @@ func ExtractKey(body []byte) string {
 	if len(body) == 0 {
 		return ""
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(body, &obj); err != nil {
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
 		return ""
 	}
-	if meta, ok := obj["metadata"].(map[string]any); ok {
-		if v := strOrEmpty(meta["conversation_id"]); v != "" {
-			return v
-		}
-		if v := strOrEmpty(meta["conversationId"]); v != "" {
-			return v
+	return ExtractKeyObject(obj, nil)
+}
+
+// ExtractKeyObject 从已按 jsonraw 切分的顶层对象（及可选的 messages 切片）提取会话键，
+// 零拷贝跳过无关消息与内联图片数据。
+func ExtractKeyObject(obj map[string]json.RawMessage, msgs []json.RawMessage) string {
+	if len(obj) == 0 {
+		return ""
+	}
+	if metaRaw, ok := obj["metadata"]; ok && jsonraw.FirstByte(metaRaw) == '{' {
+		if meta, err := jsonraw.SplitObjectTrusted(metaRaw); err == nil {
+			if v, ok := jsonraw.UnmarshalString(meta["conversation_id"]); ok && v != "" {
+				return v
+			}
+			if v, ok := jsonraw.UnmarshalString(meta["conversationId"]); ok && v != "" {
+				return v
+			}
 		}
 	}
-	if v := strOrEmpty(obj["conversation_id"]); v != "" {
+	if v, ok := jsonraw.UnmarshalString(obj["conversation_id"]); ok && v != "" {
 		return v
 	}
-	if v := strOrEmpty(obj["conversationId"]); v != "" {
+	if v, ok := jsonraw.UnmarshalString(obj["conversationId"]); ok && v != "" {
 		return v
 	}
 	// 5. prompt_cache_key：OpenAI 系的会话级前缀缓存键，语义就是"同一会话复用同一
 	//    前缀"，与粘性诉求同源。放显式会话键之后、派生键之前，不抢占优先级。
-	if v := strOrEmpty(obj["prompt_cache_key"]); v != "" {
+	if v, ok := jsonraw.UnmarshalString(obj["prompt_cache_key"]); ok && v != "" {
 		return v
 	}
 	// 派生回退闸：带 user 维度标识的请求不派生（契约见上）。
-	if hasUserIDKey(obj) {
+	if hasUserIDKeyObject(obj) {
 		return ""
 	}
-	return deriveKey(obj)
+	return deriveKeyObject(obj, msgs)
 }
 
-// hasUserIDKey 报告已解析 body 是否携带 user 维度标识（metadata.user_id 或顶层
+// hasUserIDKeyObject 报告已切分 body 是否携带 user 维度标识（metadata.user_id 或顶层
 // user_id，非空字符串才算）。只用于派生回退闸（ExtractKey）；解析失败按无处理。
-func hasUserIDKey(obj map[string]any) bool {
-	if meta, ok := obj["metadata"].(map[string]any); ok {
-		if strOrEmpty(meta["user_id"]) != "" {
-			return true
+func hasUserIDKeyObject(obj map[string]json.RawMessage) bool {
+	if metaRaw, ok := obj["metadata"]; ok && jsonraw.FirstByte(metaRaw) == '{' {
+		if meta, err := jsonraw.SplitObjectTrusted(metaRaw); err == nil {
+			if v, ok := jsonraw.UnmarshalString(meta["user_id"]); ok && v != "" {
+				return true
+			}
 		}
 	}
-	return strOrEmpty(obj["user_id"]) != ""
+	v, ok := jsonraw.UnmarshalString(obj["user_id"])
+	return ok && v != ""
 }
 
 // derivedKeyPrefix 派生键前缀，与显式会话 id 的命名空间隔离：
 // 即便客户端恰好传了形如 "d-<hex>" 的显式 id 也不至于与派生键混淆（显式 id 优先返回）。
 const derivedKeyPrefix = "d-"
 
-// deriveKey 从消息内容派生稳定会话键：SHA-256(system 文本 + 首条 user 文本) 前 16 字节。
-//
-// 为什么用「system + 首条 user」而不是全部消息：
-//   - 多轮对话里历史消息每轮追加，全量哈希会每轮变化 → 粘性完全失效；
-//   - system 与首条 user 在一次对话中恒定，足以区分不同对话；
-//   - 同一会话多轮请求 → 同一键 → 稳定粘住同一账号（上游 prompt 缓存命中）。
-//
-// 取不到用户文本（纯图片等）时返回空串：不粘性，退回普通轮换（安全降级）。
-func deriveKey(obj map[string]any) string {
-	msgs, ok := obj["messages"].([]any)
-	if !ok || len(msgs) == 0 {
+// deriveKeyObject 从消息内容派生稳定会话键：SHA-256(system 文本 + 首条 user 文本) 前 16 字节。
+// 仅按需解析首条 system/developer 与首条 user 消息，绝不解码历史里的其余消息或内联图片。
+func deriveKeyObject(obj map[string]json.RawMessage, msgs []json.RawMessage) string {
+	if msgs == nil {
+		msgsRaw, ok := obj["messages"]
+		if !ok || jsonraw.FirstByte(msgsRaw) != '[' {
+			return ""
+		}
+		parsed, err := jsonraw.SplitArrayTrusted(msgsRaw)
+		if err != nil {
+			return ""
+		}
+		msgs = parsed
+	}
+	if len(msgs) == 0 {
 		return ""
 	}
 	systemText, firstUserText := "", ""
 	for _, m := range msgs {
-		msg, ok := m.(map[string]any)
-		if !ok {
+		if jsonraw.FirstByte(m) != '{' {
 			continue
 		}
-		text := messageText(msg["content"])
-		switch strOrEmpty(msg["role"]) {
+		msg, err := jsonraw.SplitObjectTrusted(m)
+		if err != nil {
+			continue
+		}
+		role, _ := jsonraw.UnmarshalString(msg["role"])
+		switch role {
 		case "system", "developer":
 			if systemText == "" {
-				systemText = text
+				systemText = rawMessageText(msg["content"])
 			}
 		case "user":
 			if firstUserText == "" {
-				// 首条 user 用内容签名（ids.go contentSignature）而非纯文本提取：
-				// 纯图片轮（无 text part）在 messageText 下恒空串 → 派生键失效
-				//（首图会话的粘性盲区）；签名口径下图片 part 以 [type:摘要] 入键。
-				firstUserText = userContentSignature(msg["content"])
+				// 首条 user 用会话级稳定签名：纯图片轮（无 text part）以 [type] 占位入键，
+				// 图片 URL 逐轮变化不破坏派生键稳定性，且零拷贝不解码图片字节。
+				firstUserText = userContentSignatureRaw(msg["content"])
 			}
 		}
 		if firstUserText != "" && systemText != "" {
@@ -441,53 +462,40 @@ func deriveKey(obj map[string]any) string {
 	return derivedKeyPrefix + hex.EncodeToString(sum[:16])
 }
 
-// userContentSignature 把已解析的 content（any）转回 RawMessage 后取**会话级稳定**
-// 签名，供 deriveKey（粘性键）专用。与 TurnKey 的 contentSignature（全文摘）不同：
-// 文本 part 照常拼接；非文本 part 只入 "[type]" 占位**不入内容摘要**——同一逻辑
-// 图片的 URL 逐轮变化（签名 URL/重编码 base64）是真实场景，内容摘要入键会让
-// 派生键随轮漂移、粘性名存实亡（fork 既有契约：image url changes must not
-// break derived key stability）。占位仍能区分"有无图片/图片数量"，纯图片首条
-// 消息（无 text part）由此可派生非空键（首图会话粘性盲区修复，对齐上游 G1
-// 的目标语义而保留 fork 的稳定性口径）。marshal 失败按无内容处理（不伪造）。
-func userContentSignature(content any) string {
-	raw, err := json.Marshal(content)
-	if err != nil {
+// userContentSignatureRaw 直接在 json.RawMessage 上取会话级稳定签名，供 deriveKeyObject 专用。
+// 文本 part 照常拼接；非文本 part 只入 "[type]" 占位不入内容摘要，零拷贝跳过内联图片字节。
+func userContentSignatureRaw(raw json.RawMessage) string {
+	fb := jsonraw.FirstByte(raw)
+	if fb == 0 || jsonraw.IsNull(raw) {
 		return ""
 	}
-	st := strings.TrimSpace(string(raw))
-	if st == "" || st == "null" {
-		return ""
-	}
-	if st[0] == '"' {
-		var str string
-		if json.Unmarshal(raw, &str) != nil {
+	if fb == '"' {
+		str, ok := jsonraw.UnmarshalString(raw)
+		if !ok {
 			return ""
 		}
 		return str
 	}
-	if st[0] != '[' {
+	if fb != '[' {
 		return ""
 	}
-	var parts []json.RawMessage
-	if json.Unmarshal(raw, &parts) != nil {
+	parts, err := jsonraw.SplitArrayTrusted(raw)
+	if err != nil {
 		return ""
 	}
 	var b strings.Builder
 	hasNonText := false
 	for _, pr := range parts {
-		var p struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(pr, &p) != nil {
+		pType, pText, ok := parsePartTypeText(pr)
+		if !ok {
 			return ""
 		}
-		if p.Type == "" || p.Type == "text" {
-			b.WriteString(p.Text)
+		if pType == "" || pType == "text" {
+			b.WriteString(pText)
 			continue
 		}
 		hasNonText = true
-		b.WriteString("\n[" + p.Type + "]\n")
+		b.WriteString("\n[" + pType + "]\n")
 	}
 	out := b.String()
 	if !hasNonText {
@@ -496,26 +504,8 @@ func userContentSignature(content any) string {
 	return strings.TrimSpace(out)
 }
 
-// messageText 提取消息 content 的文本表示。
-// 兼容：字符串 / [{type:"text",text:"..."}] 数组（OpenAI 多模态）；其他类型取空。
-func messageText(content any) string {
-	switch v := content.(type) {
-	case string:
-		return v
-	case []any:
-		var sb strings.Builder
-		for _, part := range v {
-			if p, ok := part.(map[string]any); ok {
-				sb.WriteString(strOrEmpty(p["text"]))
-			}
-		}
-		return sb.String()
-	}
-	return ""
-}
-
-// strOrEmpty 把 JSON 字符串字段安全转 string（非字符串类型返回空）。
-func strOrEmpty(v any) string {
-	s, _ := v.(string)
-	return s
+// rawMessageText 从 json.RawMessage 提取消息 content 的文本表示。
+// 兼容：字符串 / [{text:"..."}] 数组（OpenAI 多模态）；其他类型取空。
+func rawMessageText(raw json.RawMessage) string {
+	return contentText(raw)
 }

@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/jsonraw"
 )
 
 //go:embed defaultprompt.md
@@ -41,10 +43,61 @@ func Load(mode, file string) (string, error) {
 	return string(raw), nil
 }
 
+// marshalRoleMessage 构造单条 {"content":...,"role":"..."} 紧凑消息片段（不转义 < > &）。
+func marshalRoleMessage(role, content string) (json.RawMessage, error) {
+	rc, err := jsonraw.MarshalString(content)
+	if err != nil {
+		return nil, err
+	}
+	rr, err := jsonraw.MarshalString(role)
+	if err != nil {
+		return nil, err
+	}
+	return jsonraw.MarshalObject(map[string]json.RawMessage{
+		"content": rc,
+		"role":    rr,
+	})
+}
+
+// messageRole 零拷贝提取单条原始 JSON 消息对象的 role 字符串。
+func messageRole(raw json.RawMessage) (string, bool) {
+	if jsonraw.FirstByte(raw) != '{' {
+		return "", false
+	}
+	m, err := jsonraw.SplitObjectTrusted(raw)
+	if err != nil {
+		return "", false
+	}
+	return jsonraw.UnmarshalString(m["role"])
+}
+
+// RewriteMessages 在已切分的 messages 切片上执行 Rewrite（零拷贝保留所有非 system/developer 消息）。
+func RewriteMessages(msgs []json.RawMessage, hasMsgs bool, systemPrompt string) ([]json.RawMessage, bool) {
+	if systemPrompt == "" {
+		return msgs, hasMsgs
+	}
+	gw, err := marshalRoleMessage("system", systemPrompt)
+	if err != nil {
+		return msgs, hasMsgs
+	}
+	if !hasMsgs {
+		return []json.RawMessage{gw}, true
+	}
+	rewritten := make([]json.RawMessage, 1, len(msgs)+1)
+	rewritten[0] = gw
+	for _, m := range msgs {
+		if role, ok := messageRole(m); ok && (role == "system" || role == "developer") {
+			continue
+		}
+		rewritten = append(rewritten, m)
+	}
+	return rewritten, true
+}
+
 // Rewrite 解析 OpenAI 请求体并替换系统提示词：
 //   - 删除 messages 中所有 role 为 system/developer 的消息；
 //   - 在 messages 头部插入一条 {"role":"system","content":systemPrompt}；
-//   - 其余字段与 user/assistant/tool 消息逐字不动。
+//   - 其余字段与 user/assistant/tool 消息逐字不动（零拷贝不解码图片内容）。
 //
 // 解析失败 → 原样返回（绝不失败）：Rewrite 是出站改写的关键路径，
 // 任何解析错误都不应阻塞请求转发，让上游按其原始语义处理。
@@ -52,44 +105,51 @@ func Rewrite(body []byte, systemPrompt string) []byte {
 	if len(body) == 0 || systemPrompt == "" {
 		return body
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(body, &obj); err != nil {
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
 		return body
 	}
-	msgs, ok := obj["messages"].([]any)
-	if !ok {
-		// 无 messages 字段或类型不符 → 插入单条 system 后原样保留其余字段。
-		obj["messages"] = []any{map[string]any{"role": "system", "content": systemPrompt}}
-		if out, err := json.Marshal(obj); err == nil {
-			return out
+	var msgs []json.RawMessage
+	hasMsgs := false
+	if mr, ok := obj["messages"]; ok && jsonraw.FirstByte(mr) == '[' {
+		if parsed, err := jsonraw.SplitArrayTrusted(mr); err == nil {
+			msgs = parsed
+			hasMsgs = true
 		}
-		return body
 	}
-	// 过滤掉所有 system/developer 消息，保留 user/assistant/tool 及其他角色。
-	kept := make([]any, 0, len(msgs)+1)
-	for _, m := range msgs {
-		mm, ok := m.(map[string]any)
-		if !ok {
-			kept = append(kept, m)
-			continue
-		}
-		role, _ := mm["role"].(string)
-		if role == "system" || role == "developer" {
-			continue
-		}
-		kept = append(kept, m)
-	}
-	// 头部插入单条 system 消息（prepend 避免整体重排语义）。
-	rewritten := append(
-		[]any{map[string]any{"role": "system", "content": systemPrompt}},
-		kept...,
-	)
-	obj["messages"] = rewritten
-	out, err := json.Marshal(obj)
+	rewritten, _ := RewriteMessages(msgs, hasMsgs, systemPrompt)
+	out, err := jsonraw.MarshalObjectWithArray(obj, "messages", rewritten)
 	if err != nil {
 		return body
 	}
 	return out
+}
+
+// AppendMessages 在已切分的 messages 切片上执行 Append（零拷贝保留所有既有消息）。
+func AppendMessages(msgs []json.RawMessage, hasMsgs bool, systemPrompt string) ([]json.RawMessage, bool) {
+	if systemPrompt == "" {
+		return msgs, hasMsgs
+	}
+	gw, err := marshalRoleMessage("system", systemPrompt)
+	if err != nil {
+		return msgs, hasMsgs
+	}
+	if !hasMsgs {
+		return []json.RawMessage{gw}, true
+	}
+	insertAt := 0
+	for _, m := range msgs {
+		role, ok := messageRole(m)
+		if !ok || (role != "system" && role != "developer") {
+			break
+		}
+		insertAt++
+	}
+	rewritten := make([]json.RawMessage, 0, len(msgs)+1)
+	rewritten = append(rewritten, msgs[:insertAt]...)
+	rewritten = append(rewritten, gw)
+	rewritten = append(rewritten, msgs[insertAt:]...)
+	return rewritten, true
 }
 
 // Append 解析 OpenAI 请求体并在"开头连续 system/developer 块"之后插入一条
@@ -112,40 +172,20 @@ func Append(body []byte, systemPrompt string) []byte {
 	if len(body) == 0 || systemPrompt == "" {
 		return body
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(body, &obj); err != nil {
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
 		return body
 	}
-	msgs, ok := obj["messages"].([]any)
-	if !ok {
-		// 无 messages 字段或类型不符 → 插入单条 system 后原样保留其余字段。
-		obj["messages"] = []any{map[string]any{"role": "system", "content": systemPrompt}}
-		if out, err := json.Marshal(obj); err == nil {
-			return out
+	var msgs []json.RawMessage
+	hasMsgs := false
+	if mr, ok := obj["messages"]; ok && jsonraw.FirstByte(mr) == '[' {
+		if parsed, err := jsonraw.SplitArrayTrusted(mr); err == nil {
+			msgs = parsed
+			hasMsgs = true
 		}
-		return body
 	}
-	// 扫描开头连续 system/developer 块，遇第一条非 system/developer 即停。
-	insertAt := 0
-	for _, m := range msgs {
-		mm, ok := m.(map[string]any)
-		if !ok {
-			break
-		}
-		role, _ := mm["role"].(string)
-		if role != "system" && role != "developer" {
-			break
-		}
-		insertAt++
-	}
-	gw := map[string]any{"role": "system", "content": systemPrompt}
-	// 已有消息逐字不动：只在插入点拼接，不重排、不改写任何元素。
-	rewritten := make([]any, 0, len(msgs)+1)
-	rewritten = append(rewritten, msgs[:insertAt]...)
-	rewritten = append(rewritten, gw)
-	rewritten = append(rewritten, msgs[insertAt:]...)
-	obj["messages"] = rewritten
-	out, err := json.Marshal(obj)
+	rewritten, _ := AppendMessages(msgs, hasMsgs, systemPrompt)
+	out, err := jsonraw.MarshalObjectWithArray(obj, "messages", rewritten)
 	if err != nil {
 		return body
 	}

@@ -13,9 +13,61 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"strings"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/jsonraw"
 )
+
+// outboundIdentityKeys 严禁出站的客户端/反代身份与来源字段清单。
+var outboundIdentityKeys = []string{
+	"conversation_id", "conversationId", "prompt_cache_key",
+	"user", "user_id", "userId", "session_id", "sessionId",
+	"trace_id", "traceId", "request_id", "requestId",
+	"client_ip", "clientIp", "remote_addr", "remoteAddr",
+	"forwarded_for", "x_forwarded_for",
+	"headers", "http_headers", "request_headers",
+	// OpenAI metadata 不是上游业务必需字段；整段删除可避免未知客户端键继续夹带
+	// 反代 host、trace 或用户标识。需要透传的业务字段都属于顶层协议字段。
+	"metadata",
+}
+
+// sanitizeOutboundIdentityObject 原地清掉已切分顶层对象中的客户端/反代身份字段，
+// 并返回本地 prompt cache 派生源（零拷贝不触碰 messages/tools）。
+func sanitizeOutboundIdentityObject(obj map[string]json.RawMessage, conversationID string) string {
+	source := strings.TrimSpace(conversationID)
+	if metaRaw, ok := obj["metadata"]; ok && jsonraw.FirstByte(metaRaw) == '{' {
+		if meta, err := jsonraw.SplitObjectTrusted(metaRaw); err == nil {
+			if v := strFieldRaw(meta, "conversation_id"); v != "" {
+				source = v
+			} else if v := strFieldRaw(meta, "conversationId"); v != "" {
+				source = v
+			}
+		}
+	}
+	if v := strFieldRaw(obj, "conversation_id"); v != "" {
+		source = v
+	} else if v := strFieldRaw(obj, "conversationId"); v != "" {
+		source = v
+	} else if v := strFieldRaw(obj, "prompt_cache_key"); v != "" {
+		source = v
+	}
+	for _, k := range outboundIdentityKeys {
+		delete(obj, k)
+	}
+	return source
+}
+
+// injectPromptCacheKeyObject 在已切分的顶层对象上原地清理身份字段并写入派生 prompt_cache_key。
+func injectPromptCacheKeyObject(obj map[string]json.RawMessage, uid, conversationID string) error {
+	source := sanitizeOutboundIdentityObject(obj, conversationID)
+	key := buildCacheKey(uid, source)
+	encoded, err := jsonraw.MarshalString(key)
+	if err != nil {
+		return err
+	}
+	obj["prompt_cache_key"] = encoded
+	return nil
+}
 
 // InjectPromptCacheKey 先清掉客户端身份字段，再注入派生后的 prompt_cache_key。
 //
@@ -36,23 +88,16 @@ func InjectPromptCacheKey(body []byte, uid, conversationID string) ([]byte, erro
 	if len(body) == 0 {
 		return body, nil
 	}
-	body, source, err := SanitizeOutboundIdentityBody(body, conversationID)
+	obj, err := jsonraw.SplitObject(body)
 	if err != nil {
 		return nil, err
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(body, &obj); err != nil {
+	if err := injectPromptCacheKeyObject(obj, uid, conversationID); err != nil {
 		return nil, err
 	}
-	key := buildCacheKey(uid, source)
-	obj["prompt_cache_key"] = key
-	// 与 prepareBody 同一条序列化口径（不转义 < > &）：否则 system→user 搬移后的
-	// <instructions> 会在这里被重新转义成 \u003c。
-	out, err := marshalBodyJSON(obj)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	// 与 prepareBody 同一条序列化口径（不转义 < > &，单次精确预分配）：
+	// 否则 system→user 搬移后的 <instructions> 会在这里被重新转义成 \u003c。
+	return jsonraw.MarshalObject(obj)
 }
 
 // SanitizeOutboundIdentityBody 删除 chat body 中的客户端/反代会话与来源字段，
@@ -62,45 +107,12 @@ func SanitizeOutboundIdentityBody(body []byte, conversationID string) ([]byte, s
 	if len(body) == 0 {
 		return body, strings.TrimSpace(conversationID), nil
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(body, &obj); err != nil {
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
 		return nil, "", err
 	}
-	if obj == nil {
-		return nil, "", fmt.Errorf("chat body is not a JSON object")
-	}
-
-	source := strings.TrimSpace(conversationID)
-	if meta, ok := obj["metadata"].(map[string]any); ok {
-		if v := strField(meta, "conversation_id"); v != "" {
-			source = v
-		} else if v := strField(meta, "conversationId"); v != "" {
-			source = v
-		}
-	}
-	if v := strField(obj, "conversation_id"); v != "" {
-		source = v
-	} else if v := strField(obj, "conversationId"); v != "" {
-		source = v
-	} else if v := strField(obj, "prompt_cache_key"); v != "" {
-		source = v
-	}
-
-	for _, k := range []string{
-		"conversation_id", "conversationId", "prompt_cache_key",
-		"user", "user_id", "userId", "session_id", "sessionId",
-		"trace_id", "traceId", "request_id", "requestId",
-		"client_ip", "clientIp", "remote_addr", "remoteAddr",
-		"forwarded_for", "x_forwarded_for",
-		"headers", "http_headers", "request_headers",
-	} {
-		delete(obj, k)
-	}
-	// OpenAI metadata 不是上游业务必需字段；整段删除可避免未知客户端键继续夹带
-	// 反代 host、trace 或用户标识。需要透传的业务字段都属于顶层协议字段。
-	delete(obj, "metadata")
-
-	out, err := marshalBodyJSON(obj)
+	source := sanitizeOutboundIdentityObject(obj, conversationID)
+	out, err := jsonraw.MarshalObject(obj)
 	if err != nil {
 		return nil, "", err
 	}
@@ -125,9 +137,9 @@ func buildCacheKey(uid, conversation string) string {
 	return "wb2a-" + uid8 + "-" + convHex
 }
 
-// strField 从 map 取 string 字段，非 string 或空串返回 ""。
-func strField(obj map[string]any, key string) string {
-	v, ok := obj[key].(string)
+// strFieldRaw 从已切分对象取 string 字段并 TrimSpace，非 string 或空串返回 ""。
+func strFieldRaw(obj map[string]json.RawMessage, key string) string {
+	v, ok := jsonraw.UnmarshalString(obj[key])
 	if !ok {
 		return ""
 	}

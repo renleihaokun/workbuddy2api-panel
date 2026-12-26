@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"log"
 	"strings"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/jsonraw"
 )
 
 // PrepareBodyOpt 单 pass 改写；sanitize=false 时行为完全还原（仅强制 stream + 归一化 tool_choice）。
@@ -51,61 +53,15 @@ func PrepareBodyOptStats(src []byte, sanitize bool, efforts map[string][]string,
 	if len(src) == 0 {
 		return src, stats
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(src, &obj); err != nil {
+	obj, err := jsonraw.SplitObject(src)
+	if err != nil {
 		return src, stats
 	}
-	obj["stream"] = true
-	// max_completion_tokens → max_tokens 翻译（吸收上游 PR #116，Closes #117）：
-	// OpenAI 规范里 max_tokens 已 deprecated、max_completion_tokens 是新字段；
-	// DeepSeek Harness 等新客户端只发别名。WorkBuddy 上游（CN /v2 与 global
-	// /console 同源）只认 max_tokens——别名透传会被上游忽略后回落默认输出上限
-	// （实测 32000），长流任务被截。
-	translateMaxCompletionTokens(obj)
-	clampGPTMinMaxTokens(obj)
-	// stream_options 仅当 body 未显式带时补 {include_usage: true}（D7）：
-	// 官方 CLI 流式必发该字段，上游据此在末帧返回 usage 用量；显式带则不覆盖。
-	if _, has := obj["stream_options"]; !has {
-		obj["stream_options"] = map[string]any{"include_usage": true}
-	}
-	normalizeToolChoice(obj)
-	normalizeToolPatterns(obj)
-	stats.RoleNormalized = normalizeRoles(obj)
-	normalizeImageURL(obj)
-	dropReasoningContentParts(obj)
-	// tool 配对三步（见 tool_pairing.go）：先合并再重排再清理。所有模型一律执行（独立于
-	// deepseek-only 的 sanitize 开关）。这是「让请求通过」的安全网——不完整配对的
-	// tool_calls/tool 结果会让上游对之后每条消息都返 400，必须先行剔除；
-	// 插在结果中间的非 tool 消息（Codex image_resize_notice）同样判配对断裂，
-	// 先 repack 挪后，再 cleanup 删孤儿，两侧同口径。
-	//
-	// 顺序不能换：mergeAdjacentToolCalls 必须最先跑——它把「背靠背的两条
-	// assistant.tool_calls」合成一条（部分 agent 客户端回放并行调用的报文形状），是上游
-	// deepseek 系模型 11148 的正面修复；先合并再 repack，repack 才看得到完整的一批调用。
-	if msgs, ok := obj["messages"].([]any); ok {
-		msgs, _ = mergeAdjacentToolCalls(msgs)
-		msgs, _ = repackToolResultBlocks(msgs)
-		msgs, _ = cleanupOrphanToolCalls(msgs)
-		// 无改动时两步都返回原 slice，这里回写等于零操作；任一步重排/删除
-		// （哪怕后续步骤零改动）也必须落到 obj——不能只在「最后一步改动」时回写，
-		// 否则 repack 单独生效的结果会被原 slice 覆盖丢失。
-		obj["messages"] = msgs
-	}
-	// DeepSeek 思维链开关（见 thinking.go）：注入 thinking.type=enabled + 缺档补默认档。
-	// 先于 normalizeReasoningEffort 执行：补入的默认档也要走既有降级管线，
-	// 模型不支持默认档时自动落到 ≤ 默认档的最高支持档（不出站不合规档位）。
-	modelName, _ := obj["model"].(string)
-	injectThinking(obj, lookupDefaultEffort(defaultEfforts, modelName))
-	normalizeReasoningEffort(obj, efforts)
-	// DeepSeek 多轮一致性：assistant 消息带 reasoning 痕迹时回填 reasoning_content
-	// （requiresReasoningContentOnAssistantMessages，见 thinking.go）。
-	backfillReasoningContent(obj)
-	if sanitize {
-		if msgs, ok := obj["messages"].([]any); ok {
-			stats.Sanitized = sanitizeMessagesCount(msgs)
-		}
-	}
-	out, err := marshalBodyJSON(obj)
+	out, stats, err := prepareBodyFromObject(obj, nil, false, prepareBodyRawOpts{
+		sanitize:       sanitize,
+		efforts:        efforts,
+		defaultEfforts: defaultEfforts,
+	})
 	if err != nil {
 		return src, stats
 	}
@@ -388,22 +344,29 @@ func ensureConsoleSystem(body []byte) []byte {
 	if len(body) == 0 {
 		return body
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(body, &obj); err != nil {
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
 		return body
 	}
-	msgs, ok := obj["messages"].([]any)
-	if !ok || len(msgs) == 0 {
+	msgsRaw, ok := obj["messages"]
+	if !ok || jsonraw.FirstByte(msgsRaw) != '[' {
 		return body
 	}
-	first, ok := msgs[0].(map[string]any)
-	if ok {
-		if role, _ := first["role"].(string); strings.EqualFold(strings.TrimSpace(role), "system") {
-			return body // 首条已是 system：不注入
+	msgs, err := jsonraw.SplitArrayTrusted(msgsRaw)
+	if err != nil || len(msgs) == 0 {
+		return body
+	}
+	if jsonraw.FirstByte(msgs[0]) == '{' {
+		if first, err := jsonraw.SplitObjectTrusted(msgs[0]); err == nil {
+			if role, ok := jsonraw.UnmarshalString(first["role"]); ok && strings.EqualFold(strings.TrimSpace(role), "system") {
+				return body // 首条已是 system：零拷贝直接返回
+			}
 		}
 	}
-	obj["messages"] = append([]any{map[string]any{"role": "system", "content": "You are a helpful assistant."}}, msgs...)
-	out, err := json.Marshal(obj)
+	prepended := make([]json.RawMessage, 0, len(msgs)+1)
+	prepended = append(prepended, json.RawMessage(`{"content":"You are a helpful assistant.","role":"system"}`))
+	prepended = append(prepended, msgs...)
+	out, err := jsonraw.MarshalObjectWithArray(obj, "messages", prepended)
 	if err != nil {
 		return body
 	}

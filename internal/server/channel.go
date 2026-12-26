@@ -14,6 +14,7 @@
 package server
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/channelstat"
@@ -62,6 +63,23 @@ func (c *channelAdapt) RewritePrompt(body []byte) []byte {
 	return body
 }
 
+// RewritePromptMessages 与 RewritePrompt 语义完全一致，直接在已切分的 messages 切片上改写，
+// 零拷贝跳过所有 user/assistant/tool 消息体（含内联 base64 图片）。
+func (c *channelAdapt) RewritePromptMessages(msgs []json.RawMessage, hasMsgs bool) ([]json.RawMessage, bool) {
+	mode, text := c.h.cfg.PromptMode, c.h.cfg.PromptText
+	switch {
+	case mode == "custom" && text != "":
+		return prompt.RewriteMessages(msgs, hasMsgs, text)
+	case mode == "append" && text != "" && !c.h.degrade.Active():
+		return prompt.AppendMessages(msgs, hasMsgs, text)
+	case (mode == "passthrough" || mode == "append") && c.h.degrade.Active():
+		c.degraded = true
+		c.st.degraded = true
+		return prompt.RewriteMessages(msgs, hasMsgs, prompt.Degraded)
+	}
+	return msgs, hasMsgs
+}
+
 // ApplyLearned 层 3：该段 system 已被证实需要伪装 → 直接以搬移形态出站，
 // 不再先撞一次 400。sysKey 在搬移前计算并保留（学习键是原始 system 原文）。
 func (c *channelAdapt) ApplyLearned(body []byte) []byte {
@@ -77,6 +95,25 @@ func (c *channelAdapt) ApplyLearned(body []byte) []byte {
 	c.sysConverted = true
 	c.st.sysAsUser = true
 	return moved
+}
+
+// ApplyLearnedMessages 与 ApplyLearned 语义完全一致，直接作用于已切分的 messages 切片。
+func (c *channelAdapt) ApplyLearnedMessages(msgs []json.RawMessage, hasMsgs bool) ([]json.RawMessage, bool) {
+	if !hasMsgs {
+		c.sysKey = ""
+		return msgs, hasMsgs
+	}
+	c.sysKey = systemModeKey(prompt.SystemTextMessages(msgs))
+	if !c.h.systemAsUserEnabled() || c.sysKey == "" || !c.h.sysMode.Known(c.sysKey) {
+		return msgs, hasMsgs
+	}
+	moved, ok := prompt.SystemAsUserMessages(msgs, prompt.Degraded)
+	if !ok {
+		return msgs, hasMsgs
+	}
+	c.sysConverted = true
+	c.st.sysAsUser = true
+	return moved, true
 }
 
 // TrySystemAsUser 层 2：撞 11-128 且是「身份句被拒」形态时，同账号同请求内
@@ -102,6 +139,28 @@ func (c *channelAdapt) TrySystemAsUser(body []byte, status int, respBody []byte,
 	c.st.sysAsUser = true
 	// 通道事件：上游把请求判成「非官方客户端」→ 我们用 system→user 搬移救回。
 	// 这是反代通道劣化的核心信号，与本次请求最终成败无关（救回也是成功）。
+	c.h.noteEvent(channelstat.KindChannelRefused)
+	c.h.noteEvent(channelstat.KindSysAsUser)
+	return moved, true
+}
+
+// TrySystemAsUserMessages 与 TrySystemAsUser 语义完全一致，直接作用于已切分的 messages 切片。
+func (c *channelAdapt) TrySystemAsUserMessages(msgs []json.RawMessage, status int, respBody []byte, uerr *upstream.Error) ([]json.RawMessage, bool) {
+	if status < 400 || c.sysConverted || !c.h.systemAsUserEnabled() {
+		return nil, false
+	}
+	if attemptKind(status, respBody, uerr) != upstream.ErrChannelRefused {
+		return nil, false
+	}
+	if !upstream.IsSystemMovedRefusal(string(respBody)) {
+		return nil, false
+	}
+	moved, ok := prompt.SystemAsUserMessages(msgs, prompt.Degraded)
+	if !ok {
+		return nil, false
+	}
+	c.sysConverted = true
+	c.st.sysAsUser = true
 	c.h.noteEvent(channelstat.KindChannelRefused)
 	c.h.noteEvent(channelstat.KindSysAsUser)
 	return moved, true
@@ -133,6 +192,27 @@ func (c *channelAdapt) TryDegraded(body []byte, kind upstream.ErrKind) ([]byte, 
 	// system 已整段换成 Degraded → 学习键必须重算：否则 11-128 分支会拿旧
 	// system 的键去判断/记录新形态，学习表与实际出站 body 脱节。
 	c.sysKey = systemModeKey(prompt.SystemText(out))
+	return out, true
+}
+
+// TryDegradedMessages 与 TryDegraded 语义完全一致，直接作用于已切分的 messages 切片。
+func (c *channelAdapt) TryDegradedMessages(msgs []json.RawMessage, hasMsgs bool, kind upstream.ErrKind) ([]json.RawMessage, bool) {
+	if kind != upstream.ErrContentBlocked || c.degraded {
+		return nil, false
+	}
+	if mode := c.h.cfg.PromptMode; mode != "passthrough" && mode != "append" {
+		return nil, false
+	}
+	if started := c.h.degrade.Trigger(); started {
+		if c.h.cfg.ChannelStats != nil {
+			c.h.cfg.ChannelStats.MarkDegrade(time.Now())
+		}
+		c.h.noteEvent(channelstat.KindDegradeTrigger)
+	}
+	out, _ := prompt.RewriteMessages(msgs, hasMsgs, prompt.Degraded)
+	c.degraded = true
+	c.st.degraded = true
+	c.sysKey = systemModeKey(prompt.SystemTextMessages(out))
 	return out, true
 }
 

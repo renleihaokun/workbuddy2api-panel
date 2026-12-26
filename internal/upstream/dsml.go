@@ -46,6 +46,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/jsonraw"
 )
 
 // markupPipe 是模型原生工具调用标记的分隔符：两个全角竖线 U+FF5C。
@@ -346,53 +348,90 @@ func parseMarkupParams(body string) (string, bool) {
 // 两个来源都为空 → 返回 nil，由调用方决定是否启用弱判定（见 NewMarkupRepair）。
 // 解析失败按空处理（不编造名单）。
 func ToolNameAllowlist(body []byte) map[string]bool {
-	var req struct {
-		Tools []struct {
+	if len(body) == 0 {
+		return nil
+	}
+	obj, err := jsonraw.SplitObject(body)
+	if err != nil {
+		return nil
+	}
+	return ToolNameAllowlistObject(obj, nil)
+}
+
+// ToolNameAllowlistObject 从已切分的顶层对象（及可选的 messages 切片）收集工具名集合，
+// 零拷贝跳过消息正文与内联图片数据。
+func ToolNameAllowlistObject(obj map[string]json.RawMessage, msgs []json.RawMessage) map[string]bool {
+	if len(obj) == 0 {
+		return nil
+	}
+	names := map[string]bool{}
+	if rawTools, ok := obj["tools"]; ok && jsonraw.FirstByte(rawTools) == '[' {
+		var tools []struct {
 			Name     string `json:"name"`
 			Function *struct {
 				Name string `json:"name"`
 			} `json:"function"`
-		} `json:"tools"`
-		Functions []struct {
+		}
+		if json.Unmarshal(rawTools, &tools) == nil {
+			for _, t := range tools {
+				if t.Function != nil && t.Function.Name != "" {
+					names[t.Function.Name] = true
+					continue
+				}
+				if t.Name != "" {
+					names[t.Name] = true
+				}
+			}
+		}
+	}
+	if rawFns, ok := obj["functions"]; ok && jsonraw.FirstByte(rawFns) == '[' {
+		var fns []struct {
 			Name string `json:"name"`
-		} `json:"functions"`
-		Messages []struct {
-			ToolCalls []struct {
+		}
+		if json.Unmarshal(rawFns, &fns) == nil {
+			for _, f := range fns {
+				if f.Name != "" {
+					names[f.Name] = true
+				}
+			}
+		}
+	}
+	if msgs == nil {
+		if mr, ok := obj["messages"]; ok && jsonraw.FirstByte(mr) == '[' {
+			if parsed, err := jsonraw.SplitArrayTrusted(mr); err == nil {
+				msgs = parsed
+			}
+		}
+	}
+	for _, rawMsg := range msgs {
+		if jsonraw.FirstByte(rawMsg) != '{' {
+			continue
+		}
+		m, err := jsonraw.SplitObjectTrusted(rawMsg)
+		if err != nil {
+			continue
+		}
+		if rawTC, ok := m["tool_calls"]; ok && jsonraw.FirstByte(rawTC) == '[' {
+			var tcs []struct {
 				Function *struct {
 					Name string `json:"name"`
 				} `json:"function"`
-			} `json:"tool_calls"`
-			FunctionCall *struct {
-				Name string `json:"name"`
-			} `json:"function_call"`
-		} `json:"messages"`
-	}
-	if json.Unmarshal(body, &req) != nil {
-		return nil
-	}
-	names := map[string]bool{}
-	for _, t := range req.Tools {
-		if t.Function != nil && t.Function.Name != "" {
-			names[t.Function.Name] = true
-			continue
-		}
-		if t.Name != "" {
-			names[t.Name] = true
-		}
-	}
-	for _, f := range req.Functions {
-		if f.Name != "" {
-			names[f.Name] = true
-		}
-	}
-	for _, m := range req.Messages {
-		for _, tc := range m.ToolCalls {
-			if tc.Function != nil && tc.Function.Name != "" {
-				names[tc.Function.Name] = true
+			}
+			if json.Unmarshal(rawTC, &tcs) == nil {
+				for _, tc := range tcs {
+					if tc.Function != nil && tc.Function.Name != "" {
+						names[tc.Function.Name] = true
+					}
+				}
 			}
 		}
-		if m.FunctionCall != nil && m.FunctionCall.Name != "" {
-			names[m.FunctionCall.Name] = true
+		if rawFC, ok := m["function_call"]; ok && jsonraw.FirstByte(rawFC) == '{' {
+			var fc struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(rawFC, &fc) == nil && fc.Name != "" {
+				names[fc.Name] = true
+			}
 		}
 	}
 	if len(names) == 0 {
