@@ -1,9 +1,17 @@
 package panel
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/modelavail"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
@@ -109,5 +117,92 @@ func TestPanelModelEntryPricing(t *testing.T) {
 	}
 	if _, has := e["credits_reference"]; has {
 		t.Errorf("实时价不应标记 credits_reference: %v", e)
+	}
+}
+
+// TestPanelModelsAvailabilityAndClear 验证 /panel/api/models 合并持久台账与实时锁池，
+// 以及 POST /panel/api/models/availability/clear 同步清除台账与 11158/11102 负缓存（不动 6004）。
+func TestPanelModelsAvailabilityAndClear(t *testing.T) {
+	pl := pool.New("")
+	g1 := &auth.Auth{UID: "g1", AccessToken: "tok", Domain: "https://www.codebuddy.ai"}
+	_, _ = auth.BackfillRealmFor(g1, "global")
+	pl.Add(g1)
+	pl.BlockModelBackoff("g1", "gpt-6.1-terra", "11158 model not allowed for account type")
+	pl.CooldownSoftForModel("g1", 10*time.Minute, time.Now().Add(30*time.Minute), "kimi-k3", "6004 rate limit")
+
+	avail := modelavail.New("")
+	now := time.Now()
+	avail.ObserveSuccessBatch("global", "kimi-k3", 2300, now.Add(-time.Hour))
+	avail.ObserveBlocked("global", "gpt-6.1-terra", "11158 model not allowed for account type", now)
+	avail.ObserveBlocked("global", "auto-chat", "11102 service info not found", now)
+
+	pn := New(Config{
+		Pool:       pl,
+		Upstream:   upstream.New(),
+		ModelAvail: avail,
+	})
+
+	rec := httptest.NewRecorder()
+	pn.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panel/api/models", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /panel/api/models status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		OK           bool                             `json:"ok"`
+		Availability map[string]modelAvailabilityView `json:"availability"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode /panel/api/models: %v", err)
+	}
+	// 实时 6004 锁优先于持久 ok，但仍保留累计成功数
+	if km := got.Availability["global:kimi-k3"]; km.State != "limited" || km.Source != "lock" || km.SuccessCount != 2300 {
+		t.Fatalf("global:kimi-k3 = %+v, want state=limited source=lock success=2300", km)
+	}
+	if tr := got.Availability["global:gpt-6.1-terra"]; tr.State != "denied" || tr.Source != "lock" {
+		t.Fatalf("global:gpt-6.1-terra = %+v, want state=denied source=lock", tr)
+	}
+	if ac := got.Availability["global:auto-chat"]; ac.State != "missing" || ac.Source != "ledger" {
+		t.Fatalf("global:auto-chat = %+v, want state=missing source=ledger", ac)
+	}
+
+	// 清除 gpt-6.1-terra：持久台账 + 11158 负缓存同时清掉；kimi-k3 的 6004 限流不受影响
+	req := httptest.NewRequest(http.MethodPost, "/panel/api/models/availability/clear",
+		bytes.NewBufferString(`{"realm":"global","model":"gpt-6.1-terra"}`))
+	rec = httptest.NewRecorder()
+	pn.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var cleared struct {
+		OK            bool                             `json:"ok"`
+		LedgerCleared bool                             `json:"ledger_cleared"`
+		LocksCleared  int                              `json:"locks_cleared"`
+		Availability  map[string]modelAvailabilityView `json:"availability"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cleared); err != nil {
+		t.Fatalf("decode clear: %v", err)
+	}
+	if !cleared.OK || !cleared.LedgerCleared || cleared.LocksCleared != 1 {
+		t.Fatalf("clear response=%+v want ok/ledgerCleared/locksCleared=1", cleared)
+	}
+	if _, still := cleared.Availability["global:gpt-6.1-terra"]; still {
+		t.Fatalf("global:gpt-6.1-terra should be absent after clear: %+v", cleared.Availability)
+	}
+	if km := cleared.Availability["global:kimi-k3"]; km.State != "limited" {
+		t.Fatalf("6004 rate limit on kimi-k3 must not be cleared: %+v", km)
+	}
+
+	// 空裸模型名（如 global/）与显式域冲突必须返回 400
+	for _, body := range []string{
+		`{"realm":"global","model":"global/"}`,
+		`{"realm":"cn","model":"cn:   "}`,
+		`{"realm":"cn","model":"global/kimi-k3"}`,
+	} {
+		badReq := httptest.NewRequest(http.MethodPost, "/panel/api/models/availability/clear", bytes.NewBufferString(body))
+		badRec := httptest.NewRecorder()
+		pn.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("clear(%s) status=%d, want 400 body=%s", body, badRec.Code, badRec.Body.String())
+		}
 	}
 }

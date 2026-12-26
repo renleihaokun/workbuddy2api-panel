@@ -108,8 +108,8 @@
       if (appShell) { appShell.inert = true; appShell.setAttribute('aria-hidden', 'true'); }
       const finish = value => {
         veil.remove();
-        const stillLocked = !!document.querySelector('.account-drawer-veil, .veil.on, .confirm-veil');
-        const stillInert = !!document.querySelector('.account-drawer-veil, .confirm-veil');
+        const stillLocked = !!document.querySelector('.account-drawer-veil, .model-drawer-veil.open, .veil.on, .confirm-veil');
+        const stillInert = !!document.querySelector('.account-drawer-veil, .model-drawer-veil.open, .confirm-veil');
         if (!stillLocked) document.documentElement.classList.remove('lock');
         document.removeEventListener('keydown', onDialogKey, true);
         if (appShell && !stillInert) { appShell.inert = false; appShell.removeAttribute('aria-hidden'); }

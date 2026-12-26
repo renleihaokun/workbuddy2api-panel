@@ -397,6 +397,38 @@ func (p *Pool) BlockModelClear(uid, model string) {
 	p.dirty.Store(true)
 }
 
+// BlockModelClearRealm 清除指定域下所有账号对该模型的 11102/11158 确定性负缓存，
+// 返回实际清除的账号数。同样不触碰 6004/6000 限流冷却。供面板「重置模型状态」调用。
+func (p *Pool) BlockModelClearRealm(realm, model string) int {
+	if p == nil || model == "" {
+		return 0
+	}
+	if realm != "global" {
+		realm = "cn"
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cleared := 0
+	for _, e := range p.byUID {
+		if e == nil || e.a.Realm() != realm || len(e.modelCooldowns) == 0 {
+			continue
+		}
+		mc, exists := e.modelCooldowns[model]
+		if !exists || (!strings.HasPrefix(mc.Reason, "11102") && !strings.HasPrefix(mc.Reason, "11158")) {
+			continue
+		}
+		delete(e.modelCooldowns, model)
+		if len(e.modelCooldowns) == 0 {
+			e.modelCooldowns = nil
+		}
+		cleared++
+	}
+	if cleared > 0 {
+		p.dirty.Store(true)
+	}
+	return cleared
+}
+
 // ModelBlockKind 区分“全池模型级阻塞”的可重试语义。
 //
 // 6004/6000 是模型级限流，等重置或切模型即可；11102/11158 是确定性模型

@@ -1253,6 +1253,86 @@ func sortKeyedAggs(out []KeyedAgg) {
 	})
 }
 
+// ModelSuccessStat 某个 (域, 模型) 在全历史用量桶里的累计成功数与最近时间。
+// 用于 modelavail 首次启动空账本回填，保证已跑通的老模型立即可标为「可用」。
+type ModelSuccessStat struct {
+	Realm     string
+	Model     string
+	Successes int64
+	LastAt    time.Time
+}
+
+// ModelSuccessStats 按 (realm, model) 汇总全历史成功请求数（Req - Err > 0）。
+func (r *Recorder) ModelSuccessStats() []ModelSuccessStat {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.buckets) == 0 {
+		return nil
+	}
+	type agg struct {
+		realm     string
+		model     string
+		successes int64
+		lastAt    time.Time
+	}
+	by := make(map[string]*agg)
+	for _, b := range r.buckets {
+		if b == nil || b.Model == "" || b.Model == SearchModel || b.Model == "(unknown)" {
+			continue
+		}
+		okN := b.Req - b.Err
+		if okN <= 0 {
+			continue
+		}
+		realm := b.Realm
+		if realm == "" {
+			realm = modelid.RealmCN
+		}
+		var ts time.Time
+		switch {
+		case strings.HasPrefix(b.Scope, "h:"):
+			ts, _ = time.ParseInLocation(hourLayout, strings.TrimPrefix(b.Scope, "h:"), time.Local)
+		case strings.HasPrefix(b.Scope, "d:"):
+			ts, _ = time.ParseInLocation(dayLayout, strings.TrimPrefix(b.Scope, "d:"), time.Local)
+		}
+		if ts.IsZero() {
+			continue
+		}
+		k := realm + keySep + b.Model
+		a := by[k]
+		if a == nil {
+			a = &agg{realm: realm, model: b.Model}
+			by[k] = a
+		}
+		a.successes += okN
+		if ts.After(a.lastAt) {
+			a.lastAt = ts
+		}
+	}
+	if len(by) == 0 {
+		return nil
+	}
+	out := make([]ModelSuccessStat, 0, len(by))
+	for _, a := range by {
+		out = append(out, ModelSuccessStat{
+			Realm:     a.realm,
+			Model:     a.model,
+			Successes: a.successes,
+			LastAt:    a.lastAt,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Realm != out[j].Realm {
+			return out[i].Realm < out[j].Realm
+		}
+		return out[i].Model < out[j].Model
+	})
+	return out
+}
+
 // Describe 返回一行人类可读的占用摘要（启动日志用）。
 func (r *Recorder) Describe() string {
 	if r == nil {

@@ -3,19 +3,90 @@
   "cached": true,
   "fetched_at": "2026-12-24T12:45:00+08:00",
   "hidden_count": 1,
+  "availability": {
+    "cn:deepseek-v4.1-flash": {
+      "state": "ok",
+      "source": "ledger",
+      "success_count": 1672,
+      "last_success_at": "2026-12-24T12:44:00+08:00"
+    },
+    "global:deepseek-v4.1-flash": {
+      "state": "ok",
+      "source": "ledger",
+      "success_count": 8200,
+      "last_success_at": "2026-12-24T12:44:30+08:00"
+    },
+    "global:kimi-k3": {
+      "state": "ok",
+      "source": "ledger",
+      "success_count": 2300,
+      "last_success_at": "2026-12-24T12:20:00+08:00"
+    },
+    "global:deepseek-v4-pro": {
+      "state": "ok",
+      "source": "ledger",
+      "success_count": 2200,
+      "last_success_at": "2026-12-24T11:50:00+08:00"
+    },
+    "global:kimi-k3.2-flash": {
+      "state": "ok",
+      "source": "ledger",
+      "success_count": 916,
+      "last_success_at": "2026-12-24T10:15:00+08:00"
+    },
+    "cn:kimi-k3.2-flash": {
+      "state": "ok",
+      "source": "ledger",
+      "success_count": 796,
+      "last_success_at": "2026-12-24T12:10:00+08:00"
+    },
+    "global:qwen4-max": {
+      "state": "ok",
+      "source": "ledger",
+      "success_count": 234,
+      "last_success_at": "2026-12-24T09:30:00+08:00"
+    },
+    "global:gpt-6.1-terra": {
+      "state": "denied",
+      "source": "ledger",
+      "reason": "11158 model not allowed for account type",
+      "denied_count": 3,
+      "last_blocked_at": "2026-12-23T18:00:00+08:00"
+    },
+    "global:gpt-6-luna": {
+      "state": "denied",
+      "source": "ledger",
+      "reason": "11158 model not allowed for account type",
+      "denied_count": 3,
+      "last_blocked_at": "2026-12-23T18:01:00+08:00"
+    },
+    "global:auto-chat": {
+      "state": "missing",
+      "source": "ledger",
+      "reason": "11102 service info not found",
+      "missing_count": 2,
+      "last_blocked_at": "2026-12-22T14:00:00+08:00"
+    },
+    "global:hy3": {
+      "state": "ok",
+      "source": "ledger",
+      "success_count": 339,
+      "last_success_at": "2026-12-24T08:00:00+08:00"
+    }
+  },
   "models": [
     {
-      "id": "cn:deepseek-v4.1-flash",
-      "realm": "cn",
+      "id": "global/deepseek-v4.1-flash",
+      "realm": "global",
       "model": "deepseek-v4.1-flash",
       "name": "DeepSeek V4.1 Flash",
       "vendor": "DeepSeek",
-      "description": "快速对话模型（合成目录）",
-      "credits": "0.11",
-      "supported_efforts": [
-        "high",
-        "xhigh"
-      ],
+      "description": "国际版限时免费快速对话模型（合成目录）",
+      "credits": "0.00",
+      "promo_factor": 0,
+      "promo_credits": "0",
+      "promo_label": "限时免费",
+      "supported_efforts": ["high", "xhigh"],
       "default_effort": "high",
       "supports_reasoning": true,
       "supports_tool_call": true,
@@ -23,13 +94,117 @@
       "can_disable_thinking": true,
       "context_length": 1000000,
       "max_output_tokens": 128000,
-      "tags": [
-        "工具",
-        "视觉"
-      ]
+      "tags": ["免费"]
     },
     {
-      "id": "cn:glm-5.2",
+      "id": "global/kimi-k3",
+      "realm": "global",
+      "model": "kimi-k3",
+      "name": "Kimi K3",
+      "vendor": "Moonshot",
+      "description": "长上下文 Agent 主力模型（合成目录）",
+      "credits": "0.10",
+      "supported_efforts": ["low", "medium", "high", "xhigh"],
+      "default_effort": "high",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": true,
+      "can_disable_thinking": false,
+      "context_length": 1000000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "global/deepseek-v4-pro",
+      "realm": "global",
+      "model": "deepseek-v4-pro",
+      "name": "DeepSeek V4 Pro",
+      "vendor": "DeepSeek",
+      "description": "高推理能力模型（合成目录）",
+      "credits": "0.11",
+      "supported_efforts": ["high", "xhigh", "max"],
+      "default_effort": "high",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": false,
+      "can_disable_thinking": true,
+      "context_length": 1000000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "cn/deepseek-v4.1-flash",
+      "realm": "cn",
+      "model": "deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "vendor": "DeepSeek",
+      "description": "国内版快速对话模型，带夜间峰谷折扣（合成目录）",
+      "credits": "0.11",
+      "promo_label": "夜间折扣",
+      "supported_efforts": ["high", "xhigh"],
+      "default_effort": "high",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": true,
+      "can_disable_thinking": true,
+      "context_length": 1000000,
+      "max_output_tokens": 128000,
+      "tags": ["工具", "视觉"]
+    },
+    {
+      "id": "global/kimi-k3.2-flash",
+      "realm": "global",
+      "model": "kimi-k3.2-flash",
+      "name": "Kimi K3.2 Flash",
+      "vendor": "Moonshot",
+      "description": "Global · Kimi 首个 Flash 模型，主打速度与低延迟场景（合成目录）",
+      "credits": "0.00",
+      "promo_factor": 0,
+      "promo_credits": "0",
+      "promo_label": "限时免费",
+      "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+      "default_effort": "high",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": true,
+      "can_disable_thinking": false,
+      "context_length": 1000000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "cn/kimi-k3.2-flash",
+      "realm": "cn",
+      "model": "kimi-k3.2-flash",
+      "name": "Kimi K3.2 Flash",
+      "vendor": "Moonshot",
+      "description": "国内版 Kimi Flash 模型（合成目录）",
+      "credits": "0.10",
+      "supported_efforts": ["low", "medium", "high", "xhigh"],
+      "default_effort": "high",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": true,
+      "can_disable_thinking": false,
+      "context_length": 1000000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "global/qwen4-max",
+      "realm": "global",
+      "model": "qwen4-max",
+      "name": "Qwen4 Max",
+      "vendor": "Qwen",
+      "description": "高档多模态推理模型（合成目录）",
+      "credits": "0.53",
+      "supported_efforts": ["medium", "high"],
+      "default_effort": "high",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": true,
+      "can_disable_thinking": false,
+      "context_length": 1000000,
+      "max_output_tokens": 64000
+    },
+    {
+      "id": "cn/glm-5.2",
       "realm": "cn",
       "model": "glm-5.2",
       "name": "GLM-5.2",
@@ -39,10 +214,7 @@
       "promo_factor": 0.5,
       "promo_credits": "0.40",
       "promo_label": "夜间折扣",
-      "supported_efforts": [
-        "high",
-        "xhigh"
-      ],
+      "supported_efforts": ["high", "xhigh"],
       "default_effort": "high",
       "supports_reasoning": true,
       "supports_tool_call": true,
@@ -50,38 +222,26 @@
       "can_disable_thinking": true,
       "context_length": 1000000,
       "max_output_tokens": 131000,
-      "tags": [
-        "推理"
-      ]
+      "tags": ["推理"]
     },
     {
-      "id": "cn:hy3",
+      "id": "cn/minimax-m4",
       "realm": "cn",
-      "model": "hy3",
-      "name": "Hy3",
-      "vendor": "Preview",
-      "description": "限时免费（合成目录）",
-      "credits": "0",
-      "promo_factor": 0,
-      "promo_credits": "0",
-      "promo_label": "限时免费",
-      "supported_efforts": [
-        "low",
-        "high"
-      ],
+      "model": "minimax-m4",
+      "name": "MiniMax M4",
+      "vendor": "MiniMax",
+      "description": "低样本回退演示模型（合成目录）",
+      "credits": "0.35",
+      "supported_efforts": ["high"],
       "default_effort": "high",
       "supports_reasoning": true,
       "supports_tool_call": true,
       "supports_images": true,
-      "can_disable_thinking": false,
-      "context_length": 192000,
-      "max_output_tokens": 64000,
-      "tags": [
-        "免费"
-      ]
+      "context_length": 256000,
+      "max_output_tokens": 64000
     },
     {
-      "id": "global:hy3",
+      "id": "global/hy3",
       "realm": "global",
       "model": "hy3",
       "name": "Hy3 Global",
@@ -96,7 +256,69 @@
       "max_output_tokens": 393000
     },
     {
-      "id": "cn:auto",
+      "id": "global/gpt-6.1-terra",
+      "realm": "global",
+      "model": "gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
+      "vendor": "OpenAI",
+      "description": "付费档专属模型（免费账号返回 11158）",
+      "credits": "0.54",
+      "supported_efforts": ["low", "medium", "high"],
+      "default_effort": "medium",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": true,
+      "context_length": 400000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "global/gpt-6-luna",
+      "realm": "global",
+      "model": "gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "vendor": "OpenAI",
+      "description": "付费档轻量模型（免费账号返回 11158）",
+      "credits": "0.07",
+      "supported_efforts": ["low", "medium", "high"],
+      "default_effort": "medium",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": true,
+      "context_length": 400000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "global/auto-chat",
+      "realm": "global",
+      "model": "auto-chat",
+      "name": "Auto Chat",
+      "vendor": "Preview",
+      "description": "上游已下架残留条目（11102）",
+      "credits": null,
+      "supports_tool_call": false,
+      "supports_images": false,
+      "supports_reasoning": false,
+      "context_length": 128000,
+      "max_output_tokens": 16000
+    },
+    {
+      "id": "global/gemini-3.8-flash",
+      "realm": "global",
+      "model": "gemini-3.8-flash",
+      "name": "Gemini 3.8 Flash",
+      "vendor": "Google",
+      "description": "尚未实测的国际版模型（合成目录）",
+      "credits": "0.95",
+      "supported_efforts": ["low", "medium", "high"],
+      "default_effort": "high",
+      "supports_reasoning": true,
+      "supports_tool_call": true,
+      "supports_images": true,
+      "context_length": 1000000,
+      "max_output_tokens": 64000
+    },
+    {
+      "id": "cn/auto",
       "realm": "cn",
       "model": "auto",
       "name": "Auto",

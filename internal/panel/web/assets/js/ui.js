@@ -23,8 +23,8 @@ import { icon } from './components/icons.js';
     }
     drawerTrap = null;
     openDrawerUid = null;
-    const stillLocked = !!document.querySelector('.confirm-veil, .veil.on');
-    const stillInert = !!document.querySelector('.confirm-veil');
+    const stillLocked = !!document.querySelector('.confirm-veil, .veil.on, .model-drawer-veil.open');
+    const stillInert = !!document.querySelector('.confirm-veil, .model-drawer-veil.open');
     if (!stillInert) setInert(document.querySelector('.app-shell'), false);
     if (!stillLocked) document.documentElement.classList.remove('lock');
     if (restore && drawerReturnFocus && typeof drawerReturnFocus.focus === 'function') drawerReturnFocus.focus({ preventScroll: true });
@@ -211,6 +211,7 @@ import { icon } from './components/icons.js';
     document.addEventListener('keydown', ev => {
       if (ev.key === 'Escape') {
         if (document.querySelector('.confirm-veil, .veil.on, .ctx-pop')) return;
+        if (document.querySelector('.model-drawer-veil.open')) return;
         if ($('accountDrawerVeil')) closeDrawer();
         else close();
       }

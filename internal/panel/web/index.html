@@ -630,22 +630,38 @@
     </section>
 
     <section class="view mdv" id="view-models" hidden>
+      <div class="stats mdv-stats" id="mdStats" aria-label="模型与价格摘要"></div>
       <div class="box mdv-head">
         <header>
-          <h3>模型与价格<span class="hint">目录能力 · 思考档位 · 实测积分单价</span></h3>
+          <h3>模型与价格<span class="hint">实测三档单价 · 缓存优先比价 · Global 免费号可用性</span></h3>
           <span class="grow"></span>
           <span class="trange" id="mdRange"></span>
-          <button class="xs" id="btnMdReload" title="重新读取价格账本与目录缓存（不打上游）">刷新</button>
-          <button class="xs" id="btnModels" title="向上游重新拉取模型目录（60 秒冷却）">重新获取</button>
+          <button type="button" class="xs" id="btnMdReload" title="重新读取价格账本与目录缓存（不打上游）">刷新</button>
+          <button type="button" class="xs" id="btnModels" title="向上游重新拉取模型目录（60 秒冷却）">重新获取</button>
         </header>
         <div class="box-sub" id="mdSum">正在读取模型目录与价格账本…</div>
-        <div class="fbar" id="mdFilter">
-          <input id="mdQ" type="search" placeholder="搜索模型 ID / 名称 / 描述 / 厂商" aria-label="搜索模型">
+        <div class="fbar mdv-fbar" id="mdFilter">
           <span class="vtabs mdv-realms" id="mdRealmTabs" role="group" aria-label="按域筛选">
             <button type="button" data-realm="" class="on" aria-pressed="true">全部<span class="cnt" id="mdCntAll"></span></button>
             <button type="button" data-realm="cn" aria-pressed="false">CN<span class="cnt" id="mdCntCn"></span></button>
             <button type="button" data-realm="global" aria-pressed="false">Global<span class="cnt" id="mdCntGl"></span></button>
           </span>
+          <input id="mdQ" type="search" placeholder="搜索模型 ID / 名称 / 厂商" aria-label="搜索模型">
+          <select id="mdAvail" aria-label="按可用性筛选">
+            <option value="">全部状态</option>
+            <option value="ok">仅看可用</option>
+            <option value="unavailable">无权限 / 已下架</option>
+            <option value="limited">限流 / 部分可用</option>
+            <option value="unknown">未测</option>
+          </select>
+          <select id="mdPromo" aria-label="按价格筛选">
+            <option value="">全部价格</option>
+            <option value="priced">有实测缓存价</option>
+            <option value="split">有峰谷价差</option>
+            <option value="free">实测/限时免费</option>
+            <option value="discount">有折扣活动</option>
+            <option value="none">无积分样本</option>
+          </select>
           <select id="mdCap" aria-label="按能力筛选">
             <option value="">全部能力</option>
             <option value="tool">支持工具调用</option>
@@ -662,49 +678,58 @@
             <option value="xhigh">xhigh</option>
             <option value="max">max</option>
           </select>
-          <select id="mdPromo" aria-label="按价格筛选">
-            <option value="">全部价格</option>
-            <option value="split">有峰谷价差</option>
-            <option value="priced">有实测价</option>
-            <option value="free">限时免费</option>
-            <option value="discount">打折（非免费）</option>
-            <option value="none">无积分样本</option>
-          </select>
           <select id="mdSort" aria-label="排序方式">
-            <option value="usage" selected>使用频率 高 → 低（默认）</option>
-            <option value="default">推荐（目录顺序）</option>
+            <option value="usage" selected>使用频率 高 → 低</option>
+            <option value="pricecache">实测缓存价 低 → 高</option>
+            <option value="baseratio">相对基准 低 → 高</option>
+            <option value="priceout">实测输出价 低 → 高</option>
+            <option value="pricein">实测输入价 低 → 高</option>
             <option value="spend">区间扣费 高 → 低</option>
-            <option value="priceout">输出价 低 → 高</option>
-            <option value="priceeff">有效价 低 → 高</option>
-            <option value="rate">积分倍率 低 → 高</option>
             <option value="context">上下文长度 大 → 小</option>
             <option value="output">最大输出 大 → 小</option>
             <option value="name">模型 ID A → Z</option>
+            <option value="default">目录顺序</option>
           </select>
-          <span class="fbar-end"><span class="note" id="mdCount"></span><button class="xs ghost" id="mdReset" title="清空全部筛选条件">重置</button></span>
+          <label class="flab mdv-hide-denied" title="隐藏已实测 11158 无权限或 11102 已下架的模型">
+            <input type="checkbox" id="mdHideDenied"> 隐藏无权限 <span class="note" id="mdDeniedCnt"></span>
+          </label>
+          <span class="fbar-end"><span class="note" id="mdCount"></span><button type="button" class="xs ghost" id="mdReset" title="清空全部筛选条件">重置</button></span>
         </div>
         <div class="fbar mdv-basebar" id="mdBaseBar">
           <label class="mdv-base"><span class="lb">基准定价模型</span>
             <select id="mdBase" aria-label="基准定价模型"></select>
           </label>
-          <span class="note" id="mdBaseNote">—</span>
+          <span class="vtabs mdv-base-metrics" id="mdBaseMetric" role="group" aria-label="比价维度">
+            <button type="button" data-basemetric="cache" class="on" aria-pressed="true">缓存价</button>
+            <button type="button" data-basemetric="output" aria-pressed="false">输出价</button>
+            <button type="button" data-basemetric="input" aria-pressed="false">输入价</button>
+          </span>
+          <span class="note mdv-base-note" id="mdBaseNote">—</span>
           <span class="grow"></span>
-          <span class="note">相对倍率按当前生效上游积分倍率折算 · 实测有效价比值见详情</span>
+          <span class="note mdv-base-hint">CN/Global 同尺实测比价 · 不含牌价/均摊</span>
         </div>
-      </div>
-
-      <div class="mdv-split" id="mdSplit">
-        <div class="box mdv-list-box">
-          <div class="mdv-list-hd">
-            <span class="mdv-list-title">模型</span>
-            <span class="note" id="mdListNote">—</span>
+        <div class="mdv-ledger" id="mdSplit">
+          <div class="tbl-wrap tall mdv-tbl-wrap">
+            <table class="acc mdv-table">
+              <thead><tr>
+                <th class="col-model">模型</th>
+                <th class="col-realm">域</th>
+                <th class="col-avail">状态</th>
+                <th class="col-primary num" id="mdThPrimary">实测缓存价 <span class="th-unit">积分/1M</span></th>
+                <th class="col-ratio num" id="mdThRatio">相对基准</th>
+                <th class="col-tiers num" id="mdThOther">输入 / 输出 <span class="th-unit">积分/1M</span></th>
+                <th class="col-usage num">调用 / 扣费</th>
+                <th class="col-spec">规格 / 能力</th>
+              </tr></thead>
+              <tbody id="mdList" aria-label="模型列表">
+                <tr><td colspan="8" class="mdv-empty">正在读取模型目录与价格账本…</td></tr>
+              </tbody>
+            </table>
           </div>
-          <ul class="mdv-list" id="mdList" aria-label="模型列表"></ul>
-          <div class="mdv-list-foot note" id="mdListFoot">—</div>
-        </div>
-        <div class="mdv-detail" id="mdDetail">
-          <button type="button" class="xs ghost mdv-back" id="mdBack">← 模型列表</button>
-          <div id="mdDetailBody"><div class="mdv-empty">正在读取模型目录…</div></div>
+          <div class="mdv-table-foot">
+            <span class="note" id="mdListNote">—</span>
+            <span class="note" id="mdListFoot">—</span>
+          </div>
         </div>
       </div>
     </section>
@@ -1426,6 +1451,23 @@
       <button type="button" class="primary" id="btnKeySecretDone">我已保存</button>
     </footer>
   </div>
+</div>
+
+<!-- 模型详情抽屉（与 .app-shell 平级，确保打开抽屉设置 .app-shell inert 时抽屉完全可交互） -->
+<div class="model-drawer-veil" id="mdDetail" hidden>
+  <aside class="account-drawer model-drawer" role="dialog" aria-modal="true" aria-labelledby="mdDrawerTitle">
+    <header class="mdv-drawer-hd">
+      <div class="drawer-title">
+        <h3 id="mdDrawerTitle">模型详情</h3>
+        <div class="drawer-meta" id="mdDrawerMeta"></div>
+      </div>
+      <div class="mdv-drawer-hd-acts" id="mdDrawerActs"></div>
+      <button type="button" class="icon ghost drawer-close" id="mdBack" aria-label="关闭模型详情">×</button>
+    </header>
+    <div class="drawer-body" id="mdDetailBody">
+      <div class="mdv-empty">点击任意模型行查看实测三档价格、7×24 时段表与价格走势。</div>
+    </div>
+  </aside>
 </div>
 
 <!-- aria-live：操作结果用读屏软件也能听到，而不只是视觉上的右下角弹条 -->

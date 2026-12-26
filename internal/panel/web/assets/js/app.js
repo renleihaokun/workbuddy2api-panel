@@ -59,35 +59,46 @@ let overviewInFlight = false, logsInFlight = false, queueInFlight = false, chann
 let reqFetchSeq = 0, logFetchSeq = 0, creditFetchSeq = 0, reqUpdatedAt = 0, logUpdatedAt = 0;
 let acctMenuCloseHooked = false;
 /* 视图级筛选状态（模块级声明放在文件顶部，避免顶层 go() 早于声明执行时踩 TDZ）。 */
-let mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'usage' };
+let mdFilter = { q: '', realm: '', avail: '', cap: '', effort: '', promo: '', sort: 'usage', hideDenied: false };
 let mdCatalog = [], mdAll = [], mdProbes = {}, mdProbeByKey = {}, mdProbeOf = () => undefined;
-let mdLocks = [], mdRecent = [];
+let mdLocks = [], mdRecent = [], mdAvailability = {};
 let mdCatalogError = '', mdCatalogMeta = null;
 /* 用量快照（by_model_realm.requests 用于使用频率排序）与基准定价模型选择。 */
 let mdUsage = null, mdUsageErr = '';
 let mdBaseKey = '';
-/* 模型价格页状态：价格账本快照 + 左列选中项 + 当前走势指标 + 单模型曲线缓存。 */
+let mdBaseMetric = 'cache';
+/* 模型价格页状态：价格账本快照 + 当前抽屉模型 + 走势指标 + 单模型曲线缓存。 */
 let mdPrice = {
   models: [], byKey: new Map(), totals: null, storage: null, tz: '', tzOffset: 0,
   nowHour: 0, nowDow: 0, generated: '', windowFrom: '', windowTo: '', seriesTruncated: 0,
   error: '', loaded: false,
 };
 let mdSelKey = '';
-let mdMetric = 'output';
+let mdMetric = 'cache';
 let mdSeries = null;              // { key, state, loading, error, points, profile }
 const mdSeriesCache = new Map();  // 「窗口 + 模型」→ { points, profile }
 let mdSeriesSeq = 0;
 let mdSearchTimer = null;
 let mdChartTimer = null;
-let mdListScroll = 0;
-let mdPageScroll = 0;             // 窄屏列表⇄详情切换前整页的滚动位置
 let mdLoadedAt = 0;
+let mdDrawerOpen = false;
+let mdDrawerReturnFocus = null;
+let mdDrawerTrap = null;
 const LS_MD_SEL = 'wb2api.mdsel.v1';
 const LS_MD_BASE = 'wb2api.mdbase.v1';
+const LS_MD_BASE_METRIC = 'wb2api.mdbasemetric.v1';
+const LS_MD_HIDE_DENIED = 'wb2api.mdhidedenied.v1';
 const MD_DEFAULT_BASE = 'deepseek-v4.1-flash';
-const MD_WIDE_MQ = matchMedia('(min-width: 1181px)');
 try { mdSelKey = localStorage.getItem(LS_MD_SEL) || ''; } catch (e) { mdSelKey = ''; }
 try { mdBaseKey = localStorage.getItem(LS_MD_BASE) || ''; } catch (e) { mdBaseKey = ''; }
+try {
+  const savedMetric = localStorage.getItem(LS_MD_BASE_METRIC) || '';
+  if (savedMetric === 'cache' || savedMetric === 'output' || savedMetric === 'input') {
+    mdBaseMetric = savedMetric;
+    mdMetric = savedMetric;
+  }
+} catch (e) { /* 忽略 */ }
+try { mdFilter.hideDenied = localStorage.getItem(LS_MD_HIDE_DENIED) === '1'; } catch (e) { mdFilter.hideDenied = false; }
 let reqFilter = { q: '', outcome: '', key: '', realm: '', mismatchOnly: false };
 let reqEntries = [], reqTotal = 0, reqOffset = 0, reqArchiveOn = false;
 let reqExpandedIds = new Set();
@@ -434,7 +445,7 @@ function closeVeil(id) {
   if (i < 0) { if (veil) veil.classList.remove('on'); return; }
   const { prev } = DLG_STACK.splice(i, 1)[0];
   veil.classList.remove('on');
-  if (!DLG_STACK.length && !document.querySelector('.account-drawer-veil, .confirm-veil')) document.documentElement.classList.remove('lock');
+  if (!DLG_STACK.length && !document.querySelector('.account-drawer-veil, .model-drawer-veil.open, .confirm-veil')) document.documentElement.classList.remove('lock');
   if (prev && prev.focus) { try { prev.focus({ preventScroll: true }); } catch (e) { prev.focus(); } }
 }
 
@@ -775,6 +786,7 @@ function go(v) {
   const ws = VIEW_WORKSPACE[sub] || 'overview';
   currentSubview = sub;
   view = sub === 'pool' ? 'accounts' : (sub === 'tasks' ? 'taskscenter' : sub);
+  if (view !== 'models' && mdDrawerOpen) mdCloseDetail(false);
   applyWorkspace(ws);
   window.scrollTo(0, 0);
   const viewID = sub === 'pool' ? 'accounts' : (sub === 'tasks' ? 'taskscenter' : sub);
@@ -2053,30 +2065,33 @@ bindBatchActionBtn('btnKeepaliveAll', 'keepalive_all', '保活中…', '全部�
 bindBatchActionBtn('btnTravelAll', 'travel_all', '巡检中…', '旅行巡检', '旅行巡检已开始（串行防探测），结果见日志', '上一轮旅行巡检仍在执行，本次已跳过');
 bindBatchActionBtn('btnActivityAll', 'activity_all', '上报中…', '活跃上报', '活跃上报已开始（串行防探测），结果见日志', '上一轮活跃上报仍在执行，本次已跳过');
 
-/* ── 模型与价格（v6 主从页）─────────────────────────────────────────────
-   一个页面同时回答三个问题：
-     1) 这个模型现在多少钱（峰时/谷时、当前时段）；
-     2) 星期 × 小时里什么时候贵（7×24 时段表）；
-     3) 这段时间价格怎么走、我实际花了多少。
-   目录来自 /panel/api/models（共享缓存，切页不打上游）；价格来自
-   /panel/api/credit_prices（逐请求 usage.credit 反推）。切模型/切指标只重绘，
-   只有切模型时才补一次单模型曲线请求（带 seq 防竞态、按窗口+模型缓存）。 */
+/* ── 模型与价格（v8 账本全宽表 + 右侧详情抽屉）─────────────────────────
+   设计口径：
+     1) 主表全宽展示完整模型 ID，绝不截断；
+     2) 彻底移除「牌价比值」与主表「有效价」，面向长程 Agent 任务默认以
+        实测缓存命中价（cache）作主价格与相对基准维度，支持一键切换
+        「缓存价 | 输出价 | 输入价」；
+     3) 基准模型严格按用户所选（CN / Global 统一标尺，不再自动切同域）；
+     4) Global 可用性融合后端持久台账（modelavail）+ 实时锁池 + 窗口用量，
+        区分可用 / 无权限(11158) / 已下架(11102) / 不可用 / 限流 / 未测，
+        并支持一键隐藏无权限模型与抽屉内重置观测状态。 */
 
 function mdKeyOf(realm, model) { return String(realm || 'cn') + '\x00' + String(model || ''); }
 function mdKeyFromModel(m) { return mdKeyOf(mdModelRealm(m), mdModelBare(m)); }
-/* DOM data-key 不能带 \x00：换成 realm|model，模型名里不会出现竖线。 */
 function mdDataKey(key) { const i = String(key).indexOf('\x00'); return i < 0 ? String(key) : key.slice(0, i) + '|' + key.slice(i + 1); }
 function mdFromDataKey(s) { const i = String(s).indexOf('|'); return i < 0 ? String(s) : s.slice(0, i) + '\x00' + s.slice(i + 1); }
 function mdPad2(n) { return String(n).padStart(2, '0'); }
 function mdMetricLabel(metric) {
-  return ({ output: '输出价', input: '输入价', cache: '缓存价', effective: '有效价' })[metric] || '输出价';
+  return ({ cache: '缓存价', input: '输入价', output: '输出价', effective: '均摊价' })[metric] || '缓存价';
+}
+function mdMetricShort(metric) {
+  return ({ cache: '缓存', input: '输入', output: '输出', effective: '均摊' })[metric] || '缓存';
 }
 function mdRatioText(v) {
   const n = Number(v);
   if (!Number.isFinite(n) || n <= 0) return '—';
   return trimFixed(n.toFixed(2));
 }
-/* mdCreditShort 区间扣费：列表里用紧凑写法（12.1k / 1.45M），完整值进 title。 */
 function mdCreditShort(n) {
   const v = Number(n);
   if (!Number.isFinite(v)) return '—';
@@ -2084,9 +2099,6 @@ function mdCreditShort(n) {
   if (v >= 1e3) return trimFixed((v / 1e3).toFixed(1)) + 'k';
   return trimFixed(v.toFixed(2));
 }
-/* mdRatePart 倍率统一显示成 ×0.11：列表里没有列头，裸数字会被误读成价格。
-   上游 promo/rate 原文可能是 "0.50x"、"0x"、"0.11 credits"，前后缀都剥掉再补 ×，
-   否则会出现「×0.50x」「×0x」这种读不通的写法。 */
 function mdRatePart(v) {
   let s = String(v == null ? '' : v).trim();
   if (!s) return '—';
@@ -2117,10 +2129,18 @@ function mdNowClockText() {
   return mdTzLabel() + ' · ' + days[dow] + ' ' + (hm || (mdPad2(hour) + ':00'));
 }
 function mdTierLabel(t) { return t === 'peak' ? '峰时' : t === 'off' ? '谷时' : t === 'free' ? '免费' : '未知'; }
+function mdMultText(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n === 0) return '免费';
+  if (n >= 100) return '×' + Math.round(n);
+  if (n >= 10) return '×' + trimFixed(n.toFixed(1));
+  if (n >= 1) return '×' + trimFixed(n.toFixed(2));
+  if (n >= 0.01) return '×' + trimFixed(n.toFixed(2));
+  return '×' + n.toExponential(1);
+}
 
-/* ── 实测上限标注（保留旧页面的契约）──────────────────────────────────
-   scripts/probe_max_tokens.py --panel-out 写入探测结果，/panel/api/model_probes
-   只读透传。无数据时退回上游声称值。 */
+/* ── 实测上限标注 ─────────────────────────────────────────────────────── */
 function fmtK(n) { n = Number(n || 0); return n >= 1000 ? Math.round(n / 1000) + 'K' : String(n); }
 function probeDays(ts) {
   if (!ts) return null;
@@ -2138,43 +2158,38 @@ function mdOutBadge(m, pr) {
     if (pr.claimed && pr.measured < pr.claimed) {
       const x = pr.claimed / pr.measured;
       const xs = (x >= 10 ? Math.round(x) : Math.round(x * 10) / 10) + '×';
-      return '<span class="txt-warn fw-600" title="' + esc(tip) + '">' + fmtK(pr.measured) + ' ⚠</span><span class="note">钳制 ' + xs + esc(stale) + '</span>';
+      return '<span class="txt-warn fw-600" title="' + esc(tip) + '">' + fmtK(pr.measured) + ' ⚠</span> <span class="note">钳制 ' + xs + esc(stale) + '</span>';
     }
     return '<span class="txt-ok" title="' + esc(tip) + '">' + fmtK(pr.measured) + (pr.claimed && pr.measured > pr.claimed ? ' ↑' : ' ✓') + '</span>';
   }
-  if (pr.verdict === 'at_least' && pr.measured)
+  if (pr.verdict === 'at_least' && pr.measured) {
     return '<span class="muted" title="' + esc(tip) + '">≥' + fmtK(pr.measured) + '</span>';
-  return '<span class="muted" title="' + esc(tip) + '">?</span><span class="note">未测出' + esc(stale) + '</span>';
+  }
+  return '<span class="muted" title="' + esc(tip) + '">?</span> <span class="note">未测出' + esc(stale) + '</span>';
 }
 
-/* rateCell 倍率：牌价 vs 生效价。上游 credits 是牌价（转正后基准倍率），
-   modelPromotions 给当前生效折扣（限时免费 factor=0 / 夜间五折 0.5 等）——
-   WorkBuddy 客户端显示的正是生效价。有折扣：生效价大字 + 标签 + 划线牌价，
-   悬停带时段说明；无 factor 只有标签（错峰类）：牌价 + 标签。 */
+/* rateCell 仅用于详情抽屉「上游标签」参考展示，不参与任何比值计算。 */
 function rateCell(m) {
   const tipText = m.promo_note || (m.credits_reference ? '上游未下发实时倍率，显示 2026-11-20 官方快照参考价' : '');
   const tip = tipText ? ' title="' + esc(tipText) + '"' : '';
-  let html;
   if (m.promo_factor != null && m.promo_credits) {
     const base = (m.credits && String(m.credits) !== String(m.promo_credits))
       ? ' <s class="price-was">' + esc(mdRatePart(m.credits)) + '</s>' : '';
-    const label = m.promo_label ? ' <span class="tag ok">' + esc(m.promo_label) + '</span>' : '';
-    html = '<span class="help"' + tip + '><b>' + esc(mdRatePart(m.promo_credits)) + '</b>' + label + base + '</span>';
-  } else if (m.promo_label) {
-    html = '<span class="help"' + tip + '>' + (m.credits ? esc(mdRatePart(m.credits)) : '—') +
-      ' <span class="tag warn">' + esc(m.promo_label) + '</span></span>';
-  } else {
-    html = m.credits ? '<span class="help"' + tip + '>' + esc(mdRatePart(m.credits)) + '</span>' : '—';
+    const label = m.promo_label ? ' <span class="tag ok sm">' + esc(m.promo_label) + '</span>' : '';
+    return '<span class="help"' + tip + '><b>' + esc(mdRatePart(m.promo_credits)) + '</b>' + label + base + '</span>';
   }
-  return html;
+  if (m.promo_label) {
+    return '<span class="help"' + tip + '>' + (m.credits ? esc(mdRatePart(m.credits)) : '—') +
+      ' <span class="tag warn sm">' + esc(m.promo_label) + '</span></span>';
+  }
+  return m.credits ? '<span class="help"' + tip + '>' + esc(mdRatePart(m.credits)) + '</span>' : '<span class="muted">—</span>';
 }
 
-/* ── 模型目录（共享缓存快照）─────────────────────────────────────────── */
+/* ── 模型目录与价格账本加载 ───────────────────────────────────────────── */
 let modelsInFlight = null;
 let modelsInFlightKey = '';
 let modelsQueueReload = false;
-/* 「在途时切范围 / 点刷新」不能静默丢掉：请求还在跑就记一笔，结束后按新窗口重放一次。
-   否则旧窗口的数据会挂在新范围标签下（标签是「今天」，数字还是 168h）。 */
+
 async function loadModels(force) {
   if (modelsInFlight) {
     if (modelsInFlightKey !== (mdRangeKey() + (force ? '|f' : ''))) modelsQueueReload = true;
@@ -2184,8 +2199,8 @@ async function loadModels(force) {
   }
   const btn = $('btnMdReload');
   const done = btn ? setBusy(btn, '刷新中…') : null;
-  if (!mdAll.length && $('mdDetailBody')) {
-    $('mdDetailBody').innerHTML = '<div class="mdv-empty">正在读取模型目录与价格账本…</div>';
+  if (!mdAll.length && $('mdList')) {
+    $('mdList').innerHTML = '<tr><td colspan="8" class="mdv-empty">正在读取模型目录与价格账本…</td></tr>';
   }
   modelsInFlightKey = mdRangeKey() + (force ? '|f' : '');
   modelsInFlight = (async () => {
@@ -2199,7 +2214,6 @@ async function loadModels(force) {
       overviewLoadedAt && (Date.now() - overviewLoadedAt < 30000);
     const overviewP = overviewFresh ? Promise.resolve(overviewData) : api('overview').catch(() => ({}));
     const metricsP = api('request_metrics').catch(() => ({ recent: [] }));
-    // 使用频率：同时间范围的用量快照；失败不阻塞目录/价格，只让频率列显示不可用。
     const usageP = api('usage?' + q.toString())
       .then(d => ({ data: d }))
       .catch(e => ({ error: e.message }));
@@ -2209,11 +2223,9 @@ async function loadModels(force) {
       catalog = force ? await api('models/refresh', { method: 'POST' }) : await api('models');
     } catch (e) {
       catalogErr = e.message || '读取模型目录失败';
-      // 「重新获取」打上游失败时仍退回共享缓存，别把整页清空。
       try { catalog = await api('models'); } catch (e2) { /* 缓存也不可用 */ }
     }
     const [price, probes, overview, metrics, usage] = await Promise.all([priceP, probesP, overviewP, metricsP, usageP]);
-    // 已经有新窗口在排队：这次结果是旧窗口的，直接丢弃，别先画一遍旧数据再被覆盖。
     if (modelsQueueReload) return;
     mdApply(catalog, catalogErr, price, probes, overview, metrics, usage);
   })();
@@ -2235,11 +2247,16 @@ function mdApply(catalog, catalogErr, price, probes, overview, metrics, usage) {
       cached: catalog.cached !== false,
     };
   }
+  if (catalog && catalog.availability && typeof catalog.availability === 'object') {
+    mdAvailability = catalog.availability;
+  } else if (catalog) {
+    mdAvailability = {};
+  }
   mdCatalogError = catalogErr || '';
   mdUsage = (usage && usage.data) ? usage.data : null;
   mdUsageErr = (usage && usage.error) ? String(usage.error) : '';
+  mdUsageMap = null;
   if (mdUsage && !Array.isArray(mdUsage.by_model_realm) && !Array.isArray(mdUsage.by_model)) {
-    // 老接口/被中间层裁剪时别把「没有频率字段」伪装成「0 次请求」。
     mdUsage = null;
     mdUsageErr = mdUsageErr || '用量接口未返回模型维度';
   }
@@ -2271,7 +2288,6 @@ function mdApply(catalog, catalogErr, price, probes, overview, metrics, usage) {
     mdPrice = Object.assign(mdEmptyPrice(), { error: (price && price.error) || '接口不可用', loaded: true });
   }
   mdRebuildModels();
-  mdSyncSelection();
   mdRenderAll();
   mdLoadedAt = Date.now();
 }
@@ -2284,8 +2300,6 @@ function mdEmptyPrice() {
   };
 }
 
-/* mdRebuildModels 把目录与价格按 (realm, model) 合并：目录里的模型挂 px；
-   账本里有、目录里没有的模型补一行「目录外」，避免调价/下架后价格凭空消失。 */
 function mdRebuildModels() {
   const by = mdPrice.byKey || new Map();
   const seen = new Set();
@@ -2304,318 +2318,317 @@ function mdRebuildModels() {
       model: row.model, name: '', px: row, pxOnly: true,
     });
   }
+  mdBaseRowsCache = null;
 }
 
-/* ── 筛选 / 排序 ─────────────────────────────────────────────────────── */
-// mdRateValue 当前生效的积分倍率数值：优先促销价（限时免费 = 0），无倍率记为
-// Infinity 排到最后（排序时"没有价格"不该冒充最便宜）。
+/* ── 标识解析、实测单价提取与用量索引 ─────────────────────────────────── */
 function mdRateValue(m) {
   const raw = (m.promo_credits != null && m.promo_credits !== '') ? m.promo_credits : m.credits;
   const n = parseFloat(String(raw == null ? '' : raw).replace(/[^\d.]/g, ''));
   return Number.isFinite(n) ? n : Infinity;
 }
-
-// mdPxOf 模型上挂的实测价行（没有 = 无 credit 样本）。
-// 放在 mdRateValue 之后：前端契约测试从 mdRateValue 切到 mdItemHtml，
-// 这一段的函数必须自包含，不能引用切片外的状态。
 function mdPxOf(m) { return m && m.px ? m.px : null; }
-
-// mdSearchText 参与关键字搜索的字段（ID / 展示名 / 厂商 / 描述 / 标签）。
 function mdSearchText(m) {
-  return [m.id, m.name, m.vendor, m.description, (m.tags || []).join(' ')]
+  return [m.id, m.model, m.name, m.vendor, m.description, (m.tags || []).join(' ')]
     .filter(Boolean).join(' ').toLowerCase();
 }
-
-// mdSplitId 拆出 {realm, bare}：兼容 cn:x / cn/x / 裸名（裸名 realm 为空串）。
 function mdSplitId(id) {
   const s = String(id || '');
   const m = s.match(/^(cn|global)[:\/]/);
   return m ? { realm: m[1], bare: s.slice(m[0].length) } : { realm: '', bare: s };
 }
-function mdModelRealm(m) { return (m && m.realm) || mdSplitId(m && m.id).realm; }
+function mdModelRealm(m) { return (m && m.realm) || mdSplitId(m && m.id).realm || 'cn'; }
 function mdModelBare(m) { return (m && m.model) || mdSplitId(m && m.id).bare; }
 function mdProbeKey(m) { return mdModelRealm(m) + ':' + mdModelBare(m); }
-
-// mdMatch 单个模型是否满足全部筛选条件。
-function mdMatch(m, f) {
-  f = f || mdFilter;
-  if (f.q) {
-    const text = mdSearchText(m);
-    // 空格分词后逐个匹配：多关键词是 AND，便于"cn 视觉"这类组合查询。
-    for (const kw of f.q.toLowerCase().split(/\s+/).filter(Boolean)) {
-      if (!text.includes(kw)) return false;
-    }
-  }
-  if (f.realm && mdModelRealm(m) !== f.realm) return false;
-  if (f.cap === 'tool' && !m.supports_tool_call) return false;
-  if (f.cap === 'vision' && !m.supports_images) return false;
-  if (f.cap === 'reasoning' && !m.supports_reasoning) return false;
-  if (f.cap === 'default' && !m.is_default) return false;
-  if (f.effort === 'off') {
-    if (!m.can_disable_thinking) return false;
-  } else if (f.effort && !(m.supported_efforts || []).includes(f.effort)) {
-    return false;
-  }
-  const factor = m.promo_factor == null ? null : Number(m.promo_factor);
-  if (f.promo === 'promo' && factor == null && !m.promo_label) return false;
-  if (f.promo === 'free' && !(factor === 0)) return false;
-  if (f.promo === 'discount' && !(factor != null && factor > 0)) return false;
-  const px = mdPxOf(m);
-  if (f.promo === 'priced' && !(px && px.effective != null)) return false;
-  if (f.promo === 'split' && !(px && px.levels && px.levels.detected)) return false;
-  if (f.promo === 'none' && px && px.effective != null) return false;
-  return true;
+function mdLevelMetric(px) {
+  const v = px && px.levels && px.levels.metric;
+  return (v === 'input' || v === 'cache' || v === 'output') ? v : 'output';
 }
 
-/* mdFreqOf 本区间请求数（使用频率）。优先 by_model_realm 的 realm+model，
-   旧服务端回退 by_model 的裸模型；typeof 守卫让前端切片测试在没有 mdUsage
-   的上下文里安全返回 0。 */
-function mdFreqOf(m) {
-  if (typeof mdUsage === 'undefined' || !mdUsage) return 0;
+/* mdUnitPrices 提取模型的实测三档单价（缓存 / 输入 / 输出，积分/1M token）。
+   峰谷模型以 peak 价作主值、off_peak 价作谷时副值；free 档全为 0；1p 样本不足时
+   三档均为 null（不把受缓存命中率影响的 effective 伪装成单价）。 */
+function mdUnitPrices(px) {
+  const empty = {
+    mode: 'none', isFree: false, isSplit: false, splitRatio: null, splitMetric: 'output',
+    cache: null, cacheOff: null, input: null, inputOff: null, output: null, outputOff: null,
+    avg: null,
+  };
+  if (!px || px.mode === 'none') return empty;
+  const avg = (px.effective != null && Number.isFinite(Number(px.effective))) ? Number(px.effective) : null;
+  if (px.mode === 'free') {
+    return {
+      mode: 'free', isFree: true, isSplit: false, splitRatio: null, splitMetric: 'output',
+      cache: 0, cacheOff: null, input: 0, inputOff: null, output: 0, outputOff: null, avg: 0,
+    };
+  }
+  const isSplit = !!(px.levels && px.levels.detected);
+  const numOrNull = v => (v != null && Number.isFinite(Number(v)) && Number(v) >= 0) ? Number(v) : null;
+  const pick = key => {
+    if (isSplit) {
+      const p = px.peak ? numOrNull(px.peak[key]) : null;
+      const o = px.off_peak ? numOrNull(px.off_peak[key]) : null;
+      return { val: p != null ? p : numOrNull(px[key]), off: o };
+    }
+    return { val: numOrNull(px[key]), off: null };
+  };
+  const c = pick('cache');
+  const inp = pick('input');
+  const out = pick('output');
+  return {
+    mode: px.mode || '1p',
+    isFree: false,
+    isSplit,
+    splitRatio: isSplit ? numOrNull(px.levels.ratio) : null,
+    splitMetric: mdLevelMetric(px),
+    cache: c.val, cacheOff: c.off,
+    input: inp.val, inputOff: inp.off,
+    output: out.val, outputOff: out.off,
+    avg,
+  };
+}
+
+function mdMetricVal(px, metric) {
+  const u = mdUnitPrices(px);
+  const k = (metric === 'output' || metric === 'input') ? metric : 'cache';
+  const val = u[k];
+  const off = u[k + 'Off'];
+  return {
+    metric: k,
+    mode: u.mode,
+    isFree: u.isFree,
+    isSplit: u.isSplit,
+    splitRatio: u.splitRatio,
+    value: val,
+    off,
+    hasValue: u.isFree || (val != null && Number.isFinite(val)),
+    positive: !u.isFree && val != null && Number.isFinite(val) && val > 0,
+    avg: u.avg,
+  };
+}
+
+/* mdUsageStatsOf 返回当前时间窗内的 { requests, errors }。 */
+function mdUsageStatsOf(m) {
+  const zero = { requests: 0, errors: 0 };
+  if (typeof mdUsage === 'undefined' || !mdUsage) return zero;
   const realm = mdModelRealm(m);
   const bare = mdModelBare(m);
   const num = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
-  if (typeof mdUsageMap !== 'undefined') {
-    if (!mdUsageMap || mdUsageMap.src !== mdUsage) {
-      const idx = Object.create(null);
-      if (Array.isArray(mdUsage.by_model_realm)) {
-        for (const x of mdUsage.by_model_realm) {
-          if (!x) continue;
-          idx[String(x.realm || 'cn') + ':' + String(x.key || '')] = num(x.requests);
-        }
-        mdUsageMap = { src: mdUsage, realmMode: true, idx };
-      } else if (Array.isArray(mdUsage.by_model)) {
-        for (const x of mdUsage.by_model) {
-          if (!x) continue;
-          const s = mdSplitId(String(x.key || ''));
-          const b = (s && s.bare) ? s.bare : String(x.key || '');
-          const xr = x.realm ? String(x.realm) : '';
-          const k = xr + ':' + b;
-          if (!(k in idx)) idx[k] = num(x.requests);
-        }
-        mdUsageMap = { src: mdUsage, realmMode: false, idx };
-      } else {
-        mdUsageMap = { src: mdUsage, realmMode: false, idx };
+  if (!mdUsageMap || mdUsageMap.src !== mdUsage) {
+    const idx = Object.create(null);
+    if (Array.isArray(mdUsage.by_model_realm)) {
+      for (const x of mdUsage.by_model_realm) {
+        if (!x) continue;
+        idx[String(x.realm || 'cn') + ':' + String(x.key || '')] = {
+          requests: num(x.requests), errors: num(x.errors),
+        };
       }
+      mdUsageMap = { src: mdUsage, realmMode: true, idx };
+    } else if (Array.isArray(mdUsage.by_model)) {
+      for (const x of mdUsage.by_model) {
+        if (!x) continue;
+        const s = mdSplitId(String(x.key || ''));
+        const b = (s && s.bare) ? s.bare : String(x.key || '');
+        const xr = x.realm ? String(x.realm) : '';
+        const k = xr + ':' + b;
+        if (!(k in idx)) idx[k] = { requests: num(x.requests), errors: num(x.errors) };
+      }
+      mdUsageMap = { src: mdUsage, realmMode: false, idx };
+    } else {
+      mdUsageMap = { src: mdUsage, realmMode: false, idx };
     }
-    if (mdUsageMap.realmMode) {
-      const k = realm + ':' + bare;
-      return k in mdUsageMap.idx ? mdUsageMap.idx[k] : 0;
-    }
-    const kExact = realm + ':' + bare;
-    if (kExact in mdUsageMap.idx) return mdUsageMap.idx[kExact];
-    const kAny = ':' + bare;
-    return kAny in mdUsageMap.idx ? mdUsageMap.idx[kAny] : 0;
   }
-  const rows = mdUsage.by_model_realm;
-  if (Array.isArray(rows)) {
-    // 新接口给了 by_model_realm：本域没有这一行就是 0 次，不能拿合并行
-    // （realm 为空、包含两个域）来顶，否则会把另一域的请求数算到本域。
-    const hit = rows.find(x => x && String(x.key) === bare &&
-      String(x.realm || 'cn') === realm);
-    return hit ? num(hit.requests) : 0;
+  if (mdUsageMap.realmMode) {
+    return mdUsageMap.idx[realm + ':' + bare] || zero;
   }
-  const merged = mdUsage.by_model;
-  if (Array.isArray(merged)) {
-    // 旧 by_model 的 key 可能是上游原始名（带 cn/global 前缀），先拆成裸名再比。
-    const bareOf = x => {
-      const s = mdSplitId(String(x && x.key || ''));
-      return (s && s.bare) ? s.bare : String(x && x.key || '');
-    };
-    const hit = merged.find(x => x && bareOf(x) === bare &&
-      (!x.realm || String(x.realm) === realm));
-    if (hit) return num(hit.requests);
-  }
-  return 0;
+  return mdUsageMap.idx[realm + ':' + bare] || mdUsageMap.idx[':' + bare] || zero;
 }
+function mdFreqOf(m) { return mdUsageStatsOf(m).requests; }
 
-// mdSortList 按当前排序条件返回新数组（不改动入参，保持上游原始顺序可回溯）。
-function mdSortList(list, f) {
-  f = f || mdFilter;
-  const out = list.slice();
-  const num = v => { const n = Number(v || 0); return Number.isFinite(n) ? n : 0; };
-  const pxNum = (m, key) => {
-    const px = mdPxOf(m);
-    if (!px) return NaN;
-    const n = Number(px[key]);
-    return Number.isFinite(n) ? n : NaN;
-  };
-  const asc = get => out.sort((a, b) => {
-    const av = get(a), bv = get(b);
-    const an = Number.isFinite(av), bn = Number.isFinite(bv);
-    if (!an && !bn) return String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
-    if (!an) return 1;
-    if (!bn) return -1;
-    return av - bv || String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
-  });
-  const desc = get => out.sort((a, b) => {
-    const av = get(a), bv = get(b);
-    const an = Number.isFinite(av), bn = Number.isFinite(bv);
-    if (!an && !bn) return String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
-    if (!an) return 1;
-    if (!bn) return -1;
-    return bv - av || String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
-  });
-  if (f.sort === 'usage') out.sort((a, b) => mdFreqOf(b) - mdFreqOf(a));
-  else if (f.sort === 'rate') out.sort((a, b) => mdRateValue(a) - mdRateValue(b));
-  else if (f.sort === 'context') desc(m => num(m.context_length));
-  else if (f.sort === 'output') desc(m => num(m.max_output_tokens));
-  else if (f.sort === 'name') out.sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
-  else if (f.sort === 'spend') desc(m => pxNum(m, 'credits'));
-  else if (f.sort === 'priceout') asc(m => pxNum(m, 'output'));
-  else if (f.sort === 'priceeff') asc(m => pxNum(m, 'effective'));
-  return out;
-}
-
-// mdAvailabilityOf 合成 Global 模型当前可用性：模型锁优先于最近请求结果。
-// 只返回有真实本地证据的状态；目录中存在但从未请求过的模型标为“待验证”，
-// 避免把“上游列出了模型”误当成“当前账号有权限”。
+/* ── 可用性状态合成（持久台账 + 实时锁池 + 窗口用量回退）──────────────── */
 function mdAvailabilityOf(m, locks, recent) {
-  if (mdModelRealm(m) !== 'global') return null;
+  const realm = mdModelRealm(m);
   const bare = mdModelBare(m);
+  const avKey = realm + ':' + bare;
+  const rec = (mdAvailability && typeof mdAvailability === 'object') ? mdAvailability[avKey] : null;
+  if (rec && rec.state) {
+    const reason = String(rec.reason || '').trim();
+    const okN = Number(rec.success_count) || 0;
+    const denN = Number(rec.denied_count) || 0;
+    const missN = Number(rec.missing_count) || 0;
+    const blkN = Number(rec.blocked_count) || 0;
+    const lastOk = rec.last_success_at ? ago(rec.last_success_at) : '';
+    const lastBlk = rec.last_blocked_at ? ago(rec.last_blocked_at) : '';
+    const unlockMs = parseAPITime(rec.unlock_at);
+    const unlockIn = unlockMs > Date.now() ? dur(Math.round((unlockMs - Date.now()) / 1000)) : '';
+    if (rec.state === 'partial') {
+      return {
+        key: 'partial', label: '部分可用', cls: 'warn', unavailable: false, canClear: false,
+        detail: '仍有 ' + Number(rec.servable || 0) + ' / ' + Number(rec.total || 0) + ' 个账号可服务，已锁 ' + Number(rec.locked || 0) + ' 个' + (reason ? ' · ' + reason : ''),
+        tip: '仍有 ' + Number(rec.servable || 0) + ' 个账号可服务；已锁 ' + Number(rec.locked || 0) + ' 个' + (reason ? '；' + reason : ''),
+        raw: rec,
+      };
+    }
+    if (rec.state === 'starved') {
+      return {
+        key: 'starved', label: '账号暂不可用', cls: 'mute', unavailable: false, canClear: false,
+        detail: '当前域没有空闲健康账号，与模型本身无关',
+        tip: '没有账号能服务该模型，但并非该模型自身被锁；请检查账号冷却或并发占用',
+        raw: rec,
+      };
+    }
+    if (rec.state === 'denied') {
+      const sub = [denN ? '累计拒答 ' + denN + ' 次' : '', lastBlk ? '最近 ' + lastBlk : '', reason].filter(Boolean).join(' · ');
+      return {
+        key: 'denied', label: '无权限', cls: 'bad', unavailable: true, canClear: true,
+        detail: '免费/当前账号类型不支持该模型（11158）' + (sub ? ' · ' + sub : ''),
+        tip: '当前账号类型无权使用该模型（11158）' + (sub ? '；' + sub : ''),
+        raw: rec,
+      };
+    }
+    if (rec.state === 'missing') {
+      const sub = [missN ? '累计缺失 ' + missN + ' 次' : '', lastBlk ? '最近 ' + lastBlk : '', reason].filter(Boolean).join(' · ');
+      return {
+        key: 'missing', label: '已下架', cls: 'bad', unavailable: true, canClear: true,
+        detail: '上游目录残留，实际请求返回模型不存在（11102）' + (sub ? ' · ' + sub : ''),
+        tip: '上游返回模型不存在（11102）' + (sub ? '；' + sub : ''),
+        raw: rec,
+      };
+    }
+    if (rec.state === 'blocked') {
+      const sub = [blkN ? '归档命中 ' + blkN + ' 次' : '', lastBlk ? '最近 ' + lastBlk : ''].filter(Boolean).join(' · ');
+      return {
+        key: 'blocked', label: '不可用', cls: 'bad', unavailable: true, canClear: true,
+        detail: '历史请求命中确定性模型拒绝（11102 / 11158）' + (sub ? ' · ' + sub : ''),
+        tip: '历史请求命中模型拒绝（11102/11158）' + (sub ? '；' + sub : ''),
+        raw: rec,
+      };
+    }
+    if (rec.state === 'limited') {
+      const sub = [unlockIn ? '预计 ' + unlockIn + ' 后重试' : '', reason].filter(Boolean).join(' · ');
+      return {
+        key: 'limited', label: '限流中', cls: 'warn', unavailable: false, canClear: false,
+        detail: '模型级冷却中' + (sub ? ' · ' + sub : ''),
+        tip: '模型级限流冷却' + (sub ? '；' + sub : ''),
+        raw: rec,
+      };
+    }
+    if (rec.state === 'ok') {
+      const sub = [okN ? '累计成功 ' + fmtTok(okN) + ' 次' : '', lastOk ? '最近成功 ' + lastOk : ''].filter(Boolean).join(' · ');
+      return {
+        key: 'ok', label: '可用', cls: 'ok', unavailable: false, canClear: false,
+        detail: sub || '已通过真实请求验证可用',
+        tip: '实测可用' + (sub ? ' · ' + sub : ''),
+        raw: rec,
+      };
+    }
+  }
+
+  // 回退路径：实时锁池 → 窗口用量/价格样本 → 最近 100 条请求
   locks = Array.isArray(locks) ? locks : mdLocks;
-  recent = Array.isArray(recent) ? recent : mdRecent;
-  const lock = locks.find(r => r && r.realm === 'global' && r.model === bare);
+  const lock = locks.find(r => r && r.realm === realm && r.model === bare);
   if (lock) {
     const reason = String(lock.reason || '').trim();
     const lower = reason.toLowerCase();
     if (lock.state === 'partial') {
-      return { key: 'partial', label: '部分可用', cls: 'warn',
-        tip: '仍有 ' + Number(lock.servable || 0) + ' 个 global 账号可服务；已锁 ' + Number(lock.locked || 0) + ' 个' + (reason ? '；' + reason : '') };
+      return { key: 'partial', label: '部分可用', cls: 'warn', unavailable: false, canClear: false,
+        detail: '仍有 ' + Number(lock.servable || 0) + ' 个账号可服务；已锁 ' + Number(lock.locked || 0) + ' 个' + (reason ? ' · ' + reason : ''),
+        tip: '仍有 ' + Number(lock.servable || 0) + ' 个账号可服务；已锁 ' + Number(lock.locked || 0) + ' 个' + (reason ? '；' + reason : '') };
     }
     if (lock.state === 'starved') {
-      return { key: 'starved', label: '账号暂不可用', cls: 'mute',
-        tip: '没有账号能服务该模型，但并非该模型自身被锁；请检查账号冷却/在途占用' };
+      return { key: 'starved', label: '账号暂不可用', cls: 'mute', unavailable: false, canClear: false,
+        detail: '没有账号能服务该模型，与模型本身无关',
+        tip: '没有账号能服务该模型，但并非该模型自身被锁' };
     }
     if (lower.startsWith('11158') || lower.includes('not allowed for user type')) {
-      return { key: 'denied', label: '无权限', cls: 'bad',
-        tip: '当前 global 账号类型不支持该模型' + (reason ? '；' + reason : '') };
+      return { key: 'denied', label: '无权限', cls: 'bad', unavailable: true, canClear: true,
+        detail: '当前账号类型不支持该模型（11158）' + (reason ? ' · ' + reason : ''),
+        tip: '当前账号类型不支持该模型' + (reason ? '；' + reason : '') };
     }
     if (lower.startsWith('11102') || lower.includes('service info not found')) {
-      return { key: 'missing', label: '上游无此模型', cls: 'bad',
+      return { key: 'missing', label: '已下架', cls: 'bad', unavailable: true, canClear: true,
+        detail: '上游目录残留，实际请求返回模型不存在（11102）' + (reason ? ' · ' + reason : ''),
         tip: '上游目录残留，实际请求返回模型不存在' + (reason ? '；' + reason : '') };
     }
-    return { key: 'limited', label: '限流/不可用', cls: 'warn',
+    return { key: 'limited', label: '限流中', cls: 'warn', unavailable: false, canClear: false,
+      detail: '模型级冷却中' + (reason ? ' · ' + reason : ''),
       tip: '模型级冷却中' + (reason ? '；' + reason : '') };
   }
-  const ev = recent.find(e => {
-    if (!e || e.model == null) return false;
-    return mdModelRealm({ id: e.model }) === 'global' && mdModelBare({ id: e.model }) === bare;
-  });
+
+  const px = mdPxOf(m);
+  const us = mdUsageStatsOf(m);
+  const okCount = Math.max(0, us.requests - us.errors);
+  if ((px && Number(px.samples) > 0) || okCount > 0) {
+    const n = okCount || Number(px.samples) || 0;
+    return { key: 'ok', label: '可用', cls: 'ok', unavailable: false, canClear: false,
+      detail: '当前时间窗内实测成功 ' + fmtTok(n) + ' 次',
+      tip: '当前时间窗内已有真实成功调用（' + fmtTok(n) + ' 次）' };
+  }
+
+  recent = Array.isArray(recent) ? recent : mdRecent;
+  const ev = recent.find(e => e && e.model != null && mdModelRealm({ id: e.model }) === realm && mdModelBare({ id: e.model }) === bare);
   if (ev) {
     const status = Number(ev.status || 0);
-    const when = ev.time ? new Date(ev.time).toLocaleString('zh-CN', { hour12: false }) : '';
+    const evTs = ev.time ? parseAPITime(ev.time) : 0;
+    const when = evTs > 0 ? fmtLocalDateTime(evTs) : '';
     if (ev.outcome === 'success' || (status >= 200 && status < 300)) {
-      return { key: 'ok', label: '可用', cls: 'ok',
+      return { key: 'ok', label: '可用', cls: 'ok', unavailable: false, canClear: false,
+        detail: '最近一次真实请求成功' + (when ? ' · ' + when : ''),
         tip: '最近一次真实请求成功' + (when ? ' · ' + when : '') };
     }
     if (status === 429) {
-      return { key: 'rate', label: '限流', cls: 'warn',
+      return { key: 'limited', label: '限流', cls: 'warn', unavailable: false, canClear: false,
+        detail: '最近一次请求被限流' + (when ? ' · ' + when : ''),
         tip: '最近一次请求被限流' + (when ? ' · ' + when : '') };
     }
-    if (status >= 500) {
-      return { key: 'upstream', label: '上游错误', cls: 'bad',
-        tip: '最近一次请求上游错误 HTTP ' + status + (when ? ' · ' + when : '') };
-    }
-    return { key: 'failed', label: '最近失败', cls: 'bad',
+    return { key: 'failed', label: '最近失败', cls: 'bad', unavailable: false, canClear: false,
+      detail: '最近一次请求失败 HTTP ' + (status || '—') + (when ? ' · ' + when : ''),
       tip: '最近一次请求失败 HTTP ' + (status || '—') + (when ? ' · ' + when : '') };
   }
-  return { key: 'unknown', label: '待验证', cls: 'mute',
-    tip: '尚无模型锁或近期真实请求记录；目录存在不代表当前账号有权限' };
-}
 
-// mdAvailabilityTag 可用性徽标（Global 专用；cn 返回空串）。
-function mdAvailabilityTag(m) {
-  const av = mdAvailabilityOf(m);
-  if (!av) return '';
-  return ' <span class="tag ' + av.cls + ' md-avail" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>';
-}
-
-/* ── 列表渲染 ────────────────────────────────────────────────────────── */
-function mdPriceSummaryHtml(px) {
-  if (!px) return '<span class="mdv-chip">无样本</span>';
-  if (px.mode === 'free') return '<span class="mdv-chip free">免费</span>';
-  const lv = (px.levels && px.levels.detected) ? px.levels : null;
-  if (lv) {
-    // 峰谷按哪个指标识别，chip 就标哪个（缺输出价时会退到输入价，别一律写「输出价」）。
-    const mtr = mdLevelMetric(px);
-    const mt = mdMetricLabel(mtr);
-    const peak = (px.peak && px.peak[mtr] != null) ? px.peak[mtr] : lv.peak;
-    const off = (px.off_peak && px.off_peak[mtr] != null) ? px.off_peak[mtr] : lv.off;
-    return '<span class="mdv-chip off" title="谷时' + mt + '">谷 ' + esc(fmtPrice(off)) + '</span>' +
-      '<span class="mdv-chip peak" title="峰时' + mt + '">峰 ' + esc(fmtPrice(peak)) + '</span>' +
-      '<span class="mdv-chip ratio" title="峰/谷倍数">×' + esc(mdRatioText(lv.ratio)) + '</span>';
+  if (us.requests > 0 && us.errors >= us.requests) {
+    return { key: 'failed', label: '调用均失败', cls: 'bad', unavailable: false, canClear: false,
+      detail: '本区间 ' + fmtTok(us.requests) + ' 次请求全部失败',
+      tip: '本区间 ' + fmtTok(us.requests) + ' 次请求均失败（无成功记录）' };
   }
-  if (px.output != null) return '<span class="mdv-chip" title="输出价">输出 ' + esc(fmtPrice(px.output)) + '</span>';
-  if (px.effective != null) return '<span class="mdv-chip" title="综合价">综合 ' + esc(fmtPrice(px.effective)) + '</span>';
-  return '<span class="mdv-chip">无三档</span>';
+
+  if (realm === 'global') {
+    return { key: 'unknown', label: '未测', cls: 'mute', unavailable: false, canClear: false,
+      detail: '尚未观测到成功或拒答记录；Global 免费账号仅开放部分模型',
+      tip: '尚无本地实测记录；目录存在不代表免费账号有权限' };
+  }
+  return { key: 'catalog', label: '常规', cls: 'mute', unavailable: false, canClear: false,
+    detail: 'CN 域目录模型，当前无异常记录',
+    tip: 'CN 域目录模型，当前无异常或限流记录' };
 }
 
-function mdItemHtml(m) {
-  const key = mdKeyFromModel(m);
-  const realmKey = mdModelRealm(m);
-  const realm = realmLabel(realmKey);
-  const av = mdAvailabilityOf(m);
-  const px = mdPxOf(m);
-  const bare = mdModelBare(m) || '（目录外）';
-  const spend = (px && Number(px.tokens) > 0) ? (mdCreditShort(px.credits != null ? px.credits : 0) + ' 积分') : '';
-  const freq = mdFreqOf(m);
-  const freqText = mdUsage ? fmtTok(freq) + ' 次' : '';
-  const meta = [freqText, spend].filter(Boolean).join(' · ');
-  const metaTitle = [
-    freqText ? '本区间请求数 ' + fmtTok(freq) : '',
-    spend ? '本区间扣费 ' + spend : '',
-    mdUsageErr ? '使用频率不可用：' + mdUsageErr : '',
-  ].filter(Boolean).join(' · ');
-  const eff = (px && px.effective != null) ? fmtPrice(px.effective) : '—';
-  const on = key === mdSelKey;
-  return '<li><button type="button" class="mdv-item' + (on ? ' on' : '') + '" data-key="' + esc(mdDataKey(key)) + '"' +
-    (on ? ' aria-current="true"' : '') + '>' +
-    '<span class="mdv-item-top"><span class="mdv-item-id" title="' + esc(String(m.id || bare)) + '">' + esc(bare) + '</span>' +
-      realmBadge(realmKey, realm) +
-      (av ? '<span class="tag ' + av.cls + '" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>' : '') +
-      (meta ? '<span class="mdv-item-spend" title="' + esc(metaTitle) + '">' + esc(meta) + '</span>'
-            : '') + '</span>' +
-    '<span class="mdv-item-bot">' + rateCell(m) + mdPriceSummaryHtml(px) + mdBaseChipHtml(m) +
-      '<span class="eff" title="有效价 = 区间实际扣除积分 ÷ token">有效 ' + esc(eff) + '</span></span>' +
-    '</button></li>';
+function mdAvailCellHtml(av) {
+  if (!av) return '<span class="mdv-avail-untested">—</span>';
+  if (av.key === 'ok') {
+    return '<span class="gstat ok" title="' + esc(av.tip) + '"><i></i>' + esc(av.label) + '</span>';
+  }
+  if (av.key === 'unknown' || av.key === 'catalog') {
+    return '<span class="mdv-avail-untested" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>';
+  }
+  return '<span class="tag ' + esc(av.cls) + ' sm" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>';
 }
 
-/* ── 基准定价模型与相对倍率 ─────────────────────────────────────────
-   列表里的「基准 ×N」按**当前生效的上游积分倍率**计算（promo_credits 优先，
-   其次 credits）。目标域没有同名基准时回退到所选基准行，并在 tooltip 里写明
-   实际用的是哪个域。实测有效价比值只在详情里展示，避免把两种口径混成一个数。 */
+/* ── 基准定价模型与实测三档比值（零牌价比值、零有效价、CN/Global 同尺）── */
 function mdBaseRows() {
-  if (typeof mdBaseRowsCache !== 'undefined' && mdBaseRowsCache && mdBaseRowsCache.src === mdAll) {
-    return mdBaseRowsCache.rows;
-  }
+  if (mdBaseRowsCache && mdBaseRowsCache.src === mdAll) return mdBaseRowsCache.rows;
   const seen = new Set();
   const out = [];
   for (const m of mdAll) {
-    // 目录外补的行没有 credits，选成基准只会让所有 chip 变成「基准 —」。
-    if (m && m.pxOnly) continue;
+    if (!m) continue;
     const key = mdKeyFromModel(m);
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(m);
-    }
+    if (!seen.has(key)) { seen.add(key); out.push(m); }
   }
-  if (typeof mdBaseRowsCache !== 'undefined') mdBaseRowsCache = { src: mdAll, rows: out };
+  mdBaseRowsCache = { src: mdAll, rows: out };
   return out;
 }
 
 function mdBaseLabel(m) {
   return realmLabel(mdModelRealm(m)) + ' · ' + String(mdModelBare(m) || '—');
-}
-
-function mdRateValueText(m) {
-  // 优先保留上游原文（"0.50x" / "x0.10"），mdRatePart 会统一成 ×0.50 / ×0.10；
-  // 只有原文缺失时才退回数值格式化。
-  const raw = (m && m.promo_credits != null && m.promo_credits !== '') ? m.promo_credits : (m && m.credits);
-  const text = String(raw == null ? '' : raw).trim();
-  if (text && /[0-9]/.test(text)) return text;
-  const n = Number(mdRateValue(m));
-  return Number.isFinite(n) ? trimFixed(n.toFixed(4)) : '—';
 }
 
 function mdResolveBase() {
@@ -2625,92 +2638,51 @@ function mdResolveBase() {
     const hit = rows.find(m => mdKeyFromModel(m) === mdBaseKey);
     if (hit) return hit;
   }
-  const byName = rows.filter(m => mdModelBare(m) === MD_DEFAULT_BASE);
-  const pick = byName.find(m => mdModelRealm(m) === 'cn') || byName[0] ||
-    rows.find(m => Number.isFinite(mdRateValue(m)));
-  return pick || rows[0];
+  const hasPos = m => mdMetricVal(mdPxOf(m), mdBaseMetric).positive;
+  const defCN = rows.find(m => mdModelRealm(m) === 'cn' && mdModelBare(m) === MD_DEFAULT_BASE && hasPos(m));
+  if (defCN) return defCN;
+  const priced = rows.filter(hasPos).sort((a, b) => mdFreqOf(b) - mdFreqOf(a));
+  if (priced.length) return priced[0];
+  const anyDef = rows.find(m => mdModelRealm(m) === 'cn' && mdModelBare(m) === MD_DEFAULT_BASE) ||
+    rows.find(m => mdModelBare(m) === MD_DEFAULT_BASE);
+  return anyDef || rows[0];
 }
 
-function mdBaseRateOf(realm) {
-  const base = mdResolveBase();
-  if (!base) return null;
-  const sameRealm = mdBaseRows().find(m => mdModelRealm(m) === realm &&
-    mdModelBare(m) === mdModelBare(base));
-  const use = sameRealm || base;
-  const r = Number(mdRateValue(use));
-  return Number.isFinite(r) && r > 0 ? r : null;
-}
-
+/* mdBaseInfo 严格以用户选中的基准模型为分母（不按域偷换！），计算三档实测比值。 */
 function mdBaseInfo(m) {
   const base = mdResolveBase();
-  const realm = mdModelRealm(m);
-  const use = base
-    ? (mdBaseRows().find(x => mdModelRealm(x) === realm &&
-        mdModelBare(x) === mdModelBare(base)) || base)
-    : null;
-  const baseRate = mdBaseRateOf(realm);
-  const rate = Number(mdRateValue(m));
-  const ratio = (baseRate != null && Number.isFinite(rate)) ? rate / baseRate : null;
-  const basePx = use ? mdPxOf(use) : null;
-  const px = mdPxOf(m);
-  const measuredRatio = (basePx && Number(basePx.effective) > 0 && px && Number(px.effective) > 0)
-    ? Number(px.effective) / Number(basePx.effective) : null;
-  return {
-    base, use, baseRealm: use ? mdModelRealm(use) : '',
-    rate, baseRate, ratio, measuredRatio,
-    isSelf: !!(base && use && mdKeyFromModel(m) === mdKeyFromModel(use)),
+  const metric = (mdBaseMetric === 'output' || mdBaseMetric === 'input') ? mdBaseMetric : 'cache';
+  const baseU = base ? mdUnitPrices(mdPxOf(base)) : mdUnitPrices(null);
+  const curU = mdUnitPrices(mdPxOf(m));
+  const tierRatio = (curVal, baseVal) => {
+    if (curU.isFree) return 0;
+    if (baseVal == null || !(baseVal > 0) || curVal == null || !(curVal >= 0)) return null;
+    return curVal / baseVal;
   };
-}
-
-function mdMultText(v) {
-  const n = Number(v);
-  if (!Number.isFinite(n) || n < 0) return '—';
-  if (n === 0) return '免费';
-  if (n >= 100) return '×' + Math.round(n);
-  if (n >= 10) return '×' + trimFixed(n.toFixed(1));
-  if (n >= 1) return '×' + trimFixed(n.toFixed(2));
-  if (n >= 0.01) return '×' + trimFixed(n.toFixed(3));
-  return '×' + n.toExponential(1);
-}
-
-function mdBaseChipHtml(m) {
-  const bi = mdBaseInfo(m);
-  if (!bi.base) {
-    return '<span class="mdv-chip base miss" title="目录为空，无法解析基准模型">基准 —</span>';
-  }
-  if (bi.baseRate == null) {
-    const why = Number(mdRateValue(bi.use)) === 0
-      ? '基准模型当前免费，无法计算相对倍率'
-      : '基准模型缺少积分倍率';
-    return '<span class="mdv-chip base miss" title="' + esc(why) + '">基准 —</span>';
-  }
-  if (bi.ratio == null) {
-    return '<span class="mdv-chip base miss" title="本模型缺少积分倍率，无法计算相对基准">基准 —</span>';
-  }
-  if (bi.isSelf) {
-    return '<span class="mdv-chip base self" title="当前模型就是所选基准模型">基准 ×1</span>';
-  }
-  const tip = '按当前生效上游积分倍率：本模型 ' + mdRatePart(mdRateValueText(m)) +
-    ' ÷ 基准 ' + mdBaseLabel(bi.use) + ' ' + mdRatePart(mdRateValueText(bi.use)) +
-    ' = ' + mdMultText(bi.ratio) +
-    (bi.measuredRatio != null
-      ? '；实测有效价比值 ' + mdMultText(bi.measuredRatio)
-      : '；实测有效价比值 —（两侧要有有效价样本）');
-  return '<span class="mdv-chip base" title="' + esc(tip) + '">基准 ' + mdMultText(bi.ratio) + '</span>';
-}
-
-function mdBaseDetailHtml(m) {
-  const bi = mdBaseInfo(m);
-  if (!bi.base) return '<span class="mdv-base-detail">目录为空，无法解析基准模型。</span>';
-  const bits = [];
-  bits.push('基准 <b>' + esc(mdBaseLabel(bi.use)) + '</b>');
-  bits.push('倍率 ' + esc(mdRatePart(mdRateValueText(bi.use))));
-  if (bi.baseRate == null) bits.push('牌价比值 —');
-  else if (bi.ratio == null) bits.push('牌价比值 —（本模型缺少倍率）');
-  else bits.push('牌价比值 <b>' + esc(mdMultText(bi.ratio)) + '</b>');
-  if (bi.measuredRatio != null) bits.push('实测 ' + esc(mdMultText(bi.measuredRatio)));
-  else bits.push('实测 —（两侧要有有效价样本）');
-  return '<span class="mdv-base-detail">' + bits.join(' · ') + '</span>';
+  const ratios = {
+    cache: tierRatio(curU.cache, baseU.cache),
+    cacheOff: curU.cacheOff != null ? tierRatio(curU.cacheOff, baseU.cache) : null,
+    input: tierRatio(curU.input, baseU.input),
+    inputOff: curU.inputOff != null ? tierRatio(curU.inputOff, baseU.input) : null,
+    output: tierRatio(curU.output, baseU.output),
+    outputOff: curU.outputOff != null ? tierRatio(curU.outputOff, baseU.output) : null,
+  };
+  const baseVal = baseU[metric];
+  const baseOffVal = baseU[metric + 'Off'];
+  return {
+    base,
+    metric,
+    baseUnits: baseU,
+    curUnits: curU,
+    baseVal: (baseVal != null && baseVal > 0) ? baseVal : null,
+    baseOffVal,
+    baseIsFree: baseU.isFree,
+    isFree: curU.isFree,
+    isSelf: !!(base && mdKeyFromModel(m) === mdKeyFromModel(base)),
+    ratios,
+    primaryRatio: ratios[metric],
+    primaryOffRatio: ratios[metric + 'Off'],
+  };
 }
 
 function mdSyncBase() {
@@ -2726,30 +2698,49 @@ function mdRenderBaseSelect() {
   const sel = $('mdBase');
   if (!sel) return;
   const rows = mdBaseRows().slice();
-  const freq = m => mdFreqOf(m);
-  rows.sort((a, b) => {
-    const ar = mdModelRealm(a) === 'global' ? 1 : 0;
-    const br = mdModelRealm(b) === 'global' ? 1 : 0;
-    if (ar !== br) return ar - br;
-    const af = freq(a), bf = freq(b);
-    if (af !== bf) return bf - af;
-    return String(mdModelBare(a)).localeCompare(String(mdModelBare(b)));
-  });
   if (!rows.length) {
     sel.innerHTML = '<option value="">目录为空</option>';
     sel.value = '';
     return;
   }
-  sel.innerHTML = rows.map(m => {
-    const key = mdKeyFromModel(m);
-    const r = Number(mdRateValue(m));
-    const suffix = Number.isFinite(r) ? '（' + esc(mdRatePart(mdRateValueText(m))) + '）' : '（倍率缺失）';
-    return '<option value="' + esc(mdDataKey(key)) + '"' + (key === mdBaseKey ? ' selected' : '') + '>' +
-      esc(mdBaseLabel(m)) + suffix + '</option>';
-  }).join('');
-  if (mdBaseKey && !rows.some(m => mdKeyFromModel(m) === mdBaseKey)) {
-    sel.innerHTML = '<option value="">' + esc(MD_DEFAULT_BASE + '（目录中未找到）') + '</option>' + sel.innerHTML;
+  const mtr = mdBaseMetric;
+  const mShort = mdMetricShort(mtr);
+  const priced = [];
+  const other = [];
+  for (const m of rows) {
+    const mv = mdMetricVal(mdPxOf(m), mtr);
+    if (mv.positive) priced.push({ m, mv });
+    else other.push({ m, mv });
   }
+  const byFreq = (a, b) => {
+    const df = mdFreqOf(b.m) - mdFreqOf(a.m);
+    if (df !== 0) return df;
+    const dr = (mdModelRealm(a.m) === 'global' ? 1 : 0) - (mdModelRealm(b.m) === 'global' ? 1 : 0);
+    if (dr !== 0) return dr;
+    return String(mdModelBare(a.m)).localeCompare(String(mdModelBare(b.m)));
+  };
+  priced.sort(byFreq);
+  other.sort(byFreq);
+
+  const optHtml = ({ m, mv }) => {
+    const key = mdKeyFromModel(m);
+    let suffix;
+    if (mv.isFree) suffix = '（免费）';
+    else if (mv.positive) {
+      suffix = '（' + mShort + ' ' + fmtPrice(mv.value) + '）';
+    } else if (mdPxOf(m) && mdPxOf(m).mode !== 'none') {
+      suffix = '（缺' + mShort + '）';
+    } else {
+      suffix = '（无样本）';
+    }
+    return '<option value="' + esc(mdDataKey(key)) + '"' + (key === mdBaseKey ? ' selected' : '') + '>' +
+      esc(mdBaseLabel(m) + suffix) + '</option>';
+  };
+
+  let html = '';
+  if (priced.length) html += '<optgroup label="有实测' + esc(mShort) + '价">' + priced.map(optHtml).join('') + '</optgroup>';
+  if (other.length) html += '<optgroup label="免费 / 暂缺' + esc(mShort) + '价">' + other.map(optHtml).join('') + '</optgroup>';
+  sel.innerHTML = html;
   sel.value = mdBaseKey ? mdDataKey(mdBaseKey) : '';
 }
 
@@ -2757,14 +2748,160 @@ function mdRenderBaseNote() {
   const el = $('mdBaseNote');
   if (!el) return;
   const base = mdResolveBase();
-  if (!base) { el.textContent = '目录为空，暂时无法选择基准模型'; return; }
-  const rate = mdBaseRateOf(mdModelRealm(base));
-  const px = mdPxOf(base);
-  const bits = [mdBaseLabel(base)];
-  bits.push(rate != null ? '牌价 ' + mdRatePart(mdRateValueText(base)) : '牌价 —');
-  if (px && Number(px.effective) > 0) bits.push('实测 ' + fmtPrice(px.effective) + ' 积分/1M');
-  else bits.push('实测 —');
-  el.textContent = '基准：' + bits.join(' · ');
+  if (!base) {
+    el.textContent = '目录为空，暂时无法选择基准模型';
+    el.className = 'note mdv-base-note';
+    return;
+  }
+  const u = mdUnitPrices(mdPxOf(base));
+  const mv = mdMetricVal(mdPxOf(base), mdBaseMetric);
+  const mLabel = mdMetricLabel(mdBaseMetric);
+  if (!mv.positive) {
+    const why = mv.isFree ? '当前实测免费（无法作分母）' : '缺少实测' + mLabel + '拟合';
+    el.textContent = mdBaseLabel(base) + ' ' + why + '，建议换选有实测' + mLabel + '的收费模型';
+    el.className = 'note mdv-base-note is-warn';
+    return;
+  }
+  const bits = [];
+  if (u.cache != null) bits.push('缓存 ' + fmtPrice(u.cache) + (u.isSplit && u.cacheOff != null ? '（谷 ' + fmtPrice(u.cacheOff) + '）' : ''));
+  if (u.input != null) bits.push('输入 ' + fmtPrice(u.input));
+  if (u.output != null) bits.push('输出 ' + fmtPrice(u.output));
+  el.textContent = '基准实测：' + bits.join(' · ') + ' 积分/1M';
+  el.className = 'note mdv-base-note';
+}
+
+/* ── 筛选与排序 ──────────────────────────────────────────────────────── */
+function mdMatch(m, f) {
+  f = f || mdFilter;
+  if (f.q) {
+    const text = mdSearchText(m);
+    for (const kw of f.q.toLowerCase().split(/\s+/).filter(Boolean)) {
+      if (!text.includes(kw)) return false;
+    }
+  }
+  if (f.realm && mdModelRealm(m) !== f.realm) return false;
+  const av = mdAvailabilityOf(m);
+  if (f.hideDenied && f.avail !== 'unavailable' && av && av.unavailable) return false;
+  if (f.avail) {
+    if (f.avail === 'ok' && !(av && (av.key === 'ok' || av.key === 'catalog'))) return false;
+    if (f.avail === 'unavailable' && !(av && av.unavailable)) return false;
+    if (f.avail === 'limited' && !(av && (av.key === 'limited' || av.key === 'partial' || av.key === 'starved' || av.key === 'failed'))) return false;
+    if (f.avail === 'unknown' && !(av && av.key === 'unknown')) return false;
+  }
+  if (f.cap === 'tool' && !m.supports_tool_call) return false;
+  if (f.cap === 'vision' && !m.supports_images) return false;
+  if (f.cap === 'reasoning' && !m.supports_reasoning) return false;
+  if (f.cap === 'default' && !m.is_default) return false;
+  if (f.effort === 'off') {
+    if (!m.can_disable_thinking) return false;
+  } else if (f.effort && !(m.supported_efforts || []).includes(f.effort)) {
+    return false;
+  }
+  const factor = m.promo_factor == null ? null : Number(m.promo_factor);
+  const px = mdPxOf(m);
+  const mv = mdMetricVal(px, mdBaseMetric);
+  if (f.promo === 'promo' && factor == null && !m.promo_label) return false;
+  if (f.promo === 'free' && !(factor === 0 || (px && px.mode === 'free'))) return false;
+  if (f.promo === 'discount' && !(factor != null && factor > 0) && !m.promo_label) return false;
+  if (f.promo === 'priced' && !mv.positive) return false;
+  if (f.promo === 'split' && !(px && px.levels && px.levels.detected)) return false;
+  if (f.promo === 'none' && px && px.mode !== 'none') return false;
+  return true;
+}
+
+function mdSortList(list, f) {
+  f = f || mdFilter;
+  const out = list.slice();
+  const num = v => { const n = Number(v || 0); return Number.isFinite(n) ? n : 0; };
+  const tierVal = (m, metric) => {
+    const mv = mdMetricVal(mdPxOf(m), metric);
+    if (mv.isFree) return 0;
+    return mv.hasValue ? mv.value : NaN;
+  };
+  const asc = get => out.sort((a, b) => {
+    const av = get(a), bv = get(b);
+    const an = Number.isFinite(av), bn = Number.isFinite(bv);
+    if (!an && !bn) return mdFreqOf(b) - mdFreqOf(a) || String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
+    if (!an) return 1;
+    if (!bn) return -1;
+    return av - bv || mdFreqOf(b) - mdFreqOf(a) || String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
+  });
+  const desc = get => out.sort((a, b) => {
+    const av = get(a), bv = get(b);
+    const an = Number.isFinite(av), bn = Number.isFinite(bv);
+    if (!an && !bn) return String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
+    if (!an) return 1;
+    if (!bn) return -1;
+    return bv - av || String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
+  });
+  if (f.sort === 'usage') {
+    out.sort((a, b) => {
+      const df = mdFreqOf(b) - mdFreqOf(a);
+      if (df !== 0) return df;
+      const aUn = mdAvailabilityOf(a).unavailable ? 1 : 0;
+      const bUn = mdAvailabilityOf(b).unavailable ? 1 : 0;
+      if (aUn !== bUn) return aUn - bUn;
+      return String(a.model || a.id || '').localeCompare(String(b.model || b.id || ''));
+    });
+  } else if (f.sort === 'pricecache') asc(m => tierVal(m, 'cache'));
+  else if (f.sort === 'priceout') asc(m => tierVal(m, 'output'));
+  else if (f.sort === 'pricein') asc(m => tierVal(m, 'input'));
+  else if (f.sort === 'baseratio') asc(m => {
+    const bi = mdBaseInfo(m);
+    if (bi.isFree) return 0;
+    return bi.primaryRatio != null ? bi.primaryRatio : NaN;
+  });
+  else if (f.sort === 'spend') desc(m => {
+    const px = mdPxOf(m);
+    return px && Number(px.tokens) > 0 && Number.isFinite(Number(px.credits)) ? Number(px.credits) : NaN;
+  });
+  else if (f.sort === 'rate') out.sort((a, b) => mdRateValue(a) - mdRateValue(b));
+  else if (f.sort === 'context') desc(m => num(m.context_length));
+  else if (f.sort === 'output') desc(m => num(m.max_output_tokens));
+  else if (f.sort === 'name') out.sort((a, b) => String(a.model || a.id || '').localeCompare(String(b.model || b.id || '')));
+  return out;
+}
+
+/* ── KPI 摘要带与表头 ────────────────────────────────────────────────── */
+function mdRenderStats() {
+  const host = $('mdStats');
+  if (!host) return;
+  const cnN = mdAll.filter(m => mdModelRealm(m) !== 'global').length;
+  const glList = mdAll.filter(m => mdModelRealm(m) === 'global');
+  let glOk = 0, glDenied = 0, glLim = 0, glErr = 0, glUnk = 0;
+  for (const m of glList) {
+    const av = mdAvailabilityOf(m);
+    if (av.key === 'ok') glOk++;
+    else if (av.unavailable) glDenied++;
+    else if (av.key === 'unknown') glUnk++;
+    else if (av.key === 'failed') glErr++;
+    else glLim++;
+  }
+  const mShort = mdMetricShort(mdBaseMetric);
+  let hasPrimary = 0, freeN = 0, splitN = 0, totalCredits = 0;
+  for (const m of mdAll) {
+    const px = mdPxOf(m);
+    if (!px) continue;
+    if (px.mode === 'free') freeN++;
+    if (px.levels && px.levels.detected) splitN++;
+    if (mdMetricVal(px, mdBaseMetric).positive) hasPrimary++;
+    if (Number(px.tokens) > 0 && Number.isFinite(Number(px.credits))) totalCredits += Number(px.credits);
+  }
+  const t = mdPrice.totals || {};
+  const cov = t.coverage_pct != null ? Number(t.coverage_pct).toFixed(1) + '%' : '—';
+  const samples = Number(t.samples) || 0;
+  host.innerHTML =
+    '<div class="stat"><div class="k">目录模型</div><div class="v">' + esc(String(mdAll.length)) + '</div>' +
+      '<div class="s">CN ' + cnN + ' · Global ' + glList.length + '</div></div>' +
+    '<div class="stat' + (glOk > 0 ? ' good' : '') + '"><div class="k">Global 免费可用</div><div class="v">' +
+      esc(glList.length ? (glOk + ' / ' + glList.length) : '—') + '</div>' +
+      '<div class="s">' + (glList.length
+        ? ('无权限/下架 ' + glDenied + (glLim ? ' · 限流 ' + glLim : '') + (glErr ? ' · 失败 ' + glErr : '') + ' · 未测 ' + glUnk)
+        : '当前无 Global 目录') + '</div></div>' +
+    '<div class="stat"><div class="k">有实测' + esc(mShort) + '价</div><div class="v">' + esc(String(hasPrimary)) + '</div>' +
+      '<div class="s">' + (splitN ? splitN + ' 个有峰谷 · ' : '') + freeN + ' 个实测免费</div></div>' +
+    '<div class="stat"><div class="k">区间总扣费</div><div class="v">' + esc(mdCreditShort(totalCredits)) + '</div>' +
+      '<div class="s">' + (samples ? fmtTok(samples) + ' 样本 · 覆盖 ' + cov : '尚无积分样本') + '</div></div>';
 }
 
 function mdRenderSummary() {
@@ -2776,19 +2913,14 @@ function mdRenderSummary() {
   if (range) bits.push(range);
   bits.push(mdAll.length ? mdAll.length + ' 个模型' : '目录为空');
   const base = mdResolveBase();
-  if (base) bits.push('基准 ' + String(mdModelBare(base) || '—'));
-  if (mdFilter.sort === 'usage') bits.push(mdUsageErr ? '使用频率不可用，按目录顺序' : '按使用频率排序');
-  else if (mdUsageErr) bits.push('使用频率不可用');
+  if (base) bits.push('基准 ' + mdBaseLabel(base) + '（' + mdMetricLabel(mdBaseMetric) + '）');
   if (mdPrice.loaded && !mdPrice.error) {
     const priced = Number(t.models) || 0;
     if (priced) {
-      bits.push(priced + ' 个有价格');
-      if (Number(t.split_models)) bits.push(Number(t.split_models) + ' 个有峰谷');
-      if (Number(t.samples)) bits.push(fmtTok(t.samples) + ' 样本 · 覆盖 ' + (Number(t.coverage_pct) || 0).toFixed(1) + '%');
       if (Number(t.changes_7d)) bits.push('近 7 天调价 ' + Number(t.changes_7d) + ' 次');
       if (mdPrice.storage && mdPrice.storage.since) bits.push('账本自 ' + String(mdPrice.storage.since).replace('T', ' '));
     } else {
-      bits.push('还没有积分样本：发起一次带 usage.credit 的对话后回来');
+      bits.push('尚无积分样本：发起带 usage.credit 的对话后自动生成实测单价');
     }
   } else if (mdPrice.error) {
     bits.push('价格读取失败：' + mdPrice.error);
@@ -2798,13 +2930,184 @@ function mdRenderSummary() {
   el.title = el.textContent;
 }
 
+function mdRenderTableHead() {
+  const thP = $('mdThPrimary');
+  const thR = $('mdThRatio');
+  const thO = $('mdThOther');
+  const mtr = mdBaseMetric;
+  if (thP) {
+    thP.innerHTML = '实测' + esc(mdMetricLabel(mtr)) + ' <span class="th-unit">积分/1M</span>';
+    thP.classList.add('is-active-metric');
+  }
+  if (thR) {
+    thR.innerHTML = '相对基准 <span class="th-unit">' + esc(mdMetricShort(mtr)) + '</span>';
+    thR.classList.add('is-active-metric');
+  }
+  if (thO) {
+    const pair = mtr === 'cache' ? '输入 / 输出' : (mtr === 'output' ? '缓存 / 输入' : '缓存 / 输出');
+    thO.innerHTML = esc(pair) + ' <span class="th-unit">积分/1M</span>';
+  }
+  const promoOpt = $('mdPromo') && $('mdPromo').querySelector('option[value="priced"]');
+  if (promoOpt) promoOpt.textContent = '有实测' + mdMetricLabel(mtr);
+  if ($('mdBaseMetric')) {
+    for (const b of $('mdBaseMetric').querySelectorAll('button[data-basemetric]')) {
+      const on = b.dataset.basemetric === mtr;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+}
+
+/* ── 全宽账本表格渲染 ────────────────────────────────────────────────── */
+function mdPrimaryCellHtml(m) {
+  const px = mdPxOf(m);
+  const mv = mdMetricVal(px, mdBaseMetric);
+  const mShort = mdMetricShort(mdBaseMetric);
+  if (mv.isFree) {
+    return '<div class="mdv-cell-main is-free">免费</div><div class="mdv-cell-sub sans">实测 0 积分</div>';
+  }
+  if (mv.hasValue) {
+    if (mv.isSplit && mv.off != null) {
+      const nowTier = px && px.now && px.now.tier && !mdNowIsStale() ? ' · 现' + mdTierLabel(px.now.tier) : '';
+      const tip = '峰时' + mShort + '价 ' + fmtPrice(mv.value) + ' · 谷时 ' + fmtPrice(mv.off) + ' 积分/1M';
+      return '<div class="mdv-cell-main" title="' + esc(tip) + '">' + esc(fmtPrice(mv.value)) + '</div>' +
+        '<div class="mdv-cell-sub" title="' + esc(tip) + '">谷 ' + esc(fmtPrice(mv.off)) + esc(nowTier) + '</div>';
+    }
+    return '<div class="mdv-cell-main">' + esc(fmtPrice(mv.value)) + '</div>' +
+      (px && px.samples ? '<div class="mdv-cell-sub">' + esc(fmtTok(px.samples)) + ' 样本</div>' : '');
+  }
+  if (px && px.mode !== 'none') {
+    const why = px.mode === '1p' ? '样本不足' : '无' + mShort + '拟合';
+    const tip = why + (px.samples ? '（' + px.samples + ' 样本）' : '') + '；可切换比价维度查看其它档位';
+    return '<div class="mdv-cell-main is-muted" title="' + esc(tip) + '">—</div>' +
+      '<div class="mdv-cell-sub sans" title="' + esc(tip) + '">' + esc(why) + '</div>';
+  }
+  return '<div class="mdv-cell-main is-muted">—</div>';
+}
+
+function mdRatioCellHtml(m) {
+  const bi = mdBaseInfo(m);
+  const mLabel = mdMetricLabel(bi.metric);
+  if (!bi.base) return '<div class="mdv-ratio is-miss">—</div>';
+  if (bi.isFree) {
+    return '<div class="mdv-ratio is-free" title="实测免费（0 积分）">免费</div>';
+  }
+  if (bi.baseVal == null) {
+    const why = bi.baseIsFree
+      ? '所选基准当前免费，无法作分母'
+      : '所选基准缺少实测' + mLabel + '拟合';
+    return '<div class="mdv-ratio is-miss" title="' + esc(why) + '">—</div>';
+  }
+  if (bi.isSelf) {
+    const sub = bi.primaryOffRatio != null
+      ? '<div class="mdv-cell-sub">谷 ' + esc(mdMultText(bi.primaryOffRatio)) + '</div>' : '';
+    return '<div class="mdv-ratio is-self" title="当前所选基准定价模型">基准 ×1</div>' + sub;
+  }
+  if (bi.primaryRatio == null) {
+    const tip = '本模型暂缺实测' + mLabel + '拟合；' +
+      [bi.ratios.cache != null ? '缓存 ' + mdMultText(bi.ratios.cache) : '',
+       bi.ratios.output != null ? '输出 ' + mdMultText(bi.ratios.output) : '',
+       bi.ratios.input != null ? '输入 ' + mdMultText(bi.ratios.input) : ''].filter(Boolean).join(' · ');
+    return '<div class="mdv-ratio is-miss" title="' + esc(tip) + '">—</div>';
+  }
+  const r = bi.primaryRatio;
+  const cls = r < 0.8 ? 'is-cheap' : (r > 1.5 ? 'is-expensive' : '');
+  const tipBits = [
+    '按实测' + mLabel + '：本模型 ' + fmtPrice(bi.curUnits[bi.metric]) +
+      ' ÷ 基准 ' + mdBaseLabel(bi.base) + ' ' + fmtPrice(bi.baseVal) + ' = ' + mdMultText(r),
+  ];
+  if (bi.ratios.cache != null && bi.metric !== 'cache') tipBits.push('缓存 ' + mdMultText(bi.ratios.cache));
+  if (bi.ratios.input != null && bi.metric !== 'input') tipBits.push('输入 ' + mdMultText(bi.ratios.input));
+  if (bi.ratios.output != null && bi.metric !== 'output') tipBits.push('输出 ' + mdMultText(bi.ratios.output));
+  const sub = bi.primaryOffRatio != null
+    ? '<div class="mdv-cell-sub">谷 ' + esc(mdMultText(bi.primaryOffRatio)) + '</div>' : '';
+  return '<div class="mdv-ratio ' + cls + '" title="' + esc(tipBits.join('；')) + '">' + esc(mdMultText(r)) + '</div>' + sub;
+}
+
+function mdOtherTiersCellHtml(m) {
+  const u = mdUnitPrices(mdPxOf(m));
+  if (u.mode === 'none') return '<div class="mdv-cell-main is-muted">—</div>';
+  if (u.isFree) return '<div class="mdv-cell-main is-free">0 / 0</div>';
+  const pair = mdBaseMetric === 'cache' ? ['input', 'output']
+    : (mdBaseMetric === 'output' ? ['cache', 'input'] : ['cache', 'output']);
+  const a = u[pair[0]], b = u[pair[1]];
+  if (a == null && b == null) return '<div class="mdv-cell-main is-muted">—</div>';
+  const main = (a == null ? '—' : fmtPrice(a)) + ' / ' + (b == null ? '—' : fmtPrice(b));
+  const aOff = u[pair[0] + 'Off'], bOff = u[pair[1] + 'Off'];
+  const sub = (u.isSplit && (aOff != null || bOff != null))
+    ? '<div class="mdv-cell-sub">谷 ' + esc((aOff == null ? '—' : fmtPrice(aOff)) + ' / ' + (bOff == null ? '—' : fmtPrice(bOff))) + '</div>'
+    : '';
+  return '<div class="mdv-cell-main">' + esc(main) + '</div>' + sub;
+}
+
+function mdSpecCellHtml(m) {
+  const ctx = m.context_length ? fmtK(m.context_length) : '—';
+  const pr = mdProbeOf(m);
+  let outStr = m.max_output_tokens ? fmtK(m.max_output_tokens) : '—';
+  let clampMark = '';
+  if (pr && pr.verdict === 'clamped' && pr.measured && pr.claimed && pr.measured < pr.claimed) {
+    outStr = fmtK(pr.measured);
+    clampMark = ' ⚠';
+  }
+  const caps = [];
+  if (m.supports_tool_call) caps.push('工具');
+  if (m.supports_images) caps.push('视觉');
+  if (m.supports_reasoning) caps.push(m.default_effort ? '思考 ' + m.default_effort : '思考');
+  return '<div class="mdv-cell-main">' + esc(ctx + ' / ' + outStr + clampMark) + '</div>' +
+    '<div class="mdv-cell-sub sans">' + esc(caps.length ? caps.join(' · ') : '—') + '</div>';
+}
+
+function mdItemHtml(m) {
+  const key = mdKeyFromModel(m);
+  const realmKey = mdModelRealm(m);
+  const realm = realmLabel(realmKey);
+  const av = mdAvailabilityOf(m);
+  const px = mdPxOf(m);
+  const bare = mdModelBare(m) || '（目录外）';
+  const freq = mdFreqOf(m);
+  const hasSpend = !!(px && Number(px.tokens) > 0);
+  const spendText = hasSpend ? (mdCreditShort(px.credits != null ? px.credits : 0) + ' 积分') : '';
+  const freqText = mdUsage && freq > 0 ? (fmtTok(freq) + ' 次') : (hasSpend && px.requests ? fmtTok(px.requests) + ' 次' : '');
+  const on = mdDrawerOpen && key === mdSelKey;
+  const rowCls = 'mdv-row' + (on ? ' on' : '') + (av && av.unavailable ? ' is-unavailable' : '');
+
+  const subBits = [];
+  if (m.vendor) subBits.push('<span>' + esc(m.vendor) + '</span>');
+  if (m.promo_label) {
+    const promoCls = m.promo_factor === 0 ? 'ok' : 'warn';
+    subBits.push('<span class="tag ' + promoCls + ' sm"' + (m.promo_note ? ' title="' + esc(m.promo_note) + '"' : '') + '>' + esc(m.promo_label) + '</span>');
+  }
+  if (m.is_default) subBits.push('<span class="tag mute sm">默认</span>');
+  if (m.pxOnly) subBits.push('<span class="tag warn sm">目录外</span>');
+
+  return '<tr class="' + rowCls + '" data-key="' + esc(mdDataKey(key)) + '"' + (on ? ' aria-current="true"' : '') + '>' +
+    '<td class="col-model">' +
+      '<div class="mdv-row-title">' +
+        '<button type="button" class="link-btn mdv-row-btn" data-md-open="' + esc(mdDataKey(key)) + '" title="' + esc(String(m.id || bare)) + '">' + esc(bare) + '</button>' +
+      '</div>' +
+      (subBits.length ? '<div class="mdv-row-sub">' + subBits.join('') + '</div>' : '') +
+    '</td>' +
+    '<td class="col-realm">' + realmBadge(realmKey, realm) + '</td>' +
+    '<td class="col-avail">' + mdAvailCellHtml(av) + '</td>' +
+    '<td class="col-primary num">' + mdPrimaryCellHtml(m) + '</td>' +
+    '<td class="col-ratio num">' + mdRatioCellHtml(m) + '</td>' +
+    '<td class="col-tiers num">' + mdOtherTiersCellHtml(m) + '</td>' +
+    '<td class="col-usage num">' +
+      (freqText
+        ? '<div class="mdv-cell-main">' + esc(freqText) + '</div>' + (spendText ? '<div class="mdv-cell-sub">' + esc(spendText) + '</div>' : '')
+        : '<div class="mdv-cell-main is-muted">—</div>') +
+    '</td>' +
+    '<td class="col-spec">' + mdSpecCellHtml(m) + '</td>' +
+  '</tr>';
+}
+
 function mdRenderList() {
-  const ul = $('mdList');
-  if (!ul) return;
+  const tbody = $('mdList');
+  if (!tbody) return;
   const list = mdVisibleModels();
-  ul.innerHTML = list.length
+  tbody.innerHTML = list.length
     ? list.map(mdItemHtml).join('')
-    : '<li class="mdv-empty">没有符合当前筛选条件的模型</li>';
+    : '<tr><td colspan="8" class="mdv-empty">没有符合当前筛选条件的模型</td></tr>';
   const filtered = list.length !== mdAll.length;
   const count = $('mdCount');
   if (count) {
@@ -2812,43 +3115,35 @@ function mdRenderList() {
     count.className = filtered ? 'note src-off' : 'note';
   }
   const note = $('mdListNote');
-  if (note) note.textContent = list.length + ' / ' + mdAll.length;
+  if (note) note.textContent = '显示 ' + list.length + ' / ' + mdAll.length + ' 个模型';
   const cntAll = $('mdCntAll'), cntCn = $('mdCntCn'), cntGl = $('mdCntGl');
   const cn = mdAll.filter(m => mdModelRealm(m) !== 'global').length;
   const gl = mdAll.length - cn;
   if (cntAll) cntAll.textContent = mdAll.length ? ' ' + mdAll.length : '';
   if (cntCn) cntCn.textContent = cn ? ' ' + cn : '';
   if (cntGl) cntGl.textContent = gl ? ' ' + gl : '';
+  const deniedN = mdAll.filter(m => mdAvailabilityOf(m).unavailable).length;
+  const denEl = $('mdDeniedCnt');
+  if (denEl) denEl.textContent = deniedN ? '(' + deniedN + ')' : '';
+  const hideEl = $('mdHideDenied');
+  if (hideEl) hideEl.checked = !!mdFilter.hideDenied;
+
   const foot = $('mdListFoot');
   if (foot) {
-    const priced = mdAll.filter(m => mdPxOf(m) && mdPxOf(m).effective != null).length;
-    const split = mdAll.filter(m => mdPxOf(m) && mdPxOf(m).levels && mdPxOf(m).levels.detected).length;
-    foot.textContent = mdAll.length + ' 个模型 · ' + priced + ' 个有实测价' + (split ? ' · ' + split + ' 个有峰谷' : '') +
-      (mdFilter.sort === 'usage'
-        ? (mdUsageErr ? ' · 使用频率不可用，按目录顺序' : ' · 按使用频率排序')
-        : (mdUsageErr ? ' · 使用频率不可用' : '')) +
-      (mdCatalogMeta && mdCatalogMeta.fetchedAt ? ' · 目录 ' + ago(mdCatalogMeta.fetchedAt) : '') +
-      (mdCatalogMeta && mdCatalogMeta.hidden ? ' · 已隐藏 ' + mdCatalogMeta.hidden : '') +
-      (mdPrice.error ? ' · 价格读取失败' : '');
+    const bits = [];
+    if (mdCatalogMeta && mdCatalogMeta.fetchedAt) bits.push('目录更新于 ' + ago(mdCatalogMeta.fetchedAt));
+    if (mdCatalogMeta && mdCatalogMeta.hidden) bits.push('配置已隐藏 ' + mdCatalogMeta.hidden + ' 个');
+    if (mdUsageErr) bits.push('使用频率不可用');
+    if (mdPrice.error) bits.push('价格读取失败');
+    bits.push('点击任意行展开三档对比、7×24 热力图与走势');
+    foot.textContent = bits.join(' · ');
   }
 }
 
 function mdVisibleModels() { return mdSortList(mdAll.filter(m => mdMatch(m)), mdFilter); }
 function mdSelectedModel() { return mdAll.find(m => mdKeyFromModel(m) === mdSelKey) || null; }
 
-function mdSyncSelection() {
-  const list = mdVisibleModels();
-  if (!list.length) { mdSelKey = ''; return null; }
-  let sel = list.find(m => mdKeyFromModel(m) === mdSelKey);
-  if (!sel) { sel = list[0]; mdSelKey = mdKeyFromModel(sel); }
-  return sel;
-}
-
-/* ── 详情：模型概览 + 价格 + 走势 + 口径 ─────────────────────────────── */
-function mdKv(label, valueHtml) {
-  return '<div><span class="k">' + esc(label) + '</span><span class="v">' + valueHtml + '</span></div>';
-}
-
+/* ── 抽屉详情：可用性横幅 + 实测三档基准对照 + 热力图 + 走势 + 规格 + 口径 ── */
 function mdEffortChips(m) {
   const order = ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
   const eff = Array.isArray(m.supported_efforts) ? m.supported_efforts.slice() : [];
@@ -2856,80 +3151,44 @@ function mdEffortChips(m) {
   const bits = [];
   for (const e of order) {
     if (e === 'off') {
-      if (m.can_disable_thinking) bits.push('<span class="tag mute">off（可关）</span>');
+      if (m.can_disable_thinking) bits.push('<span class="tag mute sm">off（可关）</span>');
       continue;
     }
     if (eff.indexOf(e) < 0) continue;
-    bits.push('<span class="tag ' + (e === def ? 'ok' : 'mute') + '">' + esc(e) + (e === def ? ' · 默认' : '') + '</span>');
+    bits.push('<span class="tag ' + (e === def ? 'ok' : 'mute') + ' sm">' + esc(e) + (e === def ? ' · 默认' : '') + '</span>');
   }
   for (const e of eff) {
-    if (order.indexOf(e) < 0) bits.push('<span class="tag mute">' + esc(e) + '</span>');
+    if (order.indexOf(e) < 0) bits.push('<span class="tag mute sm">' + esc(e) + '</span>');
   }
   if (bits.length) return bits.join(' ');
   if (m.supports_reasoning) return '<span class="muted">固定档 · 默认 ' + esc(def || '?') + '</span>';
   return '<span class="muted">不支持思考</span>';
 }
 
-function mdModelCard(m) {
-  const realm = mdModelRealm(m);
-  const bare = mdModelBare(m);
-  const px = mdPxOf(m);
+function mdAvailBannerHtml(m) {
   const av = mdAvailabilityOf(m);
-  const pr = mdProbeOf(m);
-  const bi = mdBaseInfo(m);
-  const baseNote = bi.ratio == null ? '—' : mdMultText(bi.ratio);
-  const caps = [];
-  if (m.is_default) caps.push('<span class="tag ok">默认模型</span>');
-  if (m.supports_tool_call) caps.push('<span class="tag mute">工具调用</span>');
-  if (m.supports_images) caps.push('<span class="tag mute">视觉</span>');
-  if (m.supports_reasoning) {
-    caps.push('<span class="tag ' + (m.can_disable_thinking ? 'mute' : 'warn') + '">' +
-      (m.can_disable_thinking ? '思考可关' : '思考常开') + '</span>');
-  }
-  // 免费模型 credits=0：能不能显示成 0 而不是「—」，取决于后端有没有省略零值。
-  const spend = (px && Number(px.tokens) > 0) ? (mdCreditShort(px.credits != null ? px.credits : 0) + ' 积分') : '—';
-  const sub = [m.name && m.name !== bare ? m.name : '', m.vendor || ''].filter(Boolean).join(' · ');
-  const desc = m.description ? '<span class="who-desc">' + esc(m.description) + '</span>' : '';
-  // 调用 ID 的写法由服务端 id_style 决定（cn:xxx 或 cn/xxx），目录给了 m.id 就用它。
-  const fullId = m.id || ((realm === 'global' ? 'global:' : 'cn:') + bare);
-  return '<div class="box mdv-model">' +
-    '<header><div class="mdv-model-hd"><span class="mdv-model-id">' + esc(bare || '（目录外模型）') + '</span>' +
-      realmBadge(realm, realm === 'global' ? 'Global' : 'CN') +
-      (av ? '<span class="tag ' + av.cls + '" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>' : '') +
-      (m.pxOnly ? '<span class="tag warn">目录外</span>' : '') +
-    '</div><span class="grow"></span>' +
-    '<span class="note">倍率 ' + rateCell(m) + '</span>' +
-    '<span class="note" title="按当前生效上游积分倍率相对基准模型折算">相对基准 ' + esc(baseNote) + '</span>' +
-    '<span class="note" title="本区间真实扣除的积分">区间扣费 ' + esc(spend) + '</span></header>' +
-    '<div class="pad">' +
-      ((sub || desc) ? '<div class="mdv-model-sub">' + (sub ? '<span>' + esc(sub) + '</span>' : '') + desc + '</div>' : '') +
-      '<div class="mdv-kv">' +
-        mdKv('上下文', m.context_length ? esc(fmtK(m.context_length)) : '<span class="muted">—</span>') +
-        mdKv('最大输出', mdOutBadge(m, pr)) +
-        mdKv('默认档', m.default_effort ? '<span class="tag ok">' + esc(m.default_effort) + '</span>' : '<span class="muted">—</span>') +
-        mdKv('支持档位', mdEffortChips(m)) +
-        mdKv('能力', caps.length ? caps.join(' ') : '<span class="muted">目录未标注</span>') +
-        mdKv('模型 ID', '<span class="mono">' + esc(fullId) + '</span>') +
-        mdKv('相对基准', mdBaseDetailHtml(m)) +
-      '</div>' +
-      '<div class="note mdv-effort-note">思考档位影响生成多少思考/输出 token；面板的实测单价按模型汇总，不按档位分档。' +
-      '相对倍率按当前生效积分倍率折算；实测比值是有效价之比，受峰谷、促销、缓存命中率与 token 结构影响，两者不一致是正常的。</div>' +
-    '</div></div>';
+  if (!av || av.key === 'catalog') return '';
+  if (av.key === 'ok' && mdModelRealm(m) !== 'global') return '';
+  const cls = av.cls === 'bad' ? 'bad' : (av.cls === 'warn' ? 'warn' : (av.cls === 'ok' ? 'ok' : ''));
+  return '<div class="mdv-avail-banner ' + cls + '"><div><b>' + esc(av.label) + '</b>' +
+    '<span>' + esc(av.detail || av.tip || '') + '</span></div></div>';
 }
 
 function mdConfTag(confidence, mode) {
-  if (mode === 'free') return '<span class="tag ok">免费</span>';
+  if (mode === 'free') return '<span class="tag ok sm">免费</span>';
   const map = { high: ['ok', '置信度 高'], mid: ['warn', '置信度 中'], low: ['mute', '置信度 低'], none: ['mute', '无置信度'] };
   const v = map[confidence] || map.none;
-  return '<span class="tag ' + v[0] + '">' + v[1] + '</span>';
+  return '<span class="tag ' + v[0] + ' sm">' + v[1] + '</span>';
 }
 
 function mdChangeBits(px) {
   const bits = [];
   const ch = px && px.change;
-  if (ch && ch.effective != null) {
-    const cls = Number(ch.effective) > 0 ? 'up' : (Number(ch.effective) < 0 ? 'down' : 'sub');
-    bits.push('<span class="' + cls + '">综合价较上期 ' + esc(fmtPctSigned(ch.effective)) + '</span>');
+  const chVal = ch && (ch[mdBaseMetric] != null ? ch[mdBaseMetric] : ch.output);
+  const chName = ch && ch[mdBaseMetric] != null ? mdMetricLabel(mdBaseMetric) : '输出价';
+  if (chVal != null) {
+    const cls = Number(chVal) > 0 ? 'up' : (Number(chVal) < 0 ? 'down' : 'sub');
+    bits.push('<span class="' + cls + '">' + esc(chName) + '较上期 ' + esc(fmtPctSigned(chVal)) + '</span>');
   }
   const lc = px && px.last_change;
   if (lc && lc.at) {
@@ -2938,46 +3197,56 @@ function mdChangeBits(px) {
   return bits;
 }
 
-function mdCell(v) {
-  if (v == null) return '<span class="muted">—</span>';
-  return esc(fmtPrice(v));
-}
-
-/* mdLevelMetric 峰谷聚类用的是哪一档：后端在缺输出样本时会退回输入价（levels.metric）。 */
-function mdLevelMetric(px) {
-  const v = px && px.levels && px.levels.metric;
-  return (v === 'input' || v === 'cache' || v === 'output') ? v : 'output';
-}
-
-function mdPriceTableHtml(px) {
-  const peak = px.peak || {};
-  const off = px.off_peak || {};
-  const rows = [['输入', 'input'], ['缓存', 'cache'], ['输出', 'output']];
-  const mtr = mdLevelMetric(px);
-  let out = '<div class="mdv-price-hd"><span class="lb">峰时 vs 谷时</span>' +
-    '<span class="note">单位 积分 / 百万 token · 各自档内小时拟合的中位价' +
-    (mtr !== 'output' ? ' · 按' + mdMetricLabel(mtr) + '聚类' : '') + '</span></div>' +
-    '<table class="mdv-tbl"><thead><tr><th>指标</th><th class="num">谷时</th><th class="num">峰时</th><th class="num">峰谷比</th></tr></thead><tbody>';
-  for (const pair of rows) {
-    const label = pair[0], key = pair[1];
-    const a = off[key], b = peak[key];
-    const ratio = (a != null && b != null && Number(a) > 0) ? Number(b) / Number(a) : null;
-    out += '<tr><td>' + label + '</td><td class="num">' + mdCell(a) + '</td><td class="num">' + mdCell(b) +
-      '</td><td class="num ratio">' + (ratio ? '×' + esc(mdRatioText(ratio)) : '—') + '</td></tr>';
+function mdCompareTableHtml(m, px) {
+  const bi = mdBaseInfo(m);
+  const u = bi.curUnits;
+  const bu = bi.baseUnits;
+  const baseTitle = bi.base ? ('基准 · ' + mdBaseLabel(bi.base)) : '基准模型';
+  const rows = [
+    ['cache', '缓存命中价'],
+    ['input', '输入未命中价'],
+    ['output', '输出价'],
+  ];
+  const fmtCol = (units, key) => {
+    if (units.mode === 'none') return '<span class="muted">—</span>';
+    if (units.isFree) return '<span class="txt-ok">免费</span>';
+    const val = units[key];
+    const off = units[key + 'Off'];
+    if (val == null) return '<span class="muted">—</span>';
+    if (units.isSplit && off != null) {
+      return esc(fmtPrice(val)) + '<span class="mdv-cmp-sub">谷 ' + esc(fmtPrice(off)) + '</span>';
+    }
+    return esc(fmtPrice(val));
+  };
+  let html = '<div class="mdv-cmp-wrap"><table class="mdv-cmp-tbl"><thead><tr>' +
+    '<th>实测单价（积分/1M）</th><th class="num">本模型</th>' +
+    '<th class="num">' + esc(baseTitle) + '</th><th class="num">相对基准</th></tr></thead><tbody>';
+  for (const [k, label] of rows) {
+    const active = k === mdBaseMetric;
+    const r = bi.ratios[k];
+    const rOff = bi.ratios[k + 'Off'];
+    let rHtml;
+    if (bi.isFree) rHtml = '<span class="txt-ok">免费</span>';
+    else if (bi.isSelf && bu[k] != null && bu[k] > 0) {
+      rHtml = '基准 ×1' + (rOff != null ? '<span class="mdv-cmp-sub">谷 ' + esc(mdMultText(rOff)) + '</span>' : '');
+    } else if (r != null) {
+      const cls = r < 0.8 ? 'txt-ok' : (r > 1.5 ? 'txt-warn' : '');
+      rHtml = '<span class="' + cls + '">' + esc(mdMultText(r)) + '</span>' +
+        (rOff != null ? '<span class="mdv-cmp-sub">谷 ' + esc(mdMultText(rOff)) + '</span>' : '');
+    } else {
+      rHtml = '<span class="muted">—</span>';
+    }
+    html += '<tr' + (active ? ' class="is-active-row"' : '') + '>' +
+      '<td>' + esc(label) + (active ? ' <span class="tag mute sm">主比价</span>' : '') + '</td>' +
+      '<td class="num">' + fmtCol(u, k) + '</td>' +
+      '<td class="num">' + fmtCol(bu, k) + '</td>' +
+      '<td class="num">' + rHtml + '</td></tr>';
   }
-  out += '</tbody></table>';
-  return out;
-}
-
-function mdMixHtml(px) {
-  if (!px.mix || px.mix.peak == null || px.mix.off == null) return '';
-  const peakShare = px.peak && px.peak.share != null ? Math.round(Number(px.peak.share) * 100) : null;
-  const offShare = px.off_peak && px.off_peak.share != null ? Math.round(Number(px.off_peak.share) * 100) : null;
-  const shareText = (peakShare != null && offShare != null) ? '峰时 token 占 ' + peakShare + '% · 谷时 ' + offShare + '%' : '';
-  return '<div class="mdv-mix">同一份 token 结构折算：谷时 <b>' + esc(fmtPrice(px.mix.off)) + '</b> · 你实际 <b>' +
-    esc(fmtPrice(px.effective)) + '</b> · 峰时 <b>' + esc(fmtPrice(px.mix.peak)) + '</b></div>' +
-    '<div class="note">' + esc(shareText) +
-    (shareText ? ' · ' : '') + '综合价受缓存命中率影响，横向比较模型请看输出价。</div>';
+  html += '</tbody></table></div>';
+  if (px && px.mode === '1p') {
+    html += '<div class="note mdv-price-foot">当前样本不足或缓存比例单一，尚未分离出三档单价；可在下方「口径与样本」查看实际均摊。</div>';
+  }
+  return html;
 }
 
 function mdNextSwitchText(m, px) {
@@ -2987,14 +3256,12 @@ function mdNextSwitchText(m, px) {
   if (mdPrice && mdPrice.error) return '下次切换：价格账本读取失败';
   if (!prof) {
     if (!mdPxOf(m)) return '下次切换：本区间没有价格样本';
-    if (st && st.error) return '下次切换：时段表读取失败，可点右上刷新重试';
+    if (st && st.error) return '下次切换：时段表读取失败，可刷新重试';
     if (st && st.state === 'empty') return '下次切换：本区间没有时段样本';
-    return '下次切换：等时段表加载后显示';
+    return '下次切换：正在读取时段表…';
   }
   if (!now || !now.tier) return '下次切换：当前时段未定档';
-  // 只有一两个格时「7 天内不再切换」是假结论，老实说样本不够。
   if (prof.length < 4) return '下次切换：时段表样本不足，暂不给切换时间';
-  // 按「星期×小时」的绝对格推进，跨午夜要换星期；只在今天这 24 格里打转会算错。
   const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
   const by = new Map(prof.map(c => [c.dow * 24 + c.hour, c]));
   for (let i = 1; i <= 168; i++) {
@@ -3020,7 +3287,6 @@ function mdRuns(arr, want) {
   return out;
 }
 
-/* mdTodayRanges 用「今天这一行」的时段表给出一句话摘要。 */
 function mdTodayRanges(m) {
   const st = (mdSeries && mdSeries.key === mdKeyFromModel(m)) ? mdSeries : null;
   const prof = st && st.profile;
@@ -3040,8 +3306,6 @@ function mdTodayRanges(m) {
   return '今天峰时 ' + peakText + (offs.length ? '；其余谷时' : '');
 }
 
-/* mdNowIsStale 「现在」只有在窗口结束时间贴近当前时刻时才有意义：
-   自定义历史区间/很旧的范围里，用今天的星期×小时去查当时的账本是张冠李戴。 */
 function mdNowIsStale() {
   const wt = parseAPITime(mdPrice.windowTo);
   const gen = parseAPITime(mdPrice.generated);
@@ -3054,46 +3318,34 @@ function mdNowHtml(m, px) {
   if (mdNowIsStale()) {
     return '<div class="mdv-now tier-none"><div class="mdv-now-rail"></div><div class="mdv-now-body">' +
       '<div class="mdv-now-hd"><b>历史区间</b><span>' + esc(mdNowClockText()) + '</span></div>' +
-      '<div class="mdv-now-sub">' + esc('所选范围结束于 ' + mdTimeText(mdPrice.windowTo) +
-        '，和当前时刻差得远，所以不显示「现在」；切到「近 7 天」能看当前时段。') + '</div>' +
+      '<div class="mdv-now-sub">' + esc('所选范围结束于 ' + mdTimeText(mdPrice.windowTo) + '，不套用「现在」时段。') + '</div>' +
       '</div></div>';
   }
   if (!now) {
     const err = mdPrice && mdPrice.error;
-    const title = err ? '价格账本读取失败' : '当前时段无样本';
-    const sub = err ? shortErr(err) + '；这次失败不代表模型没有样本，可点右上「刷新」重试。'
-      : (mdTodayRanges(m) || '时段表样本不足；下面的峰谷价仍是整个识别窗口的实测值。');
     return '<div class="mdv-now tier-none"><div class="mdv-now-rail"></div><div class="mdv-now-body">' +
-      '<div class="mdv-now-hd"><b>' + esc(title) + '</b><span>' + esc(mdNowClockText()) + '</span></div>' +
-      '<div class="mdv-now-sub">' + esc(sub) + '</div>' +
+      '<div class="mdv-now-hd"><b>' + esc(err ? '价格账本读取失败' : '当前时段无样本') + '</b><span>' + esc(mdNowClockText()) + '</span></div>' +
+      '<div class="mdv-now-sub">' + esc(err ? shortErr(err) : (mdTodayRanges(m) || '当前小时样本不足；下表为整个识别窗口的峰谷价。')) + '</div>' +
       '</div></div>';
   }
   const tier = now.tier || '';
   const lv = (px.levels && px.levels.detected) ? px.levels : null;
+  const heroMetric = (mdBaseMetric === 'output' || mdBaseMetric === 'input') ? mdBaseMetric : 'cache';
+  const heroVal = now[heroMetric] != null ? now[heroMetric] : (now.cache != null ? now.cache : now.output);
+  const heroLabel = now[heroMetric] != null ? mdMetricLabel(heroMetric) : (now.cache != null ? '缓存价' : '输出价');
   const mtr = mdLevelMetric(px);
   const nowV = now[mtr];
   const cut = (lv && Number(lv.peak) > 0 && nowV != null) ? Math.max(0, 1 - Number(nowV) / Number(lv.peak)) : null;
-  // 兜底文案要写清参考的是哪一格（哪个星期几点），只说「最近小时」会被当成当前格。
   const wdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
   const refDow = now.ref_dow != null ? Number(now.ref_dow) : Number(now.dow) || 0;
   const refHour = now.ref_hour != null ? Number(now.ref_hour) : (Number(now.hour) || 0);
-  const fallback = now.fallback
-    ? '（按最近 ' + wdays[refDow] + ' ' + mdPad2(refHour) + ':00 估算）'
-    : '';
-  const lowTag = now.low_sample
-    ? '<span class="tag mute">样本 ' + Number(now.samples || 0) + ' · 只给有效价</span>'
-    : '';
-  const peak = px.peak || {};
-  const peakLine = (lv && peak.output != null)
-    ? '峰时对应 ' + [peak.input, peak.cache, peak.output].map(v => v == null ? '—' : fmtPrice(v)).join(' / ')
-    : '';
-  const metricNote = (lv && mtr !== 'output') ? '峰谷按' + mdMetricLabel(mtr) + '识别' : '';
+  const fallback = now.fallback ? '（按最近 ' + wdays[refDow] + ' ' + mdPad2(refHour) + ':00 估算）' : '';
+  const lowTag = now.low_sample ? '<span class="tag mute sm">样本 ' + Number(now.samples || 0) + ' · 样本偏少</span>' : '';
   return '<div class="mdv-now tier-' + esc(tier || 'none') + '"><div class="mdv-now-rail"></div><div class="mdv-now-body">' +
     '<div class="mdv-now-hd"><b>现在' + (tier ? ' · ' + esc(mdTierLabel(tier)) : ' · 未定档') + '</b><span>' + esc(mdNowClockText()) + esc(fallback) + '</span>' +
-      (cut != null && cut > 0.01 ? '<span class="tag mute">比峰时低 ' + Math.round(cut * 100) + '%</span>' : '') + lowTag + '</div>' +
-    '<div class="mdv-now-num"><span class="lb">输出价</span><b>' + esc(fmtPrice(now.output)) + '</b><span class="unit">积分 / 百万 token</span></div>' +
-    '<div class="mdv-now-sub">输入 ' + esc(fmtPrice(now.input)) + ' · 缓存 ' + esc(fmtPrice(now.cache)) + ' · 有效 ' + esc(fmtPrice(now.effective)) + '</div>' +
-    (peakLine || metricNote ? '<div class="mdv-now-sub note">' + esc([peakLine, metricNote].filter(Boolean).join(' · ')) + '</div>' : '') +
+      (cut != null && cut > 0.01 ? '<span class="tag ok sm">比峰时低 ' + Math.round(cut * 100) + '%</span>' : '') + lowTag + '</div>' +
+    '<div class="mdv-now-num"><span class="lb">' + esc(heroLabel) + '</span><b>' + esc(fmtPrice(heroVal)) + '</b><span class="unit">积分 / 百万 token</span></div>' +
+    '<div class="mdv-now-sub">缓存 ' + esc(fmtPrice(now.cache)) + ' · 输入 ' + esc(fmtPrice(now.input)) + ' · 输出 ' + esc(fmtPrice(now.output)) + '</div>' +
     '<div class="mdv-now-next">' + esc(mdNextSwitchText(m, px)) + '</div>' +
     '</div></div>';
 }
@@ -3103,12 +3355,10 @@ function mdHeatCellLabel(c, dow, hour) {
   const base = days[dow] + ' ' + mdPad2(hour) + ':00 ' + (c ? (c.tier ? mdTierLabel(c.tier) : '未定档（样本不足）') : '无样本');
   if (!c) return base;
   const bits = [];
-  if (c.input != null) bits.push('输入 ' + fmtPrice(c.input));
   if (c.cache != null) bits.push('缓存 ' + fmtPrice(c.cache));
+  if (c.input != null) bits.push('输入 ' + fmtPrice(c.input));
   if (c.output != null) bits.push('输出 ' + fmtPrice(c.output));
-  if (c.effective != null) bits.push('有效 ' + fmtPrice(c.effective));
-  const lowOnly = c.input == null && c.cache == null && c.output == null && c.effective != null;
-  return base + (bits.length ? ' · ' + bits.join(' · ') : '') + ' · 样本 ' + fmtTok(c.n) + (lowOnly ? '（只给有效价）' : '');
+  return base + (bits.length ? ' · ' + bits.join(' · ') : '') + ' · 样本 ' + fmtTok(c.n);
 }
 
 function mdHeatInfoHtml(m, dow, hour) {
@@ -3119,38 +3369,33 @@ function mdHeatInfoHtml(m, dow, hour) {
     if (!mdPxOf(m)) return '本区间没有价格样本，没有时段表。';
     if (st && st.error) return '时段表读取失败：' + esc(shortErr(st.error));
     if (st && st.loading) return '时段表加载中…';
-    return '点格子看该小时三档价';
+    return '点击格子查看该小时三档单价';
   }
   const c = prof.find(x => x.dow === dow && x.hour === hour) || null;
   if (!c) return days[dow] + ' ' + mdPad2(hour) + ':00 · 无样本';
   const bits = [];
-  if (c.input != null) bits.push('输入 ' + fmtPrice(c.input));
   if (c.cache != null) bits.push('缓存 ' + fmtPrice(c.cache));
+  if (c.input != null) bits.push('输入 ' + fmtPrice(c.input));
   if (c.output != null) bits.push('输出 ' + fmtPrice(c.output));
-  if (c.effective != null) bits.push('有效 ' + fmtPrice(c.effective));
-  const lowOnly = c.input == null && c.cache == null && c.output == null && c.effective != null;
-  return '<b>' + days[dow] + ' ' + mdPad2(hour) + ':00 · ' + esc(c.tier ? mdTierLabel(c.tier) : '未定档（样本不足）') + '</b> · ' +
-    esc(bits.join(' · ')) + ' · 样本 ' + esc(fmtTok(c.n)) + (lowOnly ? '（只给有效价）' : '');
+  return '<b>' + days[dow] + ' ' + mdPad2(hour) + ':00 · ' + esc(c.tier ? mdTierLabel(c.tier) : '未定档（样本不足）') + '</b>' +
+    (bits.length ? ' · ' + esc(bits.join(' · ')) : ' · 三档样本不足') + ' · 样本 ' + esc(fmtTok(c.n));
 }
 
 function mdHeatHtml(m, px) {
   const st = (mdSeries && mdSeries.key === mdKeyFromModel(m)) ? mdSeries : null;
-  const head = '<div class="mdv-heat-title"><span>时段价差（星期 × 小时）</span><span class="note">' +
+  const head = '<div class="mdv-heat-title"><span>7×24 时段价差（星期 × 小时）</span><span class="note">' +
     esc(mdTodayRanges(m)) + '</span></div>';
-  if (!st) {
+  if (!st || (st.loading && !st.profile)) {
     const msg = mdPxOf(m) ? '正在读取时段样本…' : '本区间没有价格样本，没有时段表。';
     return '<div class="mdv-heat">' + head + '<div class="us-empty">' + esc(msg) + '</div></div>';
   }
-  if (st && st.state === 'empty') {
+  if (st.state === 'empty') {
     return '<div class="mdv-heat">' + head + '<div class="us-empty">本区间没有价格样本，没有时段表。</div></div>';
   }
-  if (st && st.loading && !st.profile) {
-    return '<div class="mdv-heat">' + head + '<div class="us-empty">正在读取时段样本…</div></div>';
-  }
-  if (st && st.error) {
+  if (st.error) {
     return '<div class="mdv-heat">' + head + '<div class="us-empty">时段表读取失败：' + esc(shortErr(st.error)) + '</div></div>';
   }
-  const prof = st && st.profile;
+  const prof = st.profile;
   if (!prof || !prof.length) {
     return '<div class="mdv-heat">' + head + '<div class="us-empty">本区间没有可用的时段样本。</div></div>';
   }
@@ -3166,7 +3411,7 @@ function mdHeatHtml(m, px) {
       const c = by.get(d * 24 + h) || null;
       const tier = c && c.tier ? c.tier : 'none';
       const label = mdHeatCellLabel(c, d, h);
-      out += '<button type="button" class="mdv-heat-cell tier-' + tier +
+      out += '<button type="button" class="mdv-heat-cell tier-' + esc(tier) +
         (d === nowDow && h === nowHour ? ' now' : '') + '" data-dow="' + d + '" data-hour="' + h +
         '" aria-label="' + esc(label) + '" title="' + esc(label) + '"></button>';
     }
@@ -3186,79 +3431,87 @@ function mdHeatHtml(m, px) {
   return out;
 }
 
-function mdSplitBody(m, px) {
-  return '<div class="mdv-price-grid">' +
-    '<div class="mdv-price-l">' + mdNowHtml(m, px) + '</div>' +
-    '<div class="mdv-price-r">' + mdPriceTableHtml(px) + mdMixHtml(px) + '</div>' +
-    '</div>' + mdHeatHtml(m, px);
-}
-
-function mdSingleBody(m, px) {
-  const rows = [['输入', px.input], ['缓存', px.cache], ['输出', px.output], ['有效价', px.effective]];
-  const note = px.mode === '1p'
-    ? '样本不足或档位无法分离，只能给有效价；缺失档位显示 —。'
-    : '本区间未观察到时段价差（小时价差 < 15%、两档之间没有断层，或样本不足），只显示单一价格。';
-  return '<div class="pad">' +
-    '<div class="note mdv-single-note">' + note + '</div>' +
-    '<div class="mdv-kv">' + rows.map(r => mdKv(r[0], r[1] == null ? '<span class="muted">—</span>' : '<b>' + esc(fmtPrice(r[1])) + '</b>')).join('') + '</div>' +
-    '<div class="note mdv-single-foot">单位：积分 / 百万 token。三档系数来自小时拟合；样本不足时只给有效价，缺失档位显示 —。</div>' +
-    '</div>';
-}
-
-function mdFreeBody() {
-  return '<div class="pad"><div class="mdv-now tier-free"><div class="mdv-now-rail"></div><div class="mdv-now-body">' +
-    '<div class="mdv-now-hd"><b>实测免费</b><span>本区间所有样本的 usage.credit 都是 0</span></div>' +
-    '<div class="mdv-now-sub">没有可比较的峰谷价差；免费时段不会产生扣费。</div>' +
-    '</div></div></div>';
-}
-
-function mdPriceCard(m) {
-  const px = mdPxOf(m);
-  const err = mdPrice && mdPrice.error;
-  let body;
-  if (err) {
-    // 接口失败和「这个模型确实没有样本」是两件事，别让故障看起来像没数据。
-    body = '<div class="mdv-empty">价格账本读取失败：' + esc(shortErr(err)) + '<br>' +
-      '这次失败不代表模型没有样本，点右上「刷新」重试。</div>';
-  } else if (!px || px.mode === 'none') {
-    body = '<div class="mdv-empty">这个模型在本区间没有带 usage.credit 的样本。<br>' +
-      '上游不返回 credit 的模型只能显示目录信息；换更长的时间范围，或发起一次对话后再看。</div>';
-  } else if (px.mode === 'free') {
-    body = mdFreeBody(px);
-  } else if (px.levels && px.levels.detected) {
-    body = mdSplitBody(m, px);
-  } else {
-    body = mdSingleBody(m, px);
-  }
-  const conf = px ? mdConfTag(px.confidence, px.mode) : '';
-  const bits = mdChangeBits(px);
-  const foot = bits.length
-    ? bits.join(' · ')
-    : '倍率只是上游标签，不参与计算。';
-  return '<div class="box mdv-price">' +
-    '<header><h3>实测积分价格<span class="hint">从真实 usage.credit 反推 · 积分/百万 token</span></h3>' +
-    '<span class="grow"></span>' + conf + '<span class="note">' + esc(trangeLabel('mdRange')) + ' · ' + esc(mdTzLabel()) + '</span></header>' +
-    body +
-    '<div class="mdv-price-foot">' + foot +
-    (px && px.levels && px.levels.detected ? ' · 峰谷识别窗口 ' + esc(mdValsWindow(px)) : '') + '</div>' +
-    '</div>';
-}
-
 function mdValsWindow(px) {
   const lv = px && px.levels;
   if (!lv || !lv.from || !lv.to) return '最近 14 天';
   return mdTimeText(lv.from) + ' → ' + mdTimeText(lv.to);
 }
 
+function mdDrawerPriceSection(m) {
+  const px = mdPxOf(m);
+  const err = mdPrice && mdPrice.error;
+  const conf = px ? mdConfTag(px.confidence, px.mode) : '';
+  const bits = mdChangeBits(px);
+  let body = '';
+  if (err) {
+    body = '<div class="mdv-empty">价格账本读取失败：' + esc(shortErr(err)) + '</div>';
+  } else if (!px || px.mode === 'none') {
+    body = '<div class="mdv-empty">本区间暂无带 usage.credit 的样本；切换更长时间范围或发起调用后显示实测三档价。</div>';
+  } else if (px.mode === 'free') {
+    body = '<div class="mdv-now tier-free"><div class="mdv-now-rail"></div><div class="mdv-now-body">' +
+      '<div class="mdv-now-hd"><b>实测免费</b><span>本区间所有样本的 usage.credit 均为 0</span></div>' +
+      '<div class="mdv-now-sub">缓存 / 输入 / 输出单价均为 0，免费时段不扣积分。</div></div></div>' +
+      mdCompareTableHtml(m, px);
+  } else {
+    const hasSplit = !!(px.levels && px.levels.detected);
+    body = (hasSplit ? mdNowHtml(m, px) : '') + mdCompareTableHtml(m, px) + (hasSplit ? mdHeatHtml(m, px) : '');
+  }
+  const foot = bits.length
+    ? bits.join(' · ') + (px && px.levels && px.levels.detected ? ' · 峰谷识别窗 ' + esc(mdValsWindow(px)) : '')
+    : (px && px.levels && px.levels.detected ? '峰谷识别窗 ' + esc(mdValsWindow(px)) : '单位：积分 / 百万 token · 实测反推，与上游倍率无关');
+  return '<div class="drawer-section">' +
+    '<div class="mdv-chart-hd"><h4>实测单价与基准对比</h4>' + conf +
+    '<span class="grow"></span><span class="note">' + esc(trangeLabel('mdRange')) + ' · ' + esc(mdTzLabel()) + '</span></div>' +
+    body +
+    '<div class="mdv-price-foot">' + foot + '</div>' +
+  '</div>';
+}
+
 function mdChartCard(m) {
-  const tabs = [['output', '输出'], ['input', '输入'], ['cache', '缓存'], ['effective', '有效']]
+  const tabs = [['cache', '缓存'], ['input', '输入'], ['output', '输出'], ['effective', '均摊']]
     .map(p => '<button type="button" data-metric="' + p[0] + '" aria-pressed="' + (p[0] === mdMetric ? 'true' : 'false') +
-      '" class="' + (p[0] === mdMetric ? 'on' : '') + '">' + p[1] + '</button>').join('');
-  return '<div class="box mdv-chart"><header class="mdv-chart-hd"><h3>价格走势<span class="hint">峰段带底纹 · 长窗口按日</span></h3>' +
-    '<span class="grow"></span>' +
-    '<span class="vtabs mdv-metrics" id="mdMetrics" role="group" aria-label="价格指标">' + tabs + '</span>' +
-    '<span class="note" id="mdChartNote">—</span></header>' +
-    '<div class="uschart-body mdv-chart-body" id="mdChart"></div></div>';
+      '" class="' + (p[0] === mdMetric ? 'on' : '') + '"' +
+      (p[0] === 'effective' ? ' title="均摊 = Σ积分 ÷ Σtoken，受缓存命中率影响，不作跨模型比价"' : '') +
+      '>' + p[1] + '</button>').join('');
+  return '<div class="drawer-section">' +
+    '<div class="mdv-chart-hd"><h4>价格走势</h4><span class="note" id="mdChartNote">—</span><span class="grow"></span>' +
+    '<span class="vtabs mdv-metrics" id="mdMetrics" role="group" aria-label="价格指标">' + tabs + '</span></div>' +
+    '<div class="uschart-body mdv-chart-body" id="mdChart"></div>' +
+  '</div>';
+}
+
+function mdSpecSection(m) {
+  const realm = mdModelRealm(m);
+  const bare = mdModelBare(m);
+  const fullId = m.id || ((realm === 'global' ? 'global:' : 'cn:') + bare);
+  const pr = mdProbeOf(m);
+  const px = mdPxOf(m);
+  const freq = mdFreqOf(m);
+  const spend = (px && Number(px.tokens) > 0) ? (mdCreditShort(px.credits != null ? px.credits : 0) + ' 积分') : '—';
+  const caps = [];
+  if (m.is_default) caps.push('<span class="tag ok sm">默认模型</span>');
+  if (m.supports_tool_call) caps.push('<span class="tag mute sm">工具调用</span>');
+  if (m.supports_images) caps.push('<span class="tag mute sm">视觉</span>');
+  if (m.supports_reasoning) {
+    caps.push('<span class="tag ' + (m.can_disable_thinking ? 'mute' : 'warn') + ' sm">' +
+      (m.can_disable_thinking ? '思考可关' : '思考常开') + '</span>');
+  }
+  const usageText = [freq ? fmtTok(freq) + ' 次' : '', spend !== '—' ? spend : ''].filter(Boolean).join(' · ') || '—';
+  const cells = [
+    ['上下文', m.context_length ? esc(fmtK(m.context_length)) : '<span class="muted">—</span>'],
+    ['最大输出', mdOutBadge(m, pr)],
+    ['默认思考档', m.default_effort ? '<span class="tag ok sm">' + esc(m.default_effort) + '</span>' : '<span class="muted">—</span>'],
+    ['区间调用 / 扣费', esc(usageText)],
+    ['上游标签（参考）', rateCell(m)],
+    ['厂商', m.vendor ? esc(m.vendor) : '<span class="muted">—</span>'],
+    ['调用 ID', '<span class="mono">' + esc(fullId) + '</span>', true],
+    ['支持档位', mdEffortChips(m), true],
+    ['能力', caps.length ? caps.join(' ') : '<span class="muted">目录未标注</span>', true],
+  ];
+  if (m.description) cells.push(['描述', esc(m.description), true]);
+  return '<div class="drawer-section"><h4>规格与能力</h4><dl class="drawer-grid">' +
+    cells.map(c => '<div' + (c[2] ? ' class="mdv-spec-full"' : '') + '><dt>' + esc(c[0]) + '</dt><dd>' + c[1] + '</dd></div>').join('') +
+    '</dl></div>';
 }
 
 function mdMetaCard(m) {
@@ -3266,36 +3519,55 @@ function mdMetaCard(m) {
   const st = mdSeries && mdSeries.key === mdKeyFromModel(m) ? mdSeries : null;
   const lvCount = st && st.profile ? String(st.profile.length) + ' 个有样本的时段格' : '—';
   const rows = [
-    ['样本', fmtTok(px.samples) + ' / 请求 ' + (px.requests != null ? fmtTok(px.requests) : '—')],
+    ['样本 / 请求', fmtTok(px.samples) + ' / ' + (px.requests != null ? fmtTok(px.requests) : '—')],
     ['覆盖率', px.coverage_pct != null ? Number(px.coverage_pct).toFixed(1) + '%' : '—'],
-    ['价格样本', fmtTok(px.price_samples)],
-    ['缓存样本', fmtTok(px.cache_samples) + (px.cache_hit_rate != null ? ' · 命中率 ' + Number(px.cache_hit_rate).toFixed(1) + '%' : '')],
-    ['拟合', (px.mode || '—') + (px.r2 != null ? ' · R² ' + Number(px.r2).toFixed(3) : '') + ' · 置信度 ' + (px.confidence || 'none')],
+    ['缓存命中率', px.cache_hit_rate != null ? Number(px.cache_hit_rate).toFixed(1) + '%' : '—'],
+    ['拟合模式', (px.mode || '—') + (px.r2 != null ? ' · R² ' + Number(px.r2).toFixed(3) : '')],
+    ['实际均摊（受缓存影响）', px.effective != null ? fmtPrice(px.effective) + ' 积分/1M' : '—'],
+    ['时段表', lvCount],
     ['价格窗口', mdTimeText(px.price_from) + ' → ' + mdTimeText(px.price_to)],
-    ['峰谷窗口', px.levels ? mdTimeText(px.levels.from) + ' → ' + mdTimeText(px.levels.to) : '未识别'],
-    ['时段表', lvCount + (mdPrice.tz ? ' · 按 ' + mdTzLabel() : '')],
-    ['首/末观测', mdTimeText(px.first_seen) + ' / ' + mdTimeText(px.last_seen)],
-    ['账本', mdPrice.storage && mdPrice.storage.since ? '自 ' + String(mdPrice.storage.since).replace('T', ' ') : '—'],
+    ['首 / 末观测', mdTimeText(px.first_seen) + ' / ' + mdTimeText(px.last_seen)],
+    ['账本起点', mdPrice.storage && mdPrice.storage.since ? String(mdPrice.storage.since).replace('T', ' ') : '—'],
   ];
-  const mtr = mdLevelMetric(px);
-  return '<details class="box mdv-meta"><summary>口径与样本</summary><div class="pad">' +
-    '<div class="mdv-kv">' + rows.map(r => mdKv(r[0], esc(r[1]))).join('') + '</div>' +
-    '<div class="note mdv-meta-note">三档：y ≈ 输入×未命中 prompt + 缓存×命中 prompt + 输出×completion（token 以百万计），' +
-    '用非负最小二乘拟合；有效价 = Σcredit ÷ Σtoken（token 以百万计），不依赖拟合。' +
-    '峰谷：窗口内小时拟合按' + esc(mdMetricLabel(mtr)) + '做对数 2-means，要求倍数 ≥1.15、两簇之间有断层、' +
-    '每簇至少 2 个小时拟合且各占 ≥10%，跨度够长时两档还要在时间上交错出现；识别窗口最多最近 14 天。' +
-    '免费小时单独标「免费」，不参与峰谷。缺失档位一律显示 —，不编数字。</div>' +
+  return '<details class="mdv-meta"><summary>口径与样本详情</summary><div class="pad">' +
+    '<dl class="drawer-grid">' + rows.map(r => '<div><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>').join('') + '</dl>' +
+    '<div class="note mdv-meta-note mt-2">三档单价通过非负最小二乘从真实 usage.credit 反推（y ≈ 输入×未命中 + 缓存×命中 + 输出×completion）。' +
+    '主表与相对基准默认按缓存命中价对比（可切换输出价/输入价），不使用上游牌价倍率，也不使用受缓存命中率扭曲的实际均摊（Σcredit ÷ Σtoken）。</div>' +
     '</div></details>';
 }
 
 function mdRenderDetail(m) {
+  const titleEl = $('mdDrawerTitle');
+  const metaEl = $('mdDrawerMeta');
+  const actsEl = $('mdDrawerActs');
   const body = $('mdDetailBody');
   if (!body) return;
   if (!m) {
+    if (titleEl) titleEl.textContent = '模型详情';
+    if (metaEl) metaEl.innerHTML = '';
+    if (actsEl) actsEl.innerHTML = '';
     body.innerHTML = '<div class="mdv-empty">没有可显示的模型。</div>';
     return;
   }
-  body.innerHTML = mdModelCard(m) + mdPriceCard(m) + mdChartCard(m) + mdMetaCard(m);
+  const realm = mdModelRealm(m);
+  const bare = mdModelBare(m) || '（目录外模型）';
+  const fullId = m.id || ((realm === 'global' ? 'global:' : 'cn:') + bare);
+  const av = mdAvailabilityOf(m);
+  if (titleEl) titleEl.textContent = bare;
+  if (metaEl) {
+    metaEl.innerHTML = realmBadge(realm, realmLabel(realm)) +
+      mdAvailCellHtml(av) +
+      (m.pxOnly ? '<span class="tag warn sm">目录外</span>' : '');
+  }
+  if (actsEl) {
+    let acts = '<button type="button" class="xs ghost" data-md-copy="' + esc(fullId) + '" title="复制完整调用模型 ID">复制 ID</button>';
+    if (av && av.canClear) {
+      acts += '<button type="button" class="xs soft" data-md-clear-avail="' + esc(mdDataKey(mdKeyFromModel(m))) +
+        '" title="清除持久化的 11158/11102 拒答记录与负缓存，允许立即重新试探">重置状态</button>';
+    }
+    actsEl.innerHTML = acts;
+  }
+  body.innerHTML = mdAvailBannerHtml(m) + mdDrawerPriceSection(m) + mdChartCard(m) + mdSpecSection(m) + mdMetaCard(m);
   mdRenderChart(m);
 }
 
@@ -3309,8 +3581,6 @@ function mdLevelValue(m, metric, which) {
   return (v == null || !Number.isFinite(Number(v))) ? null : Number(v);
 }
 
-/* mdAxisLabel 图表 x 轴刻度：按服务端时区换算，和 tooltip（原始 t）、热力图、现在卡同一口径。
-   直接用浏览器的 getHours() 会在别的时区把 19:00 画成 11:00，同一张图上出现两套时间。 */
 function mdAxisLabel(p, t0, t1) {
   const off = (Number(mdPrice.tzOffset) || 0) * 1000;
   const p2 = n => String(n).padStart(2, '0');
@@ -3326,8 +3596,7 @@ function mdAxisLabel(p, t0, t1) {
 function mdPointTip(p, label) {
   const tier = p.tier ? mdTierLabel(p.tier) : '';
   return String(p.raw).replace('T', ' ') + '  ' + label + ' ' + fmtPrice(p.v) +
-    (tier ? ' · ' + tier : '') + (p.eff != null ? ' · 有效 ' + fmtPrice(p.eff) : '') +
-    ' · 样本 ' + fmtTok(p.samples);
+    (tier ? ' · ' + tier : '') + ' · 样本 ' + fmtTok(p.samples);
 }
 
 function mdRenderChart(m) {
@@ -3336,13 +3605,12 @@ function mdRenderChart(m) {
   const noteEl = $('mdChartNote');
   const st = (mdSeries && mdSeries.key === mdKeyFromModel(m)) ? mdSeries : null;
   if (mdPrice && mdPrice.error) {
-    // 账本读失败时不能写成「没有价格样本」，那是两回事。
     host.innerHTML = '<div class="us-empty">价格账本读取失败：' + esc(shortErr(mdPrice.error)) + '，暂时画不出走势。</div>';
     if (noteEl) noteEl.textContent = '读取失败';
     return;
   }
   if (!mdPxOf(m)) {
-    host.innerHTML = '<div class="us-empty">本区间没有价格样本，画不出走势。换更长的时间范围，或发起一次对话后再看。</div>';
+    host.innerHTML = '<div class="us-empty">本区间没有价格样本，画不出走势。</div>';
     if (noteEl) noteEl.textContent = '无样本';
     return;
   }
@@ -3362,24 +3630,25 @@ function mdRenderChart(m) {
     return;
   }
   const pts = [];
+  const mRealm = mdModelRealm(m);
+  const mBare = mdModelBare(m);
   for (const p of st.points || []) {
-    if (!p || p.model !== m.model) continue;
-    if (String(p.realm || 'cn') !== String(m.realm || 'cn')) continue;
+    if (!p || String(p.model) !== mBare) continue;
+    if (String(p.realm || 'cn') !== mRealm) continue;
     const v = mdMetric === 'effective' ? p.effective : p[mdMetric];
     const t = parsePointTime(p);
     if (t === null || v == null || !Number.isFinite(Number(v))) continue;
-    pts.push({ t: t, raw: p.t, scope: p.scope, v: Number(v), tier: p.tier || '', samples: p.samples, eff: p.effective });
+    pts.push({ t, raw: p.t, scope: p.scope, v: Number(v), tier: p.tier || '', samples: p.samples });
   }
   const label = mdMetricLabel(mdMetric);
   if (!pts.length) {
-    host.innerHTML = '<div class="us-empty">该模型在区间内没有「' + esc(label) +
-      '」的可绘制点；样本不足或该档位无法分离时，请切到「有效价」。</div>';
+    host.innerHTML = '<div class="us-empty">该模型在区间内没有「' + esc(label) + '」的可绘制点，可切换至输出价或输入价查看。</div>';
     if (noteEl) noteEl.textContent = '—';
     return;
   }
   pts.sort((a, b) => a.t - b.t);
-  const W = typeof chartWidth === 'function' ? chartWidth(host, 1200, 320, 1400) : 1200;
-  const H = 250, PL = 62, PR = 16, PT = 20, PB = 30;
+  const W = typeof chartWidth === 'function' ? chartWidth(host, 660, 300, 900) : 660;
+  const H = 220, PL = 56, PR = 14, PT = 18, PB = 28;
   const iw = W - PL - PR, ih = H - PT - PB, yBase = PT + ih;
   const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
   const span = Math.max(1, t1 - t0);
@@ -3398,28 +3667,23 @@ function mdRenderChart(m) {
     out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) + '" y2="' + y.toFixed(1) + '"/>';
     out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end">' + esc(fmtPrice(axisMax * i / 4)) + '</text>';
   }
-  // 峰时底纹：相邻峰时点连成一段底色（日点 tier 为空，不画）。
-  const half = pts.length > 1 ? Math.min(30, (xOf(pts[1].t) - xOf(pts[0].t)) / 2) : 6;
+  const half = pts.length > 1 ? Math.min(26, (xOf(pts[1].t) - xOf(pts[0].t)) / 2) : 6;
   let bStart = null, bEnd = null;
   const flushBand = () => {
     if (bStart === null) return;
     const x = Math.max(PL, bStart);
     const w = Math.max(1, Math.min(W - PR, bEnd) - x);
     if (w > 0) out += '<rect class="peakband" x="' + x.toFixed(1) + '" y="' + PT + '" width="' + w.toFixed(1) + '" height="' + ih + '"/>';
-    bStart = null;
-    bEnd = null;
+    bStart = null; bEnd = null;
   };
   for (const p of pts) {
     if (p.tier === 'peak') {
       const x = xOf(p.t);
       if (bStart === null) bStart = x - half;
       bEnd = x + half;
-    } else {
-      flushBand();
-    }
+    } else flushBand();
   }
   flushBand();
-  // 峰/谷参考线：只对三档指标画（有效价是混合值，没有水平参考意义）。
   const levelLine = (v, cls, text) => {
     if (v == null || !Number.isFinite(v) || v > axisMax) return;
     const y = yOf(v);
@@ -3428,7 +3692,6 @@ function mdRenderChart(m) {
   };
   levelLine(lvPeak, 'lvl-peak', '峰 ' + fmtPrice(lvPeak));
   levelLine(lvOff, 'lvl-off', '谷 ' + fmtPrice(lvOff));
-  // 断档 >3h（小时）/ >36h（日）就断开，避免把没请求的时段画成一条平滑上涨的线。
   const gapLimit = (pts[0].scope === 'day' ? 36 : 3) * 3600 * 1000;
   const segs = [];
   let cur = [];
@@ -3450,15 +3713,13 @@ function mdRenderChart(m) {
       out += '<g><title>' + esc(mdPointTip(p, label)) + '</title>' +
         '<circle class="mddot" cx="' + xOf(p.t).toFixed(1) + '" cy="' + yOf(p.v).toFixed(1) + '" r="2.6"/></g>';
     }
-  }
-  if (pts.length > 60 && pts.length <= 400) {
+  } else if (pts.length <= 400) {
     for (const p of pts) {
       const x = xOf(p.t) - half;
       out += '<rect class="mdhit" x="' + x.toFixed(1) + '" y="' + PT + '" width="' + (half * 2).toFixed(1) +
         '" height="' + ih + '"><title>' + esc(mdPointTip(p, label)) + '</title></rect>';
     }
   }
-  // 最近调价：窗口内有就画虚线 + 标签。
   const lc = mdPxOf(m) && mdPxOf(m).last_change;
   const lcAt = lc && lc.at ? parseAPITime(lc.at) : 0;
   if (lcAt && lcAt >= t0 && lcAt <= t1) {
@@ -3469,7 +3730,7 @@ function mdRenderChart(m) {
       '" y="' + (PT + 10) + '" text-anchor="' + anchor + '">调价 ' + esc(fmtPctSigned(lc.pct)) + '</text>';
   }
   out += '<line class="ax" x1="' + PL + '" y1="' + yBase + '" x2="' + (W - PR) + '" y2="' + yBase + '"/>';
-  const TICKS = Math.min(W < 420 ? 2 : (W < 700 ? 3 : (W < 900 ? 5 : 6)), pts.length);
+  const TICKS = Math.min(W < 420 ? 2 : (W < 620 ? 3 : 5), pts.length);
   const used = new Set();
   for (let k = 0; k < TICKS; k++) {
     const target = t0 + span * (TICKS === 1 ? 0.5 : k / (TICKS - 1));
@@ -3490,19 +3751,14 @@ function mdRenderChart(m) {
   host.innerHTML = out;
   const last = pts[pts.length - 1];
   if (noteEl) {
-    noteEl.textContent = pts.length + ' 个点 · ' + (last.scope === 'day' ? '按日' : '按小时') + ' · 单位 积分/1M' +
-      (!(lc && lc.at) ? '' : ' · 最近调价 ' + fmtPctSigned(lc.pct)) +
-      (lvPeak != null || lvOff != null ? ' · 峰/谷参考线' : '');
+    noteEl.textContent = pts.length + ' 点 · ' + (last.scope === 'day' ? '按日' : '按小时') + ' · 积分/1M';
   }
 }
 
-/* ── 曲线请求（单模型，按「窗口 + 模型」缓存）──────────────────────────── */
+/* ── 单模型曲线与 7×24 时段表按需加载 ─────────────────────────────────── */
 function mdRangeKey() { return trangeQuery('mdRange', true).toString(); }
 function mdSeriesCacheKey(key) { return mdRangeKey() + '|' + key; }
-/* mdSeriesMode 曲线粒度：优先按服务端回的真实窗口跨度决定。
-   「全部历史」时后端会把 window_from 填成账本起点；万一拿不到窗口（接口失败/空账本）
-   就退回按日，避免一口气要几十万个小时点又被 800 点上限截断。 */
-const MD_SERIES_DAY_HOURS = 30 * 24;   // 30 天 × 24h = 720 点，仍在单模型 800 点上限内
+const MD_SERIES_DAY_HOURS = 30 * 24;
 function mdSeriesMode() {
   const wf = parseAPITime(mdPrice.windowFrom);
   const wt = parseAPITime(mdPrice.windowTo);
@@ -3513,57 +3769,154 @@ function mdSeriesMode() {
 async function mdLoadSeries(m) {
   if (!m) return;
   const key = mdKeyFromModel(m);
-  // 同一模型的请求还在路上就别重发；其它情况一律递增序号，让迟到响应作废。
+  const isCurrent = () => mdDrawerOpen && mdSelKey === key;
   if (mdSeries && mdSeries.key === key && mdSeries.loading) return;
   const seq = ++mdSeriesSeq;
   if (!mdPxOf(m)) {
-    mdSeries = { key: key, state: 'empty', loading: false, points: [], profile: null, error: '' };
-    mdRenderDetail(m);
+    mdSeries = { key, state: 'empty', loading: false, points: [], profile: null, error: '' };
+    if (isCurrent()) mdRenderDetail(mdSelectedModel() || m);
     return;
   }
   const ck = mdSeriesCacheKey(key);
   if (mdSeriesCache.has(ck)) {
-    mdSeries = Object.assign({ key: key, state: 'ready', loading: false }, mdSeriesCache.get(ck));
-    mdRenderDetail(m);
+    mdSeries = Object.assign({ key, state: 'ready', loading: false }, mdSeriesCache.get(ck));
+    if (isCurrent()) mdRenderDetail(mdSelectedModel() || m);
     return;
   }
-  mdSeries = { key: key, state: 'loading', loading: true, points: [], profile: null, error: '' };
-  mdRenderDetail(m);
+  mdSeries = { key, state: 'loading', loading: true, points: [], profile: null, error: '' };
+  if (isCurrent()) mdRenderDetail(mdSelectedModel() || m);
   const q = trangeQuery('mdRange', true);
-  q.set('model', (m.realm || 'cn') + ':' + m.model);
+  q.set('model', mdModelRealm(m) + ':' + mdModelBare(m));
   q.set('series', mdSeriesMode());
   q.set('profile', '1');
   try {
     const d = await api('credit_prices?' + q.toString());
     if (seq !== mdSeriesSeq) return;
-    // 明细接口正常只回请求的那一个模型；但缓存/网关合并或旧实现可能回多个，
-    // 必须按 realm+model 精确挑选，不能盲取 models[0] 把别的模型价格写进本模型。
-    // 只有响应确实只有一行时才允许兜底（旧接口可能不带 realm/model 字段）。
     const matched = (d && Array.isArray(d.models))
-      ? d.models.find(r => r && String(r.realm || 'cn') === mdModelRealm(m) &&
-          String(r.model) === mdModelBare(m))
+      ? d.models.find(r => r && String(r.realm || 'cn') === mdModelRealm(m) && String(r.model) === mdModelBare(m))
       : null;
     const row = matched || ((d && Array.isArray(d.models) && d.models.length === 1) ? d.models[0] : null);
     const st = { state: 'ready', loading: false, error: '', points: (d && d.series) || [], profile: row && row.profile ? row.profile : null };
     mdSeriesCache.set(ck, st);
-    mdSeries = Object.assign({ key: key }, st);
-    if (row) m.px = row;
-    if (mdSelectedModel() === m) mdRenderDetail(m);
+    mdSeries = Object.assign({ key }, st);
+    const curM = mdAll.find(x => mdKeyFromModel(x) === key) || m;
+    if (row) curM.px = row;
+    if (isCurrent()) mdRenderDetail(curM);
   } catch (e) {
     if (seq !== mdSeriesSeq) return;
-    mdSeries = { key: key, state: 'error', loading: false, points: [], profile: null, error: e.message };
-    if (mdSelectedModel() === m) mdRenderDetail(m);
+    mdSeries = { key, state: 'error', loading: false, points: [], profile: null, error: e.message };
+    if (isCurrent()) mdRenderDetail(mdSelectedModel() || m);
   }
 }
 
-/* ── 交互 ────────────────────────────────────────────────────────────── */
+/* ── 抽屉打开 / 关闭 / 无障碍焦点圈闭 ─────────────────────────────────── */
+function mdSetShellInert(on) {
+  const shell = document.querySelector('.app-shell');
+  if (!shell) return;
+  if ('inert' in shell) shell.inert = on;
+  if (on) shell.setAttribute('aria-hidden', 'true');
+  else shell.removeAttribute('aria-hidden');
+}
+
+function mdSyncRowSelection() {
+  const tb = $('mdList');
+  if (!tb) return;
+  const activeDataKey = mdDrawerOpen ? mdDataKey(mdSelKey) : '';
+  for (const tr of tb.querySelectorAll('tr.mdv-row[data-key]')) {
+    const on = !!activeDataKey && tr.dataset.key === activeDataKey;
+    tr.classList.toggle('on', on);
+    if (on) tr.setAttribute('aria-current', 'true');
+    else tr.removeAttribute('aria-current');
+  }
+}
+
+function mdSelectKey(key, open) {
+  const m = mdAll.find(x => mdKeyFromModel(x) === key);
+  if (!m) return;
+  mdSelKey = key;
+  try { localStorage.setItem(LS_MD_SEL, key); } catch (e) { /* 忽略 */ }
+  if (open) mdOpenDetail();
+  else mdSyncRowSelection();
+}
+
+function mdOpenDetail() {
+  const m = mdSelectedModel();
+  const veil = $('mdDetail');
+  if (!m || !veil) return;
+  if (!mdDrawerOpen) mdDrawerReturnFocus = document.activeElement;
+  mdDrawerOpen = true;
+  veil.hidden = false;
+  veil.classList.add('open');
+  document.documentElement.classList.add('lock');
+  mdSetShellInert(true);
+  mdSyncRowSelection();
+  mdRenderDetail(m);
+  mdLoadSeries(m);
+  if (mdDrawerTrap) veil.removeEventListener('keydown', mdDrawerTrap);
+  const trapSel = DLG_FOCUS_SEL + ',summary';
+  mdDrawerTrap = ev => {
+    if (document.querySelector('.confirm-veil, .veil.on, .ctx-pop')) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      mdCloseDetail(true);
+      return;
+    }
+    if (ev.key !== 'Tab') return;
+    const focusables = Array.from(veil.querySelectorAll(trapSel)).filter(el => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 || r.height > 0;
+    });
+    if (!focusables.length) return;
+    const first = focusables[0], last = focusables[focusables.length - 1];
+    if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+  };
+  veil.addEventListener('keydown', mdDrawerTrap);
+  setTimeout(() => { const b = $('mdBack'); if (b && b.focus) b.focus({ preventScroll: true }); }, 0);
+}
+
+function mdCloseDetail(restore = true) {
+  const veil = $('mdDetail');
+  if (veil) {
+    if (mdDrawerTrap) veil.removeEventListener('keydown', mdDrawerTrap);
+    veil.classList.remove('open');
+    veil.hidden = true;
+  }
+  mdDrawerTrap = null;
+  mdDrawerOpen = false;
+  const stillLocked = !!document.querySelector('.account-drawer-veil, .confirm-veil, .veil.on');
+  const stillInert = !!document.querySelector('.account-drawer-veil, .confirm-veil');
+  if (!stillInert) mdSetShellInert(false);
+  if (!stillLocked) document.documentElement.classList.remove('lock');
+  mdSyncRowSelection();
+  if (restore) {
+    let target = (mdDrawerReturnFocus && mdDrawerReturnFocus.isConnected && typeof mdDrawerReturnFocus.focus === 'function')
+      ? mdDrawerReturnFocus : null;
+    if (!target && $('mdList') && mdSelKey) {
+      const want = mdDataKey(mdSelKey);
+      for (const b of $('mdList').querySelectorAll('button[data-md-open]')) {
+        if (b.dataset.mdOpen === want) { target = b; break; }
+      }
+    }
+    if (target && typeof target.focus === 'function') {
+      try { target.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
+    }
+  }
+  mdDrawerReturnFocus = null;
+}
+
+/* ── 交互与事件绑定 ──────────────────────────────────────────────────── */
 function mdResetFilterState() {
-  mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'usage' };
+  mdFilter = { q: '', realm: '', avail: '', cap: '', effort: '', promo: '', sort: 'usage', hideDenied: false };
+  try { localStorage.setItem(LS_MD_HIDE_DENIED, '0'); } catch (e) { /* 忽略 */ }
   if ($('mdQ')) $('mdQ').value = '';
+  if ($('mdAvail')) $('mdAvail').value = '';
   if ($('mdCap')) $('mdCap').value = '';
   if ($('mdEffort')) $('mdEffort').value = '';
   if ($('mdPromo')) $('mdPromo').value = '';
   if ($('mdSort')) $('mdSort').value = 'usage';
+  if ($('mdHideDenied')) $('mdHideDenied').checked = false;
   if ($('mdRealmTabs')) {
     for (const b of $('mdRealmTabs').querySelectorAll('button[data-realm]')) {
       const on = b.dataset.realm === '';
@@ -3574,81 +3927,31 @@ function mdResetFilterState() {
 }
 
 function mdOnFilterChange() {
-  mdSyncSelection();
   mdRenderList();
-  const detailOpen = $('view-models') && $('view-models').classList.contains('mdv-open');
-  if (MD_WIDE_MQ.matches || detailOpen) {
-    const m = mdSelectedModel();
-    mdRenderDetail(m);
-    if (m) mdLoadSeries(m);
-  }
-}
-
-function mdSelectKey(key, open) {
-  const m = mdAll.find(x => mdKeyFromModel(x) === key);
-  if (!m) return;
-  if (!open && mdSelKey === key && MD_WIDE_MQ.matches) return;
-  mdSelKey = key;
-  try { localStorage.setItem(LS_MD_SEL, key); } catch (e) { /* 忽略 */ }
-  mdRenderList();
-  if (open || MD_WIDE_MQ.matches) mdOpenDetail();
-}
-
-function mdOpenDetail() {
-  const m = mdSelectedModel();
-  const viewEl = $('view-models');
-  if (!m) {
-    if ($('mdDetailBody')) $('mdDetailBody').innerHTML = '<div class="mdv-empty">没有可显示的模型。</div>';
-    return;
-  }
-  const listEl = $('mdList');
-  if (listEl) mdListScroll = listEl.scrollTop;
-  // 必须在加 mdv-open 之前记滚动位置：加上去之后列表被隐藏、页面高度塌陷，
-  // 这时读到的 scrollY 已经不是用户点进来时的位置了。
-  if (!MD_WIDE_MQ.matches) mdPageScroll = window.scrollY || window.pageYOffset || 0;
-  if (viewEl) viewEl.classList.add('mdv-open');
-  mdRenderDetail(m);
-  mdLoadSeries(m);
-  if (!MD_WIDE_MQ.matches) {
-    window.scrollTo(0, 0);
-    const back = $('mdBack');
-    if (back && back.focus) back.focus({ preventScroll: true });
-  }
-}
-
-function mdCloseDetail() {
-  const viewEl = $('view-models');
-  if (!viewEl) return;
-  viewEl.classList.remove('mdv-open');
-  const listEl = $('mdList');
-  if (listEl) {
-    listEl.scrollTop = mdListScroll;
-    const item = listEl.querySelector('.mdv-item.on');
-    if (item && item.focus) item.focus({ preventScroll: true });
-  }
-  if (!MD_WIDE_MQ.matches) window.scrollTo(0, mdPageScroll || 0);
 }
 
 function mdOnEnter() {
   if (!mdAll.length || Date.now() - mdLoadedAt > 30000) { loadModels(false); return; }
-  mdSyncSelection();
   mdRenderAll();
 }
 
 function mdRenderAll() {
-  // 每次整页渲染前从目录 + 价格账本重建一次 (realm, model) 映射：目录/价格分两路
-  // 异步到达，先到的渲染可能拿着上一轮 px；重建是 O(模型数)，比排查错配便宜。
   mdRebuildModels();
   mdSyncBase();
+  mdRenderStats();
+  mdRenderTableHead();
   mdRenderBaseSelect();
   mdRenderBaseNote();
   mdRenderSummary();
   mdRenderList();
-  const detailOpen = $('view-models') && $('view-models').classList.contains('mdv-open');
-  if (MD_WIDE_MQ.matches || detailOpen) {
+  if (mdDrawerOpen) {
     const m = mdSelectedModel();
-    mdRenderDetail(m);
-    if (m) mdLoadSeries(m);
+    if (m) {
+      mdRenderDetail(m);
+      mdLoadSeries(m);
+    } else {
+      mdCloseDetail(false);
+    }
   }
 }
 
@@ -3656,11 +3959,16 @@ if ($('mdQ')) $('mdQ').oninput = () => {
   clearTimeout(mdSearchTimer);
   mdSearchTimer = setTimeout(() => { mdFilter.q = $('mdQ').value.trim(); mdOnFilterChange(); }, 120);
 };
-for (const [id, key] of [['mdCap', 'cap'], ['mdEffort', 'effort'], ['mdPromo', 'promo'], ['mdSort', 'sort']]) {
+for (const [id, key] of [['mdAvail', 'avail'], ['mdCap', 'cap'], ['mdEffort', 'effort'], ['mdPromo', 'promo'], ['mdSort', 'sort']]) {
   const el = $(id);
   if (!el) continue;
   el.onchange = () => { mdFilter[key] = el.value; mdOnFilterChange(); };
 }
+if ($('mdHideDenied')) $('mdHideDenied').onchange = () => {
+  mdFilter.hideDenied = !!$('mdHideDenied').checked;
+  try { localStorage.setItem(LS_MD_HIDE_DENIED, mdFilter.hideDenied ? '1' : '0'); } catch (e) { /* 忽略 */ }
+  mdOnFilterChange();
+};
 if ($('mdBase')) $('mdBase').onchange = () => {
   mdBaseKey = mdFromDataKey($('mdBase').value || '');
   try { localStorage.setItem(LS_MD_BASE, mdBaseKey); } catch (e) { /* 忽略 */ }
@@ -3669,9 +3977,30 @@ if ($('mdBase')) $('mdBase').onchange = () => {
   mdRenderBaseNote();
   mdRenderSummary();
   mdRenderList();
-  const m = mdSelectedModel();
-  if (m) mdRenderDetail(m);
+  if (mdDrawerOpen) {
+    const m = mdSelectedModel();
+    if (m) mdRenderDetail(m);
+  }
 };
+if ($('mdBaseMetric')) $('mdBaseMetric').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-basemetric]');
+  if (!b) return;
+  const next = b.dataset.basemetric;
+  if (next !== 'cache' && next !== 'output' && next !== 'input') return;
+  mdBaseMetric = next;
+  mdMetric = next;
+  try { localStorage.setItem(LS_MD_BASE_METRIC, mdBaseMetric); } catch (e) { /* 忽略 */ }
+  mdRenderStats();
+  mdRenderTableHead();
+  mdRenderBaseSelect();
+  mdRenderBaseNote();
+  mdRenderSummary();
+  mdRenderList();
+  if (mdDrawerOpen) {
+    const m = mdSelectedModel();
+    if (m) mdRenderDetail(m);
+  }
+});
 if ($('mdRealmTabs')) $('mdRealmTabs').addEventListener('click', ev => {
   const b = ev.target.closest('button[data-realm]');
   if (!b) return;
@@ -3695,32 +4024,71 @@ if ($('btnModels')) $('btnModels').onclick = () => {
   mdSeries = null;
   loadModels(true);
 };
-if ($('mdBack')) $('mdBack').onclick = mdCloseDetail;
+if ($('mdBack')) $('mdBack').onclick = () => mdCloseDetail(true);
 if ($('mdList')) $('mdList').addEventListener('click', ev => {
-  const b = ev.target.closest('.mdv-item');
-  if (!b) return;
-  mdSelectKey(mdFromDataKey(b.dataset.key), true);
+  const btn = ev.target.closest('[data-md-open]');
+  if (btn) {
+    mdSelectKey(mdFromDataKey(btn.dataset.mdOpen), true);
+    return;
+  }
+  if (ev.target.closest('a, input, select, textarea')) return;
+  const tr = ev.target.closest('tr.mdv-row[data-key]');
+  if (tr) mdSelectKey(mdFromDataKey(tr.dataset.key), true);
 });
-if ($('mdList')) $('mdList').addEventListener('keydown', ev => {
-  if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
-  const list = $('mdList');
-  const items = Array.prototype.slice.call(list.querySelectorAll('.mdv-item'));
-  if (!items.length) return;
-  let i = items.indexOf(document.activeElement);
-  if (i < 0) i = items.findIndex(x => x.classList.contains('on'));
-  if (i < 0) i = 0;
-  const n = ev.key === 'ArrowDown' ? Math.min(items.length - 1, i + 1) : Math.max(0, i - 1);
-  if (n === i && document.activeElement === items[n]) return;
-  ev.preventDefault();
-  mdSelectKey(mdFromDataKey(items[n].dataset.key), MD_WIDE_MQ.matches);
-  // mdSelectKey 会整段重建列表，焦点会掉到 body：按位置把焦点放回同一个条目，
-  // 否则方向键只能按一次，第二次 i=-1 又从头开始。
-  const after = list.querySelectorAll('.mdv-item');
-  const target = after[n] || after[0];
-  if (target && target.focus) target.focus({ preventScroll: true });
-  if (target && target.scrollIntoView) target.scrollIntoView({ block: 'nearest' });
-});
-if ($('mdDetailBody')) $('mdDetailBody').addEventListener('click', ev => {
+if ($('mdDetail')) $('mdDetail').addEventListener('click', async ev => {
+  if (ev.target === $('mdDetail')) { mdCloseDetail(true); return; }
+  const copyBtn = ev.target.closest('[data-md-copy]');
+  if (copyBtn) {
+    const text = copyBtn.dataset.mdCopy || '';
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('已复制模型 ID：' + text, 'ok');
+    } catch (e) {
+      toast('复制失败，请手动选中复制', 'err');
+    }
+    return;
+  }
+  const clearBtn = ev.target.closest('[data-md-clear-avail]');
+  if (clearBtn) {
+    const key = mdFromDataKey(clearBtn.dataset.mdClearAvail || '');
+    const m = mdAll.find(x => mdKeyFromModel(x) === key);
+    if (!m) return;
+    const mRealm = mdModelRealm(m);
+    const mBare = mdModelBare(m);
+    const done = setBusy(clearBtn, '重置中…');
+    try {
+      const res = await api('models/availability/clear', {
+        method: 'POST',
+        body: JSON.stringify({ realm: mRealm, model: mBare }),
+      });
+      if (res && res.availability && typeof res.availability === 'object') {
+        mdAvailability = res.availability;
+      } else {
+        delete mdAvailability[mRealm + ':' + mBare];
+      }
+      const isClearedLock = r => r && r.realm === mRealm && r.model === mBare &&
+        (String(r.reason || '').startsWith('11158') || String(r.reason || '').startsWith('11102'));
+      mdLocks = mdLocks.filter(r => !isClearedLock(r));
+      if (overviewData && Array.isArray(overviewData.model_locks)) {
+        overviewData.model_locks = overviewData.model_locks.filter(r => !isClearedLock(r));
+      }
+      overviewLoadedAt = 0;
+      mdRenderStats();
+      mdRenderList();
+      if (mdDrawerOpen && mdSelKey === key) {
+        const curM = mdAll.find(x => mdKeyFromModel(x) === key) || m;
+        mdRenderDetail(curM);
+        const backBtn = $('mdBack');
+        if (backBtn && backBtn.focus) backBtn.focus({ preventScroll: true });
+      }
+      toast('已重置 ' + mBare + ' 的观测状态，可重新试探调用', 'ok');
+    } catch (e) {
+      toast('重置状态失败：' + shortErr(e.message), 'err');
+    } finally {
+      done('重置状态');
+    }
+    return;
+  }
   const cell = ev.target.closest('.mdv-heat-cell');
   if (cell) {
     const m = mdSelectedModel();
@@ -3730,7 +4098,7 @@ if ($('mdDetailBody')) $('mdDetailBody').addEventListener('click', ev => {
   }
   const mb = ev.target.closest('[data-metric]');
   if (mb) {
-    mdMetric = mb.dataset.metric || 'output';
+    mdMetric = mb.dataset.metric || 'cache';
     for (const x of $('mdDetailBody').querySelectorAll('[data-metric]')) {
       const active = x === mb;
       x.classList.toggle('on', active);
@@ -3741,14 +4109,15 @@ if ($('mdDetailBody')) $('mdDetailBody').addEventListener('click', ev => {
   }
 });
 addEventListener('keydown', ev => {
-  if (ev.key !== 'Escape' || view !== 'models' || MD_WIDE_MQ.matches) return;
-  const el = $('view-models');
-  if (el && el.classList.contains('mdv-open')) mdCloseDetail();
+  if (ev.key !== 'Escape' || !mdDrawerOpen) return;
+  if (document.querySelector('.confirm-veil, .veil.on, .ctx-pop')) return;
+  mdCloseDetail(true);
 });
 
-addEventListener('resize', () => {  clearTimeout(mdChartTimer);
+addEventListener('resize', () => {
+  clearTimeout(mdChartTimer);
   mdChartTimer = setTimeout(() => {
-    if (view !== 'models') return;
+    if (!mdDrawerOpen) return;
     const m = mdSelectedModel();
     if (m && $('mdChart')) mdRenderChart(m);
   }, 150);

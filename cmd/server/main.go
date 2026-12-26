@@ -30,6 +30,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/creditprice"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/losslog"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/modelavail"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/panel"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/panelauth"
@@ -59,7 +60,8 @@ import (
 // 1.49.0-panel 新增 DeepSeek Fetch 兼容抓取端点（/v1/tools/fetch、/v1/fetch）。
 // 1.50.0-panel 面板 UI v8（账本 2.0）：视觉基础收口、账号池首屏上移与抽屉重做、总览与配置页优化、图标侧栏与预览自检。
 // 1.51.0-panel 刷新新老模型能力与定价兜底：远端字段优先、空档位/明确 false 不被覆盖，补新模型与历史目录覆盖。
-const appVersion = "1.51.0-panel"
+// 1.52.0-panel 重构模型与价格页（v8 全宽账本表 + 详情抽屉）、修复 Global 跨域比价并改为缓存命中价优先、新增持久化模型可用性账本。
+const appVersion = "1.52.0-panel"
 
 // configSaveMu 串行化面板并发保存，避免两个标签页各自基于旧文件合并后互相覆盖。
 var configSaveMu sync.Mutex
@@ -462,6 +464,77 @@ func main() {
 	defer creditPrice.Stop()
 	log.Printf("[creditprice] 实测积分单价已启用: %s (%s)", creditPricePath, creditPrice.Describe())
 
+	// 模型实测可用性台账：跨重启保留各 (域, 模型) 的成功与 11158/11102 拒答结论，
+	// 解决内存最近 100 条滑动窗口和 6-24h 临时负缓存过期后 Global 模型掉回「待验证」的问题。
+	modelAvailPath := stateSibling(cfg.StateFile, "model-availability.json")
+	modelAvail := modelavail.New(modelAvailPath)
+	if !modelAvail.LoadedFromDisk() && modelAvail.Len() == 0 {
+		backfillStart := time.Now()
+		usageSeeded := make(map[string]struct{})
+		for _, st := range rec.ModelSuccessStats() {
+			modelAvail.ObserveSuccessBatch(st.Realm, st.Model, st.Successes, st.LastAt)
+			sr, sm, explicit := modelid.Split(st.Model)
+			r := strings.ToLower(strings.TrimSpace(st.Realm))
+			m := strings.TrimSpace(st.Model)
+			if explicit {
+				if r == "" {
+					r = sr
+				}
+				m = sm
+			}
+			if r != modelid.RealmGlobal {
+				r = modelid.RealmCN
+			}
+			if m != "" {
+				usageSeeded[r+"\x00"+m] = struct{}{}
+			}
+		}
+		scanned, err := requestLog.ScanArchive(time.Time{}, time.Time{}, 500_000, func(e reqlog.Event) {
+			if e.Path != reqlog.AggregateUpstreamPath && e.Path != reqlog.AggregateResponsesPath {
+				return
+			}
+			if e.Model == "" || e.Model == "(unknown)" {
+				return
+			}
+			if e.OK || e.Outcome == reqlog.OutcomeSuccess {
+				sr, sm, explicit := modelid.Split(e.Model)
+				r := strings.ToLower(strings.TrimSpace(e.Realm))
+				m := strings.TrimSpace(e.Model)
+				if explicit {
+					if r == "" {
+						r = sr
+					}
+					m = sm
+				}
+				if r != modelid.RealmGlobal {
+					r = modelid.RealmCN
+				}
+				if _, seen := usageSeeded[r+"\x00"+m]; seen {
+					modelAvail.ObserveSuccessTime(e.Realm, e.Model, e.Time)
+				} else {
+					modelAvail.ObserveSuccess(e.Realm, e.Model, e.Time)
+				}
+			} else if e.ErrKind == "model_blocked" {
+				modelAvail.ObserveBlocked(e.Realm, e.Model, "model_blocked", e.Time)
+			}
+		})
+		if err != nil {
+			log.Printf("[modelavail] 从请求归档回填失败（继续用现有台账）: %v", err)
+		}
+		now := time.Now()
+		for _, lock := range p.ModelLockView() {
+			if lock.State != "locked" {
+				continue
+			}
+			modelAvail.ObserveBlocked(lock.Realm, lock.Model, lock.Reason, now)
+		}
+		modelAvail.Flush()
+		log.Printf("[modelavail] 首次回填完成（扫描 %d 条归档事件，耗时 %v）", scanned, time.Since(backfillStart).Round(time.Millisecond))
+	}
+	modelAvail.Start()
+	defer modelAvail.Stop()
+	log.Printf("[modelavail] 模型可用性台账已启用: %s (%s)", modelAvailPath, modelAvail.Describe())
+
 	// 积分历史：把每次真实查到的余额与上一次比对，变动即留痕（新账号首次只建
 	// 基线）。挂载在余额查询路径上（upstream 的余额观察者），签到 / 活跃上报 /
 	// 旅行 / 保活 / 面板手动刷新全覆盖——上游只在少数渠道落金额日志，比对余额
@@ -507,6 +580,7 @@ func main() {
 		Usage:             rec,
 		Pricing:           prices,
 		CreditPrice:       creditPrice,
+		ModelAvail:        modelAvail,
 		RequestLog:        requestLog,
 		Upstream:          up,
 		Scheduler:         sch,
@@ -573,6 +647,7 @@ func main() {
 		Live:                  live,
 		Usage:                 rec,
 		CreditPrice:           creditPrice,
+		ModelAvail:            modelAvail,
 		RequestLog:            requestLog,
 		PromptMode:            cfg.Prompt.Mode,
 		PromptText:            cfg.PromptText,

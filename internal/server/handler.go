@@ -25,6 +25,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/httpauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/modelavail"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/reqlog"
@@ -104,6 +105,10 @@ type Config struct {
 	// CreditPrice 实测积分单价账本（可选；nil = 不记录）。
 	// 同样在 recordAttempt 调用，只做观测/展示，不参与选号、计费或 credit-floor。
 	CreditPrice *creditprice.Ledger
+
+	// ModelAvail 模型实测可用性持久化台账（可选；nil = 不记录）。
+	// 只做观测/展示，不参与路由或选号决策。
+	ModelAvail *modelavail.Ledger
 
 	// RequestLog 请求指标与脱敏 JSONL 归档（可选；nil = 不记录）。
 	RequestLog *reqlog.Recorder
@@ -1641,6 +1646,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.succeed()
 				h.cfg.Pool.NoteSuccess(acct.UID)
 				h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
+				if h.cfg.ModelAvail != nil {
+					h.cfg.ModelAvail.ObserveSuccess(acct.Realm(), bareModel, time.Now())
+				}
 				if sessKey != "" && h.cfg.Session != nil {
 					h.cfg.Session.Bind(sessKey, acct.UID)
 				}
@@ -1652,6 +1660,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 11102 负缓存清命：该账号该模型实测成功，立即解除避让（不必等 TTL 到期）。
 				// BlockModelClear 按 "11102" reason 前缀识别，只清 11102 条目、不碰 6004 独立冷却。
 				h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
+				if h.cfg.ModelAvail != nil {
+					h.cfg.ModelAvail.ObserveSuccess(acct.Realm(), bareModel, time.Now())
+				}
 				// 粘性跟随最终成功号：本轮成功的账号成为该会话的粘性绑定（覆盖旧绑定）。
 				// 若 sticky 号失败、轮换到别的号成功，这里把会话重绑到新号，多轮对话下一跳不再随机抽。
 				if sessKey != "" && h.cfg.Session != nil {
@@ -1771,6 +1782,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 非流式同理：聚合成功（无 error 帧、非空流）才算这一跳成功，事后才记成功/绑粘性。
 		h.cfg.Pool.NoteSuccess(acct.UID)
 		h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
+		if h.cfg.ModelAvail != nil {
+			h.cfg.ModelAvail.ObserveSuccess(acct.Realm(), bareModel, time.Now())
+		}
 		if sessKey != "" && h.cfg.Session != nil {
 			h.cfg.Session.Bind(sessKey, acct.UID)
 		}
@@ -2307,7 +2321,15 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		// (账号, 模型) 负缓存避让。复用 modelCooldowns 机制（与 6004 同域），
 		// 选号侧 healthyForModel 对该账号自动避开该模型。
 		// 立即换号（本轮 continue），该账号该模型冷却，下次选号避开。
-		h.cfg.Pool.BlockModelBackoff(uid, model, upstream.ModelBlockReasonFor(body))
+		reason := upstream.ModelBlockReasonFor(body)
+		h.cfg.Pool.BlockModelBackoff(uid, model, reason)
+		if h.cfg.ModelAvail != nil {
+			realm := modelid.RealmCN
+			if a := h.cfg.Pool.AuthByUID(uid); a != nil {
+				realm = a.Realm()
+			}
+			h.cfg.ModelAvail.ObserveBlocked(realm, model, reason, time.Now())
+		}
 	default:
 		// 其余（ErrClient/ErrNone）：只换号不罚（防雪崩），不喂熔断。
 		// ErrClient（未知 4xx）喂连败计数（issue #114）：连续 N 次该形态失败 →

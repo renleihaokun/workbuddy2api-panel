@@ -33,6 +33,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/creditline"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/creditprice"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/modelavail"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/modelid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/panelauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
@@ -78,6 +79,8 @@ type Config struct {
 	// CreditPrice 实测积分单价账本（nil = credit_prices 接口返回 501）。
 	// 只读展示：写入由 server 的 recordAttempt 完成，不参与选号/计费/credit-floor。
 	CreditPrice *creditprice.Ledger
+	// ModelAvail 模型实测可用性持久台账（nil = 仅依赖实时模型锁与窗口用量推断）。
+	ModelAvail *modelavail.Ledger
 	// Pricing 官方牌价表（面板「已省」折算数据源，nil = 折算未启用，接口照常 200）。
 	// 只做展示：改价只影响面板数字，不参与选号/积分/credit-floor 任何决策。
 	Pricing *pricing.Store
@@ -448,6 +451,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/channel_health", p.withAuth(p.channelHealth))
 	p.mux.HandleFunc("GET /panel/api/models", p.withAuth(p.models))
 	p.mux.HandleFunc("POST /panel/api/models/refresh", p.withAuth(p.modelsRefresh))
+	p.mux.HandleFunc("POST /panel/api/models/availability/clear", p.withAuth(p.modelsAvailabilityClear))
 	p.mux.HandleFunc("POST /panel/api/login/start", p.withAuth(p.loginStart))
 	p.mux.HandleFunc("GET /panel/api/login/poll", p.withAuth(p.loginPoll))
 	p.mux.HandleFunc("GET /panel/api/login/regions", p.withAuth(p.loginRegions))
@@ -911,6 +915,7 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
 		"models":       out,
+		"availability": p.modelAvailabilitySnapshot(),
 		"hidden_count": hiddenCount,
 		"cached":       true,
 		"fetched_at":   fetchedAt,
@@ -975,9 +980,147 @@ func (p *Panel) modelsRefresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
 		"models":       out,
+		"availability": p.modelAvailabilitySnapshot(),
 		"hidden_count": hiddenCount,
 		"cached":       false,
 		"fetched_at":   fetchedAt,
+	})
+}
+
+type modelAvailabilityView struct {
+	State         string     `json:"state"`
+	Source        string     `json:"source,omitempty"`
+	Reason        string     `json:"reason,omitempty"`
+	SuccessCount  int64      `json:"success_count,omitempty"`
+	DeniedCount   int64      `json:"denied_count,omitempty"`
+	MissingCount  int64      `json:"missing_count,omitempty"`
+	BlockedCount  int64      `json:"blocked_count,omitempty"`
+	Servable      int        `json:"servable,omitempty"`
+	Locked        int        `json:"locked,omitempty"`
+	Total         int        `json:"total,omitempty"`
+	UnlockAt      *time.Time `json:"unlock_at,omitempty"`
+	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+	LastBlockedAt *time.Time `json:"last_blocked_at,omitempty"`
+}
+
+func nonZeroTimePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	cp := t
+	return &cp
+}
+
+// modelAvailabilitySnapshot 合并实时锁池（高优先级）与持久可用性台账，
+// 返回以 "realm:model" 为键的权威观测状态供「模型与价格」页展示。
+func (p *Panel) modelAvailabilitySnapshot() map[string]modelAvailabilityView {
+	out := map[string]modelAvailabilityView{}
+	if p.cfg.ModelAvail != nil {
+		for k, e := range p.cfg.ModelAvail.Snapshot() {
+			out[k] = modelAvailabilityView{
+				State:         string(e.Verdict),
+				Source:        "ledger",
+				Reason:        e.Reason,
+				SuccessCount:  e.SuccessCount,
+				DeniedCount:   e.DeniedCount,
+				MissingCount:  e.MissingCount,
+				BlockedCount:  e.BlockedCount,
+				LastSuccessAt: nonZeroTimePtr(e.LastSuccessAt),
+				LastBlockedAt: nonZeroTimePtr(e.LastBlockedAt),
+			}
+		}
+	}
+	if p.cfg.Pool != nil {
+		for _, lock := range p.cfg.Pool.ModelLockView() {
+			realm := lock.Realm
+			if realm != modelid.RealmGlobal {
+				realm = modelid.RealmCN
+			}
+			k := realm + ":" + lock.Model
+			cur := out[k]
+			state := "limited"
+			switch lock.State {
+			case "partial":
+				state = "partial"
+			case "starved":
+				state = "starved"
+			default:
+				switch modelavail.ClassifyBlockReason(lock.Reason) {
+				case modelavail.VerdictDenied:
+					state = "denied"
+				case modelavail.VerdictMissing:
+					state = "missing"
+				default:
+					state = "limited"
+				}
+			}
+			cur.State = state
+			cur.Source = "lock"
+			if strings.TrimSpace(lock.Reason) != "" {
+				cur.Reason = strings.TrimSpace(lock.Reason)
+			}
+			cur.Servable = lock.Servable
+			cur.Locked = lock.Locked
+			cur.Total = lock.Total
+			cur.UnlockAt = nonZeroTimePtr(lock.UnlockAt)
+			out[k] = cur
+		}
+	}
+	return out
+}
+
+// modelsAvailabilityClear 重置单个 (域, 模型) 的持久化可用性台账并清除 pool 内
+// 该模型的 11102/11158 负缓存（不动 6004 限流），便于账号升级或上游放开权限后立即复测。
+func (p *Panel) modelsAvailabilityClear(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Realm string `json:"realm"`
+		Model string `json:"model"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	model := strings.TrimSpace(body.Model)
+	if model == "" {
+		writeErr(w, http.StatusBadRequest, "model is required")
+		return
+	}
+	realm := strings.ToLower(strings.TrimSpace(body.Realm))
+	if splitRealm, bare, explicit := modelid.Split(model); explicit {
+		if realm != "" && realm != splitRealm {
+			writeErr(w, http.StatusBadRequest, "realm conflicts with model prefix")
+			return
+		}
+		if realm == "" {
+			realm = splitRealm
+		}
+		model = strings.TrimSpace(bare)
+	}
+	if model == "" {
+		writeErr(w, http.StatusBadRequest, "model is required")
+		return
+	}
+	if realm == "" {
+		realm = modelid.RealmCN
+	}
+	if realm != modelid.RealmCN && realm != modelid.RealmGlobal {
+		writeErr(w, http.StatusBadRequest, "realm must be cn or global")
+		return
+	}
+	ledgerCleared := false
+	if p.cfg.ModelAvail != nil {
+		ledgerCleared = p.cfg.ModelAvail.Clear(realm, model)
+	}
+	locksCleared := 0
+	if p.cfg.Pool != nil {
+		locksCleared = p.cfg.Pool.BlockModelClearRealm(realm, model)
+	}
+	log.Printf("panel: 重置模型可用性状态 realm=%q model=%q ledger=%v locks=%d", realm, model, ledgerCleared, locksCleared)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"ledger_cleared": ledgerCleared,
+		"locks_cleared":  locksCleared,
+		"availability":   p.modelAvailabilitySnapshot(),
 	})
 }
 

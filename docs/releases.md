@@ -22,6 +22,16 @@
 4. 复核通过后才允许 push、打 tag、建 Release、部署生产；
 5. 重要迁移版本必须在 `appVersion`、tag / Release 说明、本文和部署记录中显式标注。
 
+## 1.52.0-panel（模型与价格页重构、缓存优先比价与持久化可用性账本）
+
+- **版本**：`appVersion = "1.52.0-panel"`，目标 tag `v1.52.0`。
+- **性质**：观测体验与前端重构版本，**不是**重要迁移版本；不改 `config.json`、`auths/`、既有 `usage.json`/`state.json` 磁盘格式或鉴权行为。仅在 `data/` 目录新增可选只读观测账本 `data/model-availability.json`（`0600` 原子写），回滚旧版直接忽略即可，无需迁移数据。
+- **持久化模型可用性账本**：新增 `internal/modelavail` 包与 `data/model-availability.json`，记录各域各模型的确定性状态（`ok` / `denied`[11158] / `missing`[11102] / `blocked`），首次启动自动从历史 `usage`、`reqlog` 归档与实时 `model_locks` 回填；忽略瞬态 6004/429/5xx 且不参与选号路由。`GET /panel/api/models` 与 `POST /panel/api/models/refresh` 新增 `availability` 快照；新增 `POST /panel/api/models/availability/clear` 清除指定模型的持久化拒答记录与负缓存（不触碰 6004/6000 限流冷却）。
+- **缓存优先实测比价与跨域修复**：修复旧版选中 CN 基准时将 Global 模型隐式替换到限时免费同域基准导致相对倍率全 `—` 的问题；移除上游牌价比值与主表有效价（`Σcredit ÷ Σtoken`），主表与相对基准改为默认按**实测缓存命中价**对比，并支持一键切换 `缓存价 | 输出价 | 输入价`。
+- **前端 v8 账本表 + 详情抽屉**：将模型与价格页重做为 4 格 KPI 条 + 紧凑筛选栏（支持状态筛选与一键「隐藏无权限」）+ 全宽 8 列账本表 + 右侧 740px 滑出详情抽屉（三档对比表、峰谷「现在」与 7×24 热力图、缓存优先走势图、重置状态入口）；移动端（≤1000px）自动转为 2×2 KPI + 紧凑卡片流 + 底部抽屉。
+- **验证**：`gofmt`、`go vet ./...`、`go test ./...`、前端 `node --check` 与 `routes.test.mjs`、`contrast.mjs`、`shoot.mjs`（84/84 通过）、`node scripts/check-docs.js`、独立非作者只读复核与实机发布验收。
+- **发布与回退**：复核通过后推送 `main`，由 auto-release 创建 tag `v1.52.0` / Release，并按单文件流程部署生产机。部署前备份 `auths/`、`data/`、`config.json`；若需回退，换回上一版 `1.51.0-panel` 二进制并重启即可，不需要回滚数据文件。
+
 ## 1.50.0-panel（面板 UI v8：账本 2.0）
 
 - **版本**：`appVersion = "1.50.0-panel"`，目标 tag `v1.50.0`。

@@ -98,11 +98,11 @@ select { appearance: auto; padding-right: 8px; }
 .switch:hover input[type="checkbox"]:not(:checked):not(:disabled) {
   border-color: var(--ink-3);
 }
-button:not(.action-link):not(.tab):not(.subnav-link):not(.workspace-link):not(.heat-cell):not(.link-btn) {
+button:not(.action-link):not(.tab):not(.subnav-link):not(.workspace-link):not(.heat-cell):not(.mdv-heat-cell):not(.link-btn) {
   min-height: var(--h-xs); padding: 0 11px; border: 1px solid var(--rule); border-radius: var(--r-sm);
   background: var(--paper); color: var(--ink-2); font-size: 12px; cursor: pointer; transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
-button:not(.action-link):not(.tab):not(.subnav-link):not(.workspace-link):not(.heat-cell):not(.link-btn):hover { color: var(--ink); border-color: var(--rule-strong); background: var(--paper-2); }
+button:not(.action-link):not(.tab):not(.subnav-link):not(.workspace-link):not(.heat-cell):not(.mdv-heat-cell):not(.link-btn):hover { color: var(--ink); border-color: var(--rule-strong); background: var(--paper-2); }
 button.primary { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 button.primary:hover { color: var(--accent-ink); background: var(--accent-strong); border-color: var(--accent-strong); }
 button.soft, button.soft:not(.action-link):not(.tab):not(.subnav-link):not(.workspace-link):not(.heat-cell) { color: var(--accent-strong); background: var(--accent-soft); border-color: var(--accent); }

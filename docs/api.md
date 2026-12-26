@@ -51,6 +51,7 @@
 - `GET /panel/api/packages` 冷缓存（未扫描）时顶层 `baseline=true`，合成基线行也带 `baseline=true` 且 `packages=null`；扫描完成后 `baseline=false`，`packages=[]` 表示上游确实返回 0 个包，`packages=[...]` 才是逐包明细。前端据此区分「未拉取 / 已扫描无包 / 正常明细」。
 - `GET /panel/api/overview` 与 `accounts` 数组透出每账号后台保号心跳（`last_checkin_at` / `last_checkin_status`、`last_balance_at`、`last_keepalive_at` / `last_keepalive_status`、`last_task_at` / `last_task_summary`）以及全池 `batch_dead_gate` 状态。
 - `GET /panel/api/channel_health` 新增 `upstreams` / `upstream_totals`（上游实际模型分布）与 `model_mismatches` / `model_mismatch_totals`（请求模型 → 实际模型不一致组合）；这两组只统计 chat（+ 历史 responses）归档，字段语义见根 README 的「上游实际模型与请求不一致」。
+- `GET /panel/api/models` 与 `POST /panel/api/models/refresh` 返回 `availability` 映射（按 `realm:model` 汇总各模型持久化可用性结论与实时整池锁状态）；`POST /panel/api/models/availability/clear`（body `{"realm","model"}`，需控制台会话与 `X-WB2A-CSRF: 1`）清除该模型的持久化 `11158`/`11102` 拒答记录与内存负缓存，不影响 `6004`/`6000` 限流冷却。
 
 ### 明确不支持
 
