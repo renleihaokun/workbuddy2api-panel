@@ -74,7 +74,7 @@ const toastCalls = [];
 const sandbox = {
   console, JSON, Math, Date, Number, String, Boolean, Object, Array, Promise, Map, Set, RegExp, Error, TypeError,
   isNaN, parseInt, parseFloat, encodeURIComponent, decodeURIComponent, URL, URLSearchParams, Symbol, Proxy, Reflect,
-  setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
+  setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
   addEventListener() {}, removeEventListener() {}, scrollTo() {}, dispatchEvent() {},
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }),
@@ -238,7 +238,7 @@ const clearEv = {
   }
 };
 els.mdDetail._emit('click', clearEv);
-setTimeout(() => {
+setImmediate(() => {
   out.overviewLocksLeft = vm.runInContext('(overviewData.model_locks || []).length', sandbox);
   out.overviewLoadedAt = vm.runInContext('overviewLoadedAt', sandbox);
   out.toastCls = toastCalls.map(t => t.cls);
@@ -247,7 +247,7 @@ setTimeout(() => {
   out.heatHtml = vm.runInContext('mdHeatHtml(mdAll.find(m => m.realm === "cn" && m.model === "deepseek-v4.1-flash"), mdPxOf(mdAll.find(m => m.realm === "cn" && m.model === "deepseek-v4.1-flash")))', sandbox);
   vm.runInContext('mdCloseDetail(false)', sandbox);
   process.stdout.write(JSON.stringify(out) + '\n', () => process.exit(0));
-}, 30);
+});
 `
 
 func TestWebModelsV8RedesignNode(t *testing.T) {
